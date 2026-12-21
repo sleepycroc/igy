@@ -90,7 +90,7 @@ func (e *Engine) inspector(dst exitcheck.Destination) func(context.Context, exit
 	return func(ctx context.Context, value exitcheck.Value) *exitcheck.Block {
 		var err error
 		if msg.metadata == nil {
-			msg, err = e.catalog(ctx, "")
+			msg, err = e.catalog(ctx)
 			if err != nil {
 				return &exitcheck.Block{Reason: exitcheck.Unavailable, Guidance: "Check vault access before retrying."}
 			}

@@ -41,26 +41,10 @@ const (
 	UserInput  Source = "input"
 	ToolOutput Source = "tool output"
 	ModelBound Source = "model-bound text"
-	// Decoded and SavedText receive decoded model text, with and without
-	// discovery respectively. Both report replacements in input offsets.
-	Decoded   Source = "decoded model text"
-	SavedText Source = "saved model text"
 )
 
 // Session is the caller's harness session ID. Empty disables deduplication.
 type Session string
-
-// StringBoundary describes the context outside decoded detector input.
-// It affects key notices only, never which bytes the detector can match.
-type StringBoundary struct {
-	Quoted, Padding bool
-}
-
-// ModelText keeps presentation context alongside a decoded string.
-type ModelText struct {
-	Text string
-	StringBoundary
-}
 
 // Result contains only notices and a block on refusal. Text can contain
 // plaintext after successful Restore and is for execution only.
@@ -68,13 +52,6 @@ type Result struct {
 	Block   *exitcheck.Block
 	Text    string `json:"-"`
 	Notices []string
-	Edits   []Edit `json:"-"`
-}
-
-// Edit substitutes a safe handle for a half-open range of decoded bytes.
-type Edit struct {
-	Handle     string
-	Start, End int
 }
 
 // Engine borrows the caller's opened vault, including its injected clock

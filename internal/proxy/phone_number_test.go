@@ -45,9 +45,11 @@ func TestSeparatedPhoneInSerializedHistory(t *testing.T) {
 		} {
 			t.Run(string(mode)+path, func(t *testing.T) {
 				f := setup(t)
-				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: "1-202-555-0175"})
+				handle, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: "1-202-555-0175"})
 				require.NoError(t, err)
-				f.refused(exchange{mode: mode, path: path, body: body})
+				sent, _ := f.post(exchange{mode: mode, path: path, body: body, reply: `{}`})
+				require.NotContains(t, sent, "12025550175")
+				require.Contains(t, sent, `{\"phone\":\"`+handle+`\"}`)
 			})
 		}
 	}

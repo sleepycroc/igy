@@ -32,6 +32,19 @@ func normalized(kind token.Type, value string) (string, error) {
 	return value, nil
 }
 
+// NumericShape reports whether the entire registration has its declared
+// numeric format. Opaque manual values have no separator-stripped alias.
+func NumericShape(kind token.Type, value string) bool {
+	switch kind {
+	case token.PHONE, token.CARD, token.RRN:
+		_, ok := strictForm(kind, value)
+		return ok
+	case token.KEY, token.PW, token.EMAIL, token.NAME:
+		return false
+	}
+	return false
+}
+
 // Never use a digits-only projection before checking the entire spelling.
 // An embedded phone/card in an unrelated email or key is not an alias.
 func strictForm(kind token.Type, value string) (string, bool) {

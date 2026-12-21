@@ -37,10 +37,12 @@ func TestClaimedNumericAliases(t *testing.T) {
 			sent, _ := f.post(x)
 			require.NotContains(t, sent, tc.digits)
 			require.Contains(t, sent, `"code":"`+handle+`"`)
-			f.refused(exchange{
-				mode: proxy.MaskOnly, path: chat,
+			sent, _ = f.post(exchange{
+				mode: proxy.MaskOnly, path: chat, reply: `{}`,
 				body: fmt.Sprintf(`{"model":"fake","messages":[{"role":"assistant","tool_calls":[{"type":"function","id":"call1","function":{"name":"lookup","arguments":"{\"code\":%s}"}}]},{"role":"tool","tool_call_id":"call1","content":"done"}]}`, tc.digits),
 			})
+			require.NotContains(t, sent, tc.digits)
+			require.Contains(t, sent, `{\"code\":\"`+handle+`\"}`)
 		})
 	}
 }

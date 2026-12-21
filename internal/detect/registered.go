@@ -118,6 +118,12 @@ func (s *scan) search(root *node, text string, offsets []int) {
 	}
 }
 
+// IsNameSpace reports whether r separates the parts of a Name; a run of
+// such characters matches a single space in a saved Name.
+func IsNameSpace(r rune) bool {
+	return unicode.IsSpace(r)
+}
+
 // A name can span multiple fields. Preserve a byte boundary for each
 // emitted byte, including multibyte characters adjacent to whitespace.
 func collapseSpaces(text string) (string, []int) {
@@ -125,7 +131,7 @@ func collapseSpaces(text string) (string, []int) {
 	offsets := make([]int, 0, len(text)+1)
 	space := false
 	for i, r := range text {
-		if unicode.IsSpace(r) {
+		if IsNameSpace(r) {
 			if !space {
 				b = append(b, ' ')
 				offsets = append(offsets, i)

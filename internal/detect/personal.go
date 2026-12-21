@@ -100,7 +100,7 @@ func (s *scan) cards() {
 			}
 			end = group[1]
 			digits = append(digits, s.text[group[0]:end]...)
-			if len(digits) >= 13 && knownIssuer(string(digits)) && luhn(string(digits)) {
+			if len(digits) >= 13 && knownIssuer(string(digits)) && Luhn(string(digits)) {
 				s.add(Card, span{start, end}, specific)
 			}
 		}
@@ -126,7 +126,8 @@ func knownIssuer(digits string) bool {
 	return false
 }
 
-func luhn(digits string) bool {
+// Luhn reports whether a digit string passes the card checksum.
+func Luhn(digits string) bool {
 	sum := 0
 	for i := range len(digits) {
 		n := int(digits[i] - '0')

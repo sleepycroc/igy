@@ -53,17 +53,20 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	if err != nil || (x.known() && obj(raw) == nil) {
 		return nil, errWire
 	}
-	x.saved, err = x.savedMatcher(ctx)
+	x.numbers, err = x.numberIndex(ctx)
 	if err != nil {
 		return nil, err
 	}
 	body := obj(raw)
 	if !x.known() {
-		scan := textMask{numbers: x.saved, scan: func(s engine.ModelText) ([]engine.Edit, error) {
-			m, e := x.engine.MaskDecoded(ctx, "", s)
-			return m.Edits, e
-		}}
-		masked, maskErr := walk(raw, x.saved, scan.text)
+		mask := func(s string) (string, error) {
+			m, e := x.engine.Mask(ctx, "", engine.ModelBound, s)
+			return m.Text, e
+		}
+		scan := textMask{scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) }}
+		masked, maskErr := walk(raw, x.numbers, func(s string) (string, error) {
+			return scan.documentValue(x.numbers, s)
+		})
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -85,12 +88,14 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	}
 	input := body[key]
 	delete(body, key)
-	if err = h.maskContext(ctx, body); err != nil {
+	controls := takeControls(body)
+	if err = h.mask(ctx, body, false); err != nil {
 		return nil, err
 	}
+	maps.Copy(body, controls)
 	switch text := input.(type) {
 	case string:
-		masked, maskErr := h.text(ctx, text)
+		masked, maskErr := h.text(ctx, text, false)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -133,35 +138,33 @@ func prefix(line, text string) string {
 
 // Session claims govern only the human channel. Replay the model channel
 // from the ordered history even after a previous request claimed the notice.
-func (h *history) text(ctx context.Context, s string) (string, error) {
-	// Identical decoded fragments can have different raw spellings.
-	// Cache decoded offsets only, and never share them across results.
-	scanned := make(map[engine.ModelText][]engine.Edit)
+func (h *history) text(ctx context.Context, s string, result bool) (string, error) {
+	// Raw, decoded and rewritten representations belong to one text, not
+	// separate user-visible events. Never share this cache across results.
+	scanned := make(map[string]string)
 	shown := make(map[string]bool)
-	mask := func(input engine.ModelText) ([]engine.Edit, error) {
-		if safe, ok := scanned[input]; ok {
+	mask := func(raw string) (string, error) {
+		if safe, ok := scanned[raw]; ok {
 			return safe, nil
 		}
-		safe, err := h.maskDecoded(ctx, input, shown)
+		safe, err := h.maskRaw(ctx, raw, shown)
 		if err == nil {
-			scanned[input] = safe
+			scanned[raw] = safe
 		}
 		return safe, err
 	}
-	scan := textMask{numbers: h.saved, scan: mask}
-	return scan.text(s)
+	scan := textMask{result: result, scan: func(raw string) (string, error) { return h.escaped(ctx, raw, mask) }}
+	return scan.documentValue(h.numbers, s)
 }
 
-func (h *history) maskDecoded(
-	ctx context.Context, input engine.ModelText, shown map[string]bool,
-) ([]engine.Edit, error) {
-	m, err := h.engine.MaskDecoded(ctx, "", input)
+func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) (string, error) {
+	m, err := h.engine.Mask(ctx, "", engine.ModelBound, s)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	info, err := h.engine.Annotate(ctx, "", m.Text)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	for _, line := range append(m.Notices, info...) {
 		key := line
@@ -174,19 +177,19 @@ func (h *history) maskDecoded(
 		}
 	}
 	if h.session != "" && len(m.Notices) > 0 {
-		m, err = h.engine.MaskDecoded(ctx, h.session, input)
+		m, err = h.engine.Mask(ctx, h.session, engine.ModelBound, s)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 	}
 	if h.session != "" && len(info) > 0 {
 		info, err = h.engine.Annotate(ctx, h.session, m.Text)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 	}
 	h.showNotices(append(m.Notices, info...), shown)
-	return m.Edits, nil
+	return m.Text, nil
 }
 
 func (h *history) showNotices(lines []string, shown map[string]bool) {
@@ -198,32 +201,17 @@ func (h *history) showNotices(lines []string, shown map[string]bool) {
 	}
 }
 
-// Only saved literals opt a number into text masking. Keep the original
-// lexeme otherwise, even if it resembles a new card.
-func (m *matcher) maskNumber(n json.Number, visit func(string) (string, error)) (any, error) {
-	raw := string(n)
-	if m == nil || !m.matches(raw) {
-		return n, nil
-	}
-	safe, err := visit(raw)
-	if err != nil {
-		return nil, err
-	}
-	if safe == raw {
-		return nil, errWire
-	}
-	return safe, nil
-}
-
 // Member names can contain user data too. Never overwrite a different
 // member when two names would map to the same handle.
-func walk(v any, numbers *matcher, visit func(string) (string, error)) (any, error) {
+func walk(v any, numbers *numberIndex, visit func(string) (string, error)) (any, error) {
 	var err error
 	switch t := v.(type) {
 	case string:
 		return visit(t)
 	case json.Number:
-		return numbers.maskNumber(t, visit)
+		if saved, ok := numbers.lookup(string(t)); ok {
+			return saved.mask(visit)
+		}
 	case []any:
 		for i, item := range t {
 			t[i], err = walk(item, numbers, visit)

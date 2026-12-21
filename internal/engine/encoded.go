@@ -12,7 +12,7 @@ import (
 // Scan the literal registrations and their JSON spellings at every layer.
 // Only the input is decoded: a percent triplet in a password is data.
 func (msg message) candidates() ([]detect.Finding, error) {
-	if msg.decoded || msg.source == "" || len(msg.saved) == 0 || !strings.ContainsAny(msg.text, `\%`) {
+	if msg.source == "" || len(msg.saved) == 0 || !strings.ContainsAny(msg.text, `\%`) {
 		return detect.Candidates(msg.text, msg.opts), nil
 	}
 	aliases := make(map[string]string)
@@ -38,9 +38,9 @@ func (msg message) candidates() ([]detect.Finding, error) {
 }
 
 type spellingScan struct {
+	message
 	aliases map[string]string
 	found   []detect.Finding
-	message
 }
 
 // Bind matches to occurrences, not strings. The same bytes can be a
@@ -106,9 +106,5 @@ func (msg message) value(f detect.Finding) string {
 	if value, ok := msg.encoded[vault.Span{Start: f.Start, End: f.End}]; ok {
 		return value
 	}
-	raw := msg.text[f.Start:f.End]
-	if number, ok := msg.numbers[raw]; ok {
-		return number.original
-	}
-	return raw
+	return msg.text[f.Start:f.End]
 }

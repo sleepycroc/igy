@@ -30,10 +30,6 @@ type Options struct {
 	Filename   string
 	Label      string
 	Registered []Registered
-	// SavedNumbersOnly excludes JSON numbers from heuristic discovery.
-	SavedNumbersOnly bool
-	// RegisteredOnly scans opaque wire data without discovering values.
-	RegisteredOnly bool
 }
 
 // Finding identifies text[Start:End] by byte offset. Only keys have status
@@ -69,7 +65,6 @@ type candidate struct {
 type scan struct {
 	text    string
 	matches []candidate
-	numbers []span
 	opts    Options
 }
 
@@ -94,14 +89,8 @@ func Candidates(text string, opts Options) []Finding {
 
 func collect(text string, opts Options) scan {
 	s := scan{text: text, opts: opts}
-	if opts.SavedNumbersOnly {
-		s.hideNumbers()
-	}
-	if !opts.RegisteredOnly {
-		s.keys()
-		s.personal()
-	}
-	s.text = text
+	s.keys()
+	s.personal()
 	s.registered()
 	s.excludeNumbers()
 	if strings.ContainsAny(text, "$%<") || strings.Contains(text, "⟦") {
@@ -131,9 +120,6 @@ func (s *scan) exclude(spans [][]int, applies func(candidate) bool) {
 }
 
 func (s *scan) add(kind Kind, pos span, rank priority) {
-	if len(s.numbers) != 0 && s.partialNumber(pos) {
-		return
-	}
 	s.matches = append(s.matches, candidate{kind, pos, rank})
 }
 

@@ -10,18 +10,17 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
-func TestOpaqueCardDoesNotRegisterSuffix(t *testing.T) {
+func TestOpaqueCardKeepsUnrelatedNumbers(t *testing.T) {
 	f := setup(t)
 	handle, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.CARD, Value: "**** **** **** 2048"})
 	require.NoError(t, err)
 
 	sent, _ := f.post(exchange{
 		path: anth, reply: `{}`,
-		body: `{"model":"fake","max_tokens":2048,"messages":[{"role":"user","content":"hello 2048"},{"role":"assistant","content":[{"type":"tool_use","input":{"size":2048,"card":"**** **** **** 2048"}}]}]}`,
+		body: `{"model":"fake","max_tokens":2048,"messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"size":2048,"card":"**** **** **** 2048"}}]}]}`,
 	})
 	require.Contains(t, sent, `"max_tokens":2048`)
 	require.Contains(t, sent, `"size":2048`)
-	require.Contains(t, sent, "hello 2048")
 	require.Contains(t, sent, `"card":"`+handle+`"`)
 }
 

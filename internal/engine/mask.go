@@ -21,50 +21,25 @@ type message struct {
 	metadata metadataIndex
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
-	handles  map[string]string
-	numbers  map[string]savedNumber
 	encoded  map[vault.Span]string
 	session  Session
 	source   Source
 	text     string
 	opts     detect.Options
-	decoded  bool
-	boundary StringBoundary
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
 func (e *Engine) Mask(ctx context.Context, session Session, source Source, text string) (Result, error) {
-	return e.mask(ctx, session, source, ModelText{Text: text})
-}
-
-// MaskDecoded reports replacements relative to the decoded text.
-func (e *Engine) MaskDecoded(ctx context.Context, session Session, input ModelText) (Result, error) {
-	return e.mask(ctx, session, Decoded, input)
-}
-
-func (e *Engine) mask(ctx context.Context, session Session, source Source, input ModelText) (Result, error) {
-	text := input.Text
-	savedOnly := source == SavedText
-	decoded := source == Decoded || savedOnly
 	switch source {
 	case UserInput, ToolOutput, ModelBound:
-	case Decoded, SavedText:
-		source = ModelBound
 	default:
 		return Result{}, ErrSource
 	}
-	msg, err := e.catalog(ctx, source)
+	msg, err := e.catalog(ctx)
 	if err != nil {
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
-	msg.session, msg.text = session, text
-	msg.decoded = decoded
-	msg.boundary = input.StringBoundary
-	msg.opts.SavedNumbersOnly = source == ModelBound && !decoded
-	msg.opts.RegisteredOnly = savedOnly
-	if err = e.claimedNumbers(ctx, &msg); err != nil {
-		return Result{}, fmt.Errorf("read numeric aliases: %w", err)
-	}
+	msg.session, msg.source, msg.text = session, source, text
 	msg.encoded = make(map[vault.Span]string)
 	spans, err := e.components(ctx, msg)
 	if err != nil {
@@ -72,7 +47,6 @@ func (e *Engine) mask(ctx context.Context, session Session, source Source, input
 	}
 	parts := make([]string, 0, 2*len(spans)+1)
 	var notices []string
-	var edits []Edit
 	offset := 0
 	for _, span := range spans {
 		if span.visible() {
@@ -83,9 +57,6 @@ func (e *Engine) mask(ctx context.Context, session Session, source Source, input
 			return Result{}, fmt.Errorf("mask span: %w", replaceErr)
 		}
 		parts = append(parts, text[offset:span.Start], replacement)
-		if decoded {
-			edits = append(edits, Edit{Handle: replacement, Start: span.Start, End: span.End})
-		}
 		offset = span.End
 		if notice != "" {
 			for range max(1, span.denials) {
@@ -94,7 +65,7 @@ func (e *Engine) mask(ctx context.Context, session Session, source Source, input
 		}
 	}
 	parts = append(parts, text[offset:])
-	return Result{Text: strings.Join(parts, ""), Notices: notices, Edits: edits}, nil
+	return Result{Text: strings.Join(parts, ""), Notices: notices}, nil
 }
 
 // The detector and token package share the closed uppercase wire vocabulary.
@@ -106,16 +77,12 @@ func normalize(kind detect.Kind, value string) string {
 	return norm
 }
 
-func (e *Engine) catalog(ctx context.Context, source Source) (message, error) {
+func (e *Engine) catalog(ctx context.Context) (message, error) {
 	list, err := e.v.List(ctx)
 	if err != nil {
 		return message{}, err
 	}
-	msg := message{
-		source: source, metadata: indexMetadata(list), ignored: make(map[string]bool),
-		saved: make(map[string]detect.Kind), numbers: make(map[string]savedNumber),
-		handles: make(map[string]string),
-	}
+	msg := message{metadata: indexMetadata(list), ignored: make(map[string]bool), saved: make(map[string]detect.Kind)}
 	msg.opts.Normalize = normalize
 	for _, m := range list {
 		if !m.DeletedAt.IsZero() {
@@ -140,13 +107,14 @@ func (e *Engine) catalog(ctx context.Context, source Source) (message, error) {
 		if ignored {
 			msg.ignored[r.Value] = true
 		}
-		forms, normErr := RegisteredValues(source, m.Type, r.Value)
+		norm, normErr := token.Normalize(m.Type, r.Value)
 		if normErr != nil {
 			return message{}, normErr
 		}
-		msg.opts.Registered = append(msg.opts.Registered, forms...)
-		if source == ModelBound {
-			msg.indexForms(forms, savedNumber{original: r.Value, handle: m.Token})
+		kind := detect.Kind(m.Type)
+		msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: norm})
+		if norm != r.Value {
+			msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: r.Value})
 		}
 		// Keep the wire type's normalization, but protect the actual stored
 		// bytes as a credential during both masking and restore inspection.
@@ -180,13 +148,7 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose
 	}
-	handle, err := msg.existingHandle(m, value)
-	if err != nil {
-		return "", "", err
-	}
-	if handle == "" {
-		handle, err = e.v.GetOrCreate(ctx, entry)
-	}
+	handle, err := e.v.GetOrCreate(ctx, entry)
 	if errors.Is(err, vault.ErrDenied) {
 		return DeletedMarker, deletedNotice, nil
 	}
@@ -203,13 +165,12 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 		return handle, "", err
 	}
 	f := m.Finding
-	status := msg.keyStatus(f, handle)
 	if metadata, ok := msg.metadata[handle]; ok {
 		metadata.Type = stricter(metadata.Type, kind)
 		f = describeEntry(metadata, value)
+		f.Status = m.Status
 	} else {
 		msg.metadata[handle] = vault.Metadata{Type: kind, Provider: entry.Provider, Label: entry.Label}
 	}
-	f.Status = status
 	return handle, maskedNotice(f, msg.source, handle), nil
 }

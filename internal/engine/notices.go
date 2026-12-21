@@ -41,20 +41,6 @@ func description(f detect.Finding) string {
 	return "value"
 }
 
-// Only registrations and self-identifying keys were visible at the
-// enclosing boundary. Assignment-only discoveries use their own quotes.
-func (msg message) keyStatus(f detect.Finding, handle string) detect.KeyStatus {
-	status := f.Status
-	if msg.boundary.Quoted && f.Type == detect.Key && (msg.metadata[handle].Type == token.KEY || status.Prefix != "") &&
-		(f.Start == 0 || f.End == len(msg.text)) {
-		status.Quoted = true
-		if strings.TrimSpace(msg.text) == msg.text[f.Start:f.End] {
-			status.Whitespace = msg.boundary.Padding
-		}
-	}
-	return status
-}
-
 func keyStatus(f detect.Finding) string {
 	if f.Type != detect.Key {
 		return ""

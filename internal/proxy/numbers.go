@@ -2,69 +2,66 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
-	"github.com/sleepycroc/igy/internal/engine"
-	"github.com/sleepycroc/igy/internal/exitcheck"
+	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
-// The same request-local index gates native and embedded numeric slots.
-type matcher struct {
-	exact       func(string) string
-	forms       map[string]bool
-	pathStarts  map[byte][]string
-	backslashes []detect.Registered
-}
-
-func (m *matcher) literalSlashes(text string) map[int]bool {
-	if len(m.backslashes) == 0 || !strings.Contains(text, `\`) {
-		return nil
-	}
-	literal := make(map[int]bool)
-	opts := detect.Options{RegisteredOnly: true, Registered: m.backslashes}
-	for _, hit := range detect.Detect(text, opts) {
-		for i := hit.Start; i < hit.End; i++ {
-			if text[i] == '\\' {
-				literal[i] = true
-			}
+// Only scalar generation controls at the request root are exempt. The same
+// field names inside schemas, extensions and history carry model data.
+func takeControls(body object) object {
+	controls := make(object)
+	for _, key := range []string{
+		"max_tokens", "max_output_tokens", "max_completion_tokens", "temperature",
+		"top_p", "top_k", "n", "seed", "frequency_penalty", "presence_penalty",
+	} {
+		if number, ok := body[key].(json.Number); ok {
+			controls[key] = number
+			delete(body, key)
 		}
 	}
-	return literal
+	return controls
 }
 
-// In unquoted logs a path separator can look like a control escape at
-// the start of a pasted secret. Prefer the literal letter only when the
-// complete saved spelling matches the decoded suffix. The source map
-// still covers both bytes, so the separator cannot escape the handle.
-func (m *matcher) pathText(decoded string, raw func(int) int) string {
-	var adjusted []byte
-	for i := range len(decoded) {
-		if decoded[i] >= ' ' || raw(i+1)-raw(i) != 2 {
-			continue
-		}
-		for _, value := range m.pathStarts[decoded[i]] {
-			if strings.HasPrefix(decoded[i+1:], value[1:]) {
-				if adjusted == nil {
-					adjusted = []byte(decoded)
-				}
-				adjusted[i] = value[0]
-				break
-			}
-		}
+// numberIndex maps complete JSON number literals to saved handles. It is a
+// read-only view of the store: numbers are never detected or registered.
+type numberIndex struct {
+	exact   func(string) string
+	aliases map[string]savedNumber
+	saved   func() (*matcher, error)
+}
+
+// savedNumber is a handle and a spelling the store already holds for it.
+type savedNumber struct{ handle, spelling string }
+
+func (n *numberIndex) lookup(literal string) (savedNumber, bool) {
+	if n == nil {
+		return savedNumber{}, false
 	}
-	if adjusted != nil {
-		return string(adjusted)
+	if h := n.exact(literal); h != "" {
+		return savedNumber{h, literal}, true
 	}
-	return decoded
+	alias, ok := n.aliases[literal]
+	return alias, ok
 }
 
-func (m *matcher) matches(literal string) bool {
-	return m.forms[literal] || m.exact(literal) != ""
+// Mask the stored spelling like any text so a number gets the same handle
+// and notices as its quoted form, without reserving a new spelling.
+func (s savedNumber) mask(text func(string) (string, error)) (string, error) {
+	masked, err := text(s.spelling)
+	if err != nil {
+		return "", err
+	}
+	if _, parseErr := token.Parse(masked); parseErr != nil {
+		return s.handle, nil
+	}
+	return masked, nil
 }
 
-func (x *exchange) savedMatcher(ctx context.Context) (*matcher, error) {
+func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
 	exact, err := x.vault.ExactAliases(ctx)
 	if err != nil {
 		return nil, err
@@ -73,42 +70,70 @@ func (x *exchange) savedMatcher(ctx context.Context) (*matcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &matcher{exact: exact, forms: make(map[string]bool), pathStarts: make(map[byte][]string)}
+	n := &numberIndex{
+		exact: exact, aliases: make(map[string]savedNumber),
+		saved: func() (*matcher, error) { return x.savedMatcher(ctx) },
+	}
 	for _, entry := range list {
+		switch entry.Type {
+		case token.PHONE, token.CARD, token.RRN:
+		case token.KEY, token.PW, token.EMAIL, token.NAME:
+			continue
+		}
 		if !entry.DeletedAt.IsZero() {
 			continue
 		}
-		r, resolveErr := x.vault.Resolve(ctx, entry.Token)
-		if resolveErr != nil {
-			return nil, resolveErr
+		r, err := x.vault.Resolve(ctx, entry.Token)
+		if err != nil {
+			return nil, err
 		}
 		if r.Status != vault.Live {
-			return nil, vault.ErrDenied
+			continue
 		}
-		forms, normErr := engine.RegisteredValues(engine.ModelBound, entry.Type, r.Value)
-		if normErr != nil {
-			return nil, normErr
-		}
-		for _, form := range forms {
-			m.index(form)
+		if alias := numericAlias(entry.Type, r.Value); alias != "" {
+			n.aliases[alias] = savedNumber{entry.Token, r.Value}
 		}
 	}
-	return m, nil
+	return n, nil
 }
 
-func (m *matcher) index(form detect.Registered) {
-	s := form.Normalized
-	if s == "" {
-		return
+var separators = strings.NewReplacer("(", "", ")", "", " ", "", "-", "")
+
+// A separator-stripped spelling is an alias only when the whole saved value
+// has its type's shape and the digits pass that type's validator. A phone's
+// decimal point is not a separator, so it stays in the number literal.
+func numericAlias(kind token.Type, value string) string {
+	raw := strings.TrimSpace(value)
+	if !vault.NumericShape(kind, raw) {
+		return ""
 	}
-	if detect.JSONNumber(s) {
-		m.forms[s] = true
+	literal := separators.Replace(strings.TrimPrefix(raw, "+"))
+	digits := strings.ReplaceAll(literal, ".", "")
+	switch kind {
+	case token.PHONE:
+		if len(digits) >= 8 && strings.Count(literal, ".") <= 1 {
+			return literal
+		}
+	case token.CARD:
+		if len(digits) >= 13 && len(digits) <= 19 && detect.Luhn(digits) {
+			return digits
+		}
+	case token.RRN:
+		if validRRN(digits) {
+			return digits
+		}
+	case token.KEY, token.PW, token.EMAIL, token.NAME:
 	}
-	if strings.Contains(s, `\`) {
-		m.backslashes = append(m.backslashes, form)
+	return ""
+}
+
+func validRRN(digits string) bool {
+	if len(digits) != 13 {
+		return false
 	}
-	control, _ := exitcheck.DecodeJSONLayer(`\`+s[:1], nil)
-	if len(control) == 1 && control[0] < ' ' {
-		m.pathStarts[control[0]] = append(m.pathStarts[control[0]], s)
+	sum := 0
+	for i := range 12 {
+		sum += int(digits[i]-'0') * (i%8 + 2)
 	}
+	return (11-sum%11)%10 == int(digits[12]-'0')
 }

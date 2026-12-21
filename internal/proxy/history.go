@@ -74,7 +74,7 @@ func (h *history) removeEcho(m object) bool {
 }
 
 func (h *history) responseRecord(ctx context.Context, m object) error {
-	if err := h.mask(ctx, m); err != nil {
+	if err := h.mask(ctx, m, strings.HasSuffix(str(m["type"]), "_call_output")); err != nil {
 		return err
 	}
 	switch m["type"] {
@@ -99,7 +99,8 @@ func (h *history) message(ctx context.Context, m object) error {
 	if parts != nil {
 		delete(m, "content")
 	}
-	if err := h.mask(ctx, m); err != nil {
+	tool := m["role"] == "tool" || m["role"] == "function"
+	if err := h.mask(ctx, m, tool); err != nil {
 		return err
 	}
 	if parts == nil {
@@ -111,7 +112,7 @@ func (h *history) message(ctx context.Context, m object) error {
 		if block == nil {
 			return errWire
 		}
-		if err := h.mask(ctx, block); err != nil {
+		if err := h.mask(ctx, block, tool || block["type"] == "tool_result"); err != nil {
 			return err
 		}
 		switch block["type"] {
@@ -172,10 +173,10 @@ func (h *history) record(ctx context.Context, call object) error {
 	if id == "" {
 		return nil
 	}
-	index := textMask{numbers: h.saved, scan: func(s engine.ModelText) ([]engine.Edit, error) {
-		m, maskErr := h.engine.Mask(ctx, "", engine.SavedText, s.Text)
+	_, err := walk(h.arguments(call).value, nil, func(s string) (string, error) {
+		m, maskErr := h.engine.Mask(ctx, "", engine.ModelBound, s)
 		if maskErr != nil {
-			return nil, maskErr
+			return "", maskErr
 		}
 		for _, span := range token.Scan(m.Text) {
 			if span.Err != nil {
@@ -187,11 +188,7 @@ func (h *history) record(ctx context.Context, call object) error {
 				h.calls[id] = append(h.calls[id], line)
 			}
 		}
-		return m.Edits, nil
-	}}
-	_, err := walk(h.arguments(call).value, nil, func(s string) (string, error) {
-		_, scanErr := index.text(s)
-		return s, scanErr
+		return s, nil
 	})
 	return err
 }
