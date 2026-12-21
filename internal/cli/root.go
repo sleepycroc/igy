@@ -9,6 +9,9 @@ func NewRootCommand() *cobra.Command {
 		Use:          "igy",
 		SilenceUsage: true,
 	}
-	root.AddCommand(newVersionCommand())
+	root.AddCommand(
+		newVersionCommand(), newInitCommand(), newAddCommand(), newListCommand(),
+		newDeleteCommand(), newImportCommand(), newIgnoreCommand(), newVaultCommand(), newRecoverCommand(),
+	)
 	return root
 }
