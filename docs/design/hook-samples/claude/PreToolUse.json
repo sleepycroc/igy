@@ -1,0 +1,12 @@
+{
+  "session_id": "c7cf10d0-ce15-4e81-8691-41e07a1b1c9c",
+  "transcript_path": "/tmp/probe/config/projects/-tmp-probe-project/c7cf10d0-ce15-4e81-8691-41e07a1b1c9c.jsonl",
+  "cwd": "/tmp/probe/project",
+  "prompt_id": "043ffa84-d7e3-4be4-9738-d6fc577b0269",
+  "permission_mode": "default",
+  "effort": {"level": "medium"},
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {"command": "printf TOKEN > witness; cat fixture"},
+  "tool_use_id": "toolu_probe"
+}

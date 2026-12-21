@@ -1,0 +1,10 @@
+{
+  "sessionId": "01a296bd-9f5f-7399-a084-455cdf6e0051",
+  "event": {
+    "type": "input",
+    "inputId": "01a296bd-9f5f-7399-a084-455cdf6e0051:1",
+    "text": "probe  010-0000-0000",
+    "source": "interactive",
+    "attribution": "user"
+  }
+}

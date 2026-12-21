@@ -1,0 +1,12 @@
+{
+  "session_id": "01a296bd-7d02-7b20-8f40-871ee7064e83",
+  "turn_id": "01a296bd-7d0b-7391-b83d-961a922274bf",
+  "transcript_path": "/tmp/probe/config/sessions/2026/12/21/rollout-2026-12-21T12-55-30-01a296bd-7d02-7b20-8f40-871ee7064e83.jsonl",
+  "cwd": "/tmp/probe/project",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5.4",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "Bash",
+  "tool_input": {"command": "printf TOKEN > witness; cat fixture"},
+  "tool_use_id": "call_probe"
+}
