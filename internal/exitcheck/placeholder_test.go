@@ -91,3 +91,25 @@ func TestShortOptionsDoNotImplyPasswords(t *testing.T) {
 		})
 	}
 }
+
+func TestCredentialPositionRestrictsOnlyTheRelevantOccurrence(t *testing.T) {
+	t.Parallel()
+	email := handle(t, token.EMAIL, "")
+	c := exitcheck.Checker{Resolver: vault{email: exitcheck.Value("fake@example.invalid")}}
+	h := token.Format(email)
+	dst := exitcheck.ExternalSend("mail")
+	control := "client --user " + h + " --cache-token=" + h
+	plain, block := c.Check(t.Context(), dst, control)
+	require.Nil(t, block)
+	require.Equal(t, "client --user fake@example.invalid --cache-token=fake@example.invalid", plain.Text)
+
+	input := control + ` --password "` + h + `" --user ` + h + "\nAuthorization: Bearer " + h
+	result, blocks := c.CheckAll(t.Context(), dst, input)
+	require.Zero(t, result)
+	require.Len(t, blocks, 2)
+	for i, start := range []int{len(control + ` --password "`), len(input) - len(h)} {
+		require.Equal(t, exitcheck.Denied, blocks[i].Reason)
+		require.Equal(t, start, blocks[i].Start)
+		require.Equal(t, h, input[start:blocks[i].End])
+	}
+}

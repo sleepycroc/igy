@@ -90,6 +90,7 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 		return Result{}, []Block{*b}
 	}
 	spans := token.Scan(text)
+	positions := CredentialPositions(text)
 	values := make([]Value, len(spans))
 	var blocks []Block
 	offset := 0
@@ -109,6 +110,9 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 			continue
 		}
 		value, b := c.resolve(ctx, dst, span.Token)
+		if kind, contextual := positions[span.Start]; b == nil && contextual {
+			b = c.Policy.Check(dst, kind)
+		}
 		if b != nil {
 			b.Start, b.End, b.Token = span.Start, span.End, span.Token
 			blocks = append(blocks, *b)

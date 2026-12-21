@@ -28,10 +28,33 @@ const (
 var (
 	standalone   = regexp.MustCompile(`(?i)^\s*(x{3,})\s*$`)
 	reference    = regexp.MustCompile(`\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`)
+	valueStart   = regexp.MustCompile(`(?i)` + position)
 	credential   = regexp.MustCompile(`(?i)` + position + `(` + filler + `|` + template + `)|(` + template + `)`)
 	password     = regexp.MustCompile(`(?:^|[^a-z0-9])` + passwordPart + `(?:[_-]|\b)`)
 	providerName = regexp.MustCompile(`(?:^|[^a-z0-9])(openai|anthropic|github|stripe|google|aws|slack|gitlab|npm)[_-]`)
 )
+
+// CredentialPositions maps the byte offset of each credential value to its
+// field type. Use the same prefix grammar as placeholder checks, including
+// the flag boundary that keeps unrelated options out of credential policy.
+func CredentialPositions(text string) map[int]token.Type {
+	positions := make(map[int]token.Type)
+	for _, m := range valueStart.FindAllStringIndex(text, -1) {
+		kind := credentialKind(strings.ToLower(text[m[0]:m[1]]))
+		positions[m[1]] = kind
+		// A detector may exclude padding inside opening quotes.
+		trimmed := strings.TrimLeft(text[m[1]:], " \t\r\n")
+		positions[len(text)-len(trimmed)] = kind
+	}
+	return positions
+}
+
+func credentialKind(hint string) token.Type {
+	if password.MatchString(hint) {
+		return token.PW
+	}
+	return token.KEY
+}
 
 func (c Checker) placeholders(ctx context.Context, text string) []Block {
 	// Hide variable names without shifting the byte offsets of later matches.
@@ -48,11 +71,7 @@ func (c Checker) placeholders(ctx context.Context, text string) []Block {
 			start, end = m[4], m[5]
 		}
 		hint := strings.ToLower(text[m[0]:end])
-		kind := token.KEY
-		if password.MatchString(hint) {
-			kind = token.PW
-		}
-		b := c.suggest(ctx, kind, provider(hint))
+		b := c.suggest(ctx, credentialKind(hint), provider(hint))
 		b.Start, b.End = start, end
 		blocks = append(blocks, *b)
 	}
