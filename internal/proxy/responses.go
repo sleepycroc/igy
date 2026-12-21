@@ -219,8 +219,8 @@ func (s *stream) emitMessage(idx any, item object) error {
 		empty := object{"type": "output_text", "text": "", "annotations": []any{}}
 		for _, event := range []object{
 			{"type": "response.content_part.added", "part": empty},
-			{"type": "response.output_text.delta", "delta": obj(v)["text"]},
-			{"type": "response.output_text.done", "text": obj(v)["text"]},
+			{"type": "response.output_text.delta", "delta": obj(v)["text"], "logprobs": []any{}},
+			{"type": "response.output_text.done", "text": obj(v)["text"], "logprobs": []any{}},
 			{"type": "response.content_part.done", "part": v},
 		} {
 			maps.Copy(event, base)

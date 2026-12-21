@@ -34,6 +34,7 @@ type responseFrame struct {
 	Type     string
 	ItemID   string `json:"item_id"`
 	Item     struct{ ID string }
+	Logprobs json.RawMessage
 	Sequence int `json:"sequence_number"`
 }
 
@@ -107,4 +108,34 @@ func requireFrameIndexes(t *testing.T, frames []responseFrame, ids []string) {
 		}
 	}
 	require.Equal(t, ids, added)
+}
+
+func TestSyntheticTextEventsHaveEmptyLogprobs(t *testing.T) {
+	const scores = `[{"token":"DONE","logprob":-0.3,"bytes":[68,79,78,69],"top_logprobs":[]}]`
+	reply := events(
+		`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"type":"message","id":"model","content":[]}}`,
+		`{"type":"response.output_text.delta","sequence_number":1,"output_index":0,"content_index":0,"item_id":"model","delta":"DONE","logprobs":`+scores+`}`,
+		`{"type":"response.output_text.done","sequence_number":2,"output_index":0,"content_index":0,"item_id":"model","text":"DONE","logprobs":`+scores+`}`,
+		`{"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":`+answerItem+`}`,
+		`{"type":"response.completed","sequence_number":4,"response":{"output":[`+answerItem+`]}}`)
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		t.Run(string(mode), func(t *testing.T) {
+			f := setup(t)
+			_, got := f.post(exchange{path: resp, mode: mode, body: `{"input":"` + fake + `"}`, reply: reply})
+			var types []string
+			for _, frame := range responseFrames(t, got) {
+				if frame.Type != "response.output_text.delta" && frame.Type != "response.output_text.done" {
+					continue
+				}
+				types = append(types, frame.Type)
+				if frame.ItemID == "model" {
+					require.JSONEq(t, scores, string(frame.Logprobs))
+				} else {
+					require.Equal(t, "[]", string(frame.Logprobs))
+				}
+			}
+			pair := []string{"response.output_text.delta", "response.output_text.done"}
+			require.Equal(t, append(pair, pair...), types)
+		})
+	}
 }
