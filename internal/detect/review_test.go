@@ -20,6 +20,7 @@ type reviewHit struct {
 type reviewCase struct {
 	name, text string
 	provider   string
+	lastPrefix string
 	padding    string
 	registry   []detect.Registered
 	want       []reviewHit
@@ -41,6 +42,7 @@ func TestReviewCorpus(t *testing.T) {
 	cases = append(cases, quotedCases(pat)...)
 	cases = append(cases, providerCases(pat)...)
 	cases = append(cases, reviewFourCases(pat)...)
+	cases = append(cases, reviewFiveCases()...)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := detect.Options{Registered: tc.registry, Normalize: normalizeReviewValue}
@@ -49,7 +51,10 @@ func TestReviewCorpus(t *testing.T) {
 			for i, f := range got {
 				actual := reviewHit{f.Type, f.Start, f.End, f.Registered}
 				require.Equal(t, tc.want[i], actual)
-				if tc.provider != "" {
+				if tc.lastPrefix != "" && i == len(got)-1 {
+					require.Equal(t, tc.lastPrefix, f.Status.Prefix)
+				}
+				if tc.provider != "" && (tc.lastPrefix == "" || i == len(got)-1) {
 					require.Equal(t, tc.provider, f.Provider)
 					require.Equal(t, detect.Prefix, f.ProviderEvidence)
 					require.True(t, f.Status.ExpectedLength)
