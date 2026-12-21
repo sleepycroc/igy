@@ -1,4 +1,9 @@
 // Package exitcheck restores vault handles only when the whole operation is safe.
+//
+// By default, .env and .env.* are secret files except for shared templates
+// ending in .example, .sample, .template or .dist (including .env.prod.example).
+// Templates follow source policy: personal data can be restored, but keys and
+// passwords require an exact allowed path.
 package exitcheck
 
 import (
@@ -36,9 +41,13 @@ func (ExternalSend) destination() {}
 func (secretFile) destination()   {}
 func (sourceFile) destination()   {}
 
-// File classifies only .env and .env.* basenames as secret files.
+// File classifies a write by basename, excluding shared dotenv templates.
 func File(path string) Destination {
 	name := filepath.Base(path)
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".example", ".sample", ".template", ".dist":
+		return sourceFile(path)
+	}
 	if name == ".env" || strings.HasPrefix(name, ".env.") {
 		return secretFile(path)
 	}

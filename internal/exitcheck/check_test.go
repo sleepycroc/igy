@@ -44,7 +44,8 @@ func TestDestinationMatrix(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	allowed := filepath.Join(dir, "app.env")
-	policy := exitcheck.Policy{AllowedPaths: []string{allowed}}
+	template := filepath.Join(dir, ".env.example")
+	policy := exitcheck.Policy{AllowedPaths: []string{allowed, template}}
 	for _, tc := range []struct {
 		dst         exitcheck.Destination
 		name        string
@@ -53,6 +54,15 @@ func TestDestinationMatrix(t *testing.T) {
 		{exitcheck.Command{}, "execute", true},
 		{exitcheck.File(".env"), "dotenv", true},
 		{exitcheck.File(filepath.Join(dir, ".env.test")), "dotenv suffix", true},
+		{exitcheck.File(".env.example"), "example", false},
+		{exitcheck.File(".env.sample"), "sample", false},
+		{exitcheck.File(".env.template"), "template", false},
+		{exitcheck.File(".env.dist"), "dist", false},
+		{exitcheck.File(".env.test.example"), "test example", false},
+		{exitcheck.File(".env.prod.sample"), "prod sample", false},
+		{exitcheck.File(".env.dev.local.template"), "local template", false},
+		{exitcheck.File(".env.local.dist"), "local dist", false},
+		{exitcheck.File(template), "explicitly allowed template", true},
 		{exitcheck.File("app.go"), "source", false},
 		{exitcheck.ExternalSend("slack"), "external", false},
 		{exitcheck.File(allowed), "allowed", true},
