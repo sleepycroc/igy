@@ -15,6 +15,33 @@ type toolInput struct {
 	name, field string
 }
 
+func containerShell(item object) bool {
+	switch obj(item["environment"])["type"] {
+	case "container_reference", "container_auto":
+		return true
+	default:
+		return false
+	}
+}
+
+// Provider-run items describe work already performed remotely. They are
+// never an execution boundary. Unrecognized call forms still fail closed.
+func (x *exchange) clientCall(item object) bool {
+	switch item["type"] {
+	case "web_search_call", "file_search_call", "code_interpreter_call", "image_generation_call", "mcp_call":
+		return false
+	case "tool_search_call":
+		return item["execution"] != "server"
+	case "shell_call":
+		if item["environment"] != nil {
+			return !containerShell(item)
+		}
+		return !x.hostedShell
+	default:
+		return strings.HasSuffix(str(item["type"]), "_call")
+	}
+}
+
 func (x *exchange) arguments(call object) toolInput {
 	switch x.path {
 	case messages:

@@ -52,6 +52,7 @@ const (
 type fixture struct {
 	t        *testing.T
 	e        *engine.Engine
+	v        *vault.Vault
 	pw, mail string
 }
 
@@ -69,7 +70,7 @@ func setup(t *testing.T) *fixture {
 	require.NoError(t, err)
 	mail, err := v.GetOrCreate(t.Context(), vault.Entry{Type: token.EMAIL, Value: email})
 	require.NoError(t, err)
-	return &fixture{t, e, pw, mail}
+	return &fixture{t, e, v, pw, mail}
 }
 
 type exchange struct {

@@ -59,6 +59,11 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	key := "messages"
 	if x.path == responses {
 		key = "input"
+		for _, rawTool := range list(body["tools"]) {
+			if t := obj(rawTool); t["type"] == "shell" {
+				x.hostedShell = containerShell(t)
+			}
+		}
 	}
 	input := body[key]
 	delete(body, key)
@@ -144,43 +149,6 @@ func (h *history) text(ctx context.Context, s string) (string, error) {
 	h.visible = append(h.visible, m.Notices...)
 	h.visible = append(h.visible, info...)
 	return m.Text, nil
-}
-
-func (h *history) mask(ctx context.Context, m object) error {
-	// Only provider function arguments carry a second JSON envelope. Decode
-	// those before the walk so even escaped member names are matched.
-	var functions []object
-	switch h.path {
-	case chat:
-		functions = append(functions, obj(m["function_call"]))
-		for _, v := range list(m["tool_calls"]) {
-			functions = append(functions, obj(obj(v)["function"]))
-		}
-	case responses:
-		if m["type"] == "function_call" {
-			functions = append(functions, m)
-		}
-	}
-	var decoded []object
-	for _, fn := range functions {
-		if raw := str(fn["arguments"]); raw != "" {
-			if args, err := decode(strings.NewReader(raw)); err == nil && obj(args) != nil {
-				fn["arguments"] = args
-				decoded = append(decoded, fn)
-			}
-		}
-	}
-	if _, err := walk(m, func(s string) (string, error) { return h.text(ctx, s) }); err != nil {
-		return err
-	}
-	for _, fn := range decoded {
-		data, err := json.Marshal(fn["arguments"])
-		if err != nil {
-			return err
-		}
-		fn["arguments"] = string(data)
-	}
-	return nil
 }
 
 // Member names can contain user data too. Never overwrite a different

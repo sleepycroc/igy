@@ -12,15 +12,16 @@ import (
 
 type stream struct {
 	*exchange
-	w        http.ResponseWriter
-	text     map[string]string
-	prose    map[string]bool
-	blocks   map[string]object
-	chats    map[string]map[int]object
-	done     map[string]object
-	next     int
-	sequence int
-	allowed  bool
+	w          http.ResponseWriter
+	text       map[string]string
+	prose      map[string]bool
+	blocks     map[string]object
+	chats      map[string]map[int]object
+	done       map[string]object
+	next       int
+	sequence   int64
+	allowed    bool
+	resequence bool
 }
 
 func (x *exchange) stream(ctx context.Context, w http.ResponseWriter, r io.Reader) error {
@@ -84,8 +85,7 @@ func (s *stream) send(m object) error {
 		event = "event: " + kind + "\n"
 	}
 	if s.path == responses {
-		m["sequence_number"] = s.sequence
-		s.sequence++
+		s.numberEvent(m)
 	}
 	data, err := json.Marshal(m)
 	if err != nil {
@@ -95,6 +95,19 @@ func (s *stream) send(m object) error {
 		return err
 	}
 	return http.NewResponseController(s.w).Flush()
+}
+
+// Keep provider sequence numbers until the first synthetic event. From
+// there on the output stream has its own number of events.
+func (s *stream) numberEvent(m object) {
+	if s.resequence {
+		m["sequence_number"] = s.sequence
+	} else if n, ok := m["sequence_number"].(json.Number); ok {
+		if value, err := n.Int64(); err == nil {
+			s.sequence = value
+		}
+	}
+	s.sequence++
 }
 
 // Only an unfinished handle needs lookahead. Ordinary prose is flushed

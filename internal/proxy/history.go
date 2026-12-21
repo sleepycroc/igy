@@ -28,7 +28,7 @@ func (h *history) messages(ctx context.Context, input []any) ([]any, error) {
 			return nil, err
 		}
 	}
-	out := input[:0]
+	out := make([]any, 0, len(input))
 	for _, entry := range input {
 		m := obj(entry)
 		if m["role"] == "assistant" && h.removeEcho(m) {
@@ -38,6 +38,11 @@ func (h *history) messages(ctx context.Context, input []any) ([]any, error) {
 			return nil, err
 		}
 		out = append(out, entry)
+		if h.path == responses && len(h.lines) > 0 && !h.clientCall(m) {
+			notice := object{"role": "user"}
+			h.attach(notice, "content")
+			out = append(out, notice)
+		}
 	}
 	return out, nil
 }
@@ -68,9 +73,27 @@ func (h *history) removeEcho(m object) bool {
 	return len(list(m["content"])) == 0 && len(list(m["tool_calls"])) == 0
 }
 
+func (h *history) responseRecord(ctx context.Context, m object) error {
+	if err := h.mask(ctx, m); err != nil {
+		return err
+	}
+	switch m["type"] {
+	case "function_call_output", "custom_tool_call_output":
+		h.attach(m, "output")
+	case "shell_call_output", "local_shell_call_output", "apply_patch_call_output", "computer_call_output":
+		// Structured records are not content arrays. Leave the output
+		// intact and emit a separate message immediately after this item.
+		h.lines = append(h.lines, h.calls[responseCallID(m)]...)
+	}
+	return nil
+}
+
 func (h *history) message(ctx context.Context, m object) error {
 	if m == nil {
 		return errWire
+	}
+	if h.path == responses && m["role"] == nil && m["type"] != "message" {
+		return h.responseRecord(ctx, m)
 	}
 	parts := list(m["content"])
 	if parts != nil {
@@ -78,13 +101,6 @@ func (h *history) message(ctx context.Context, m object) error {
 	}
 	if err := h.mask(ctx, m); err != nil {
 		return err
-	}
-	switch {
-	case isCall(m):
-		return nil
-	case strings.HasSuffix(str(m["type"]), "_call_output"):
-		h.attach(m, "output")
-		return nil
 	}
 	if parts == nil {
 		h.attach(m, "content")
@@ -129,7 +145,7 @@ func (h *history) indexCalls(ctx context.Context, input []any) error {
 				calls = append(calls, obj(call))
 			}
 		case responses:
-			if isCall(m) {
+			if h.clientCall(m) {
 				calls = append(calls, m)
 			}
 		}
@@ -142,8 +158,17 @@ func (h *history) indexCalls(ctx context.Context, input []any) error {
 	return nil
 }
 
+func responseCallID(item object) string {
+	switch item["type"] {
+	case "local_shell_call", "local_shell_call_output":
+		return cmp.Or(str(item["id"]), str(item["call_id"]))
+	default:
+		return cmp.Or(str(item["call_id"]), str(item["id"]))
+	}
+}
+
 func (h *history) record(ctx context.Context, call object) error {
-	id := cmp.Or(str(call["call_id"]), str(call["id"]))
+	id := responseCallID(call)
 	if id == "" {
 		return nil
 	}

@@ -55,9 +55,10 @@ func New(cfg config.Proxy, e *engine.Engine, mode Mode) (http.Handler, error) {
 
 type exchange struct {
 	*handler
-	path    string
-	session engine.Session
-	visible []string
+	path        string
+	session     engine.Session
+	visible     []string
+	hostedShell bool
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

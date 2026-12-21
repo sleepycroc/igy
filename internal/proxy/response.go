@@ -124,7 +124,7 @@ func completed(r object) bool {
 
 func (x *exchange) output(ctx context.Context, item object, confirmed bool) object {
 	switch {
-	case isCall(item):
+	case x.mode == Restore && x.clientCall(item):
 		if !completed(item) || (!confirmed && item["status"] != "completed") {
 			return assistant("msg_igy_"+str(item["id"]), "[igy] blocked: incomplete tool call. Retry the entire call.")
 		}

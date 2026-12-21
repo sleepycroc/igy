@@ -9,12 +9,19 @@ import (
 )
 
 func (s *stream) responsesEvent(ctx context.Context, m object) error {
+	switch m["type"] {
+	case "response.completed", "response.incomplete", "response.failed":
+		return s.finishResponse(ctx, m)
+	}
+	if s.mode == MaskOnly {
+		return s.send(m)
+	}
 	idx := m["output_index"]
 	key := fmt.Sprint(idx)
 	item := obj(m["item"])
 	switch m["type"] {
 	case "response.output_item.added":
-		if isCall(item) {
+		if s.clientCall(item) {
 			s.blocks[key] = item
 			return nil
 		}
@@ -31,16 +38,14 @@ func (s *stream) responsesEvent(ctx context.Context, m object) error {
 			p["text"] = s.display(ctx, str(p["text"]))
 		}
 	case "response.output_item.done":
-		if isCall(item) {
+		if s.clientCall(item) {
 			return s.completeItem(ctx, idx, item)
 		}
 		m["item"] = s.output(ctx, item, true)
-	case "response.completed", "response.incomplete", "response.failed":
-		return s.finishResponse(ctx, m)
 	default:
 		// Native tools may also report progress. Never leak a call's id or
 		// inputs while its verdict is pending.
-		if s.blocks[key] != nil || strings.Contains(str(m["type"]), "_call.") {
+		if s.blocks[key] != nil {
 			return nil
 		}
 	}
@@ -56,6 +61,7 @@ func (s *stream) finishResponse(ctx context.Context, m object) error {
 
 func (s *stream) finishText(ctx context.Context, key string, m object) error {
 	if tail := s.tail(ctx, key); tail != "" {
+		s.resequence = true
 		extra := maps.Clone(m)
 		delete(extra, "text")
 		extra["type"] = "response.output_text.delta"
@@ -91,10 +97,6 @@ func collectArguments(call, m object) error {
 	return nil
 }
 
-func isCall(item object) bool {
-	return strings.HasSuffix(str(item["type"]), "_call")
-}
-
 func (s *stream) completeItem(ctx context.Context, idx any, item object) error {
 	key := fmt.Sprint(idx)
 	call := s.blocks[key]
@@ -117,7 +119,7 @@ func (s *stream) snapshot(ctx context.Context, r object, success bool) error {
 	out := list(r["output"])
 	for i, v := range out {
 		key := strconv.Itoa(i)
-		if isCall(obj(v)) && s.done[key] == nil {
+		if s.mode == Restore && s.clientCall(obj(v)) && s.done[key] == nil {
 			delete(s.blocks, key)
 			s.done[key] = s.output(ctx, obj(v), success && completed(r))
 			if err := s.emitItem(i, s.done[key]); err != nil {
@@ -146,6 +148,7 @@ func (s *stream) snapshot(ctx context.Context, r object, success bool) error {
 }
 
 func (s *stream) emitItem(idx any, item object) error {
+	s.resequence = true
 	start := maps.Clone(item)
 	start["status"] = "in_progress"
 	field := "arguments"
