@@ -1,16 +1,45 @@
-// Package codex describes Codex CLI's measured hook capabilities.
+// Package codex binds Codex command hooks to the shared igy runtime.
 package codex
 
-import "github.com/sleepycroc/igy/internal/adapter"
+import (
+	"github.com/sleepycroc/igy/internal/adapter"
+	"github.com/sleepycroc/igy/internal/wrap"
+)
 
-// New registers discovery without installing unimplemented hooks.
+type harness struct{ adapter.Stub }
+
+// New registers Codex's measured command hooks.
 func New() adapter.Harness {
-	return adapter.Stub{
-		DirectoryEnv: "CODEX_HOME", Directory: ".codex", Files: []string{"hooks.json", "config.toml"},
+	files := []string{"hooks.json", "config.toml"}
+	if wrap.Supported {
+		files = append(files, "igy-bin/codex")
+	}
+	return harness{adapter.Stub{
+		DirectoryEnv: "CODEX_HOME", Directory: ".codex", Files: files,
 		Capabilities: adapter.Profile{
 			Name: "codex", Tier: "basic", Restore: adapter.Hook,
-			Limitations: "rollouts keep prompts; stderr and SQLite/WAL can retain real values; " +
-				"hook failures can fail open; user notices need the proxy",
+			Events: map[string]adapter.Event{
+				"UserPromptSubmit": {Flow: adapter.ObservePrompt, Parse: parse("UserPromptSubmit"), Block: block},
+				"PreToolUse":       {Flow: adapter.PreTool, Parse: parse("PreToolUse"), Block: deny},
+				"PostToolUse":      {Flow: adapter.PostTool, Parse: parse("PostToolUse"), Block: block},
+			},
+			Limitations: "requires trusted hooks and the igy provider (OPENAI_API_KEY); " +
+				"provider overrides can bypass masking; " +
+				"only Bash commands are restored; hook crashes and timeouts can fail open; " +
+				"igy run masks pasted and argv prompts; typed input, commands and results remain until scrubbed; " +
+				"growing lines need offline scrub; stderr and SQLite/WAL can retain values; " +
+				"exec user notices via proxy (mask/token info); restored context via PostToolUse",
 		},
+	}}
+}
+
+func (h harness) Shim() (string, error) {
+	if !wrap.Supported {
+		return "", nil
 	}
+	paths, err := h.ConfigPaths()
+	if err != nil {
+		return "", err
+	}
+	return paths[len(paths)-1], nil
 }
