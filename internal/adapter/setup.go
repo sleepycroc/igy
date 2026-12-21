@@ -208,5 +208,10 @@ func (s Setup) plan(b backup, current image, remove bool) (image, error) {
 	if !b.Installing && sha256.Sum256(rendered) != b.Digest {
 		return image{}, ErrChanged
 	}
-	return image{Data: rendered, Mode: 0o600}, nil
+	mode := os.FileMode(0o600)
+	if bytes.HasPrefix(rendered, []byte("#!")) {
+		// A rendered script is a launcher shim and must stay executable.
+		mode = 0o700
+	}
+	return image{Data: rendered, Mode: mode}, nil
 }

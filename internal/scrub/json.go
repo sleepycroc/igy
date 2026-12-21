@@ -22,6 +22,16 @@ var (
 // A validated JSON string followed by a colon is a member name. Never
 // serialize the enclosing object: duplicate keys, spacing and numbers matter.
 func (j job) record(ctx context.Context, raw []byte) ([]byte, error) {
+	return j.splice(ctx, raw, false)
+}
+
+// redact replaces each masked value with '*' bytes of its exact raw length,
+// so a live rewrite that cannot fit the tokens still leaves no plaintext.
+func (j job) redact(ctx context.Context, raw []byte) ([]byte, error) {
+	return j.splice(ctx, raw, true)
+}
+
+func (j job) splice(ctx context.Context, raw []byte, fill bool) ([]byte, error) {
 	if !json.Valid(raw) || !utf8.Valid(raw) {
 		return nil, errRecord
 	}
@@ -43,7 +53,7 @@ func (j job) record(ctx context.Context, raw []byte) ([]byte, error) {
 		if value == masked {
 			continue
 		}
-		replacement, err := spliceString(lit, value, masked)
+		replacement, err := spliceString(lit, value, masked, fill)
 		if err != nil {
 			return nil, err
 		}
@@ -60,11 +70,20 @@ func (j job) record(ctx context.Context, raw []byte) ([]byte, error) {
 
 // Keep the original escape spelling of each unchanged part. Mask only inserts
 // wire tokens (including the deletion marker); no JSON punctuation is inserted.
-func spliceString(lit []byte, value, masked string) ([]byte, error) {
+func spliceString(lit []byte, value, masked string, fill bool) ([]byte, error) {
 	bounds := stringOffsets(lit)
 	var out []byte
 	out = append(out, '"')
 	pos, last := 0, 0
+	// covered is where the value replaced by the previous handle starts; it
+	// ends where the next literal is found. -1 when nothing is pending.
+	covered := -1
+	pad := func(end int) {
+		if covered >= 0 {
+			out = append(out, bytes.Repeat([]byte{'*'}, bounds[end]-bounds[covered])...)
+			covered = -1
+		}
+	}
 	for _, span := range token.Scan(masked) {
 		handle := masked[span.Start:span.End]
 		if span.Err != nil && handle != engine.DeletedMarker {
@@ -76,21 +95,28 @@ func spliceString(lit []byte, value, masked string) ([]byte, error) {
 			return nil, errRecord
 		}
 		pos += at
+		pad(pos)
 		out = append(out, lit[bounds[pos]:bounds[pos+len(literal)]]...)
 		pos += len(literal)
+		last = span.End
+		if fill {
+			covered = pos
+			continue
+		}
 		// Tokens may include characters requiring string escaping.
 		enc, err := json.Marshal(handle)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, enc[1:len(enc)-1]...)
-		last = span.End
 	}
 	tail := masked[last:]
 	if !strings.HasSuffix(value[pos:], tail) {
 		return nil, errRecord
 	}
-	out = append(out, lit[bounds[len(value)-len(tail)]:]...)
+	end := len(value) - len(tail)
+	pad(end)
+	out = append(out, lit[bounds[end]:]...)
 	return out, nil
 }
 

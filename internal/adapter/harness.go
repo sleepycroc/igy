@@ -67,6 +67,18 @@ type Harness interface {
 	Configure(File, Route) ([]byte, error)
 }
 
+// Launcher is a harness whose setup installs a shim that starts it through
+// `igy run`. Shim returns "" where the wrapper is unsupported.
+type Launcher interface {
+	Shim() (string, error)
+}
+
+// Diagnoser is a harness that can detect settings which switch its hooks
+// off. Each problem is a short line for setup and status.
+type Diagnoser interface {
+	Problems() ([]string, error)
+}
+
 // File is one of the harness's configuration files.
 type File struct {
 	Path string
@@ -113,11 +125,13 @@ type Event struct {
 // Request carries the harness session, tool call identifier and decoded text.
 // Encode can close over the parsed envelope to preserve unrelated fields.
 // Bind Destination to the actual target; use ExternalSend for unknown tools.
+// Operation, when set, is the whole tool input (decoded, re-encoded JSON):
+// pre-tool policy checks it all (decision 49) before restoring only Text.
 type Request struct {
-	Destination  exitcheck.Destination
-	Encode       func(Response) ([]byte, error)
-	Session      engine.Session
-	CallID, Text string
+	Destination             exitcheck.Destination
+	Encode                  func(Response) ([]byte, error)
+	Session                 engine.Session
+	CallID, Text, Operation string
 }
 
 // Response separates optional replacement text from the two notice channels.

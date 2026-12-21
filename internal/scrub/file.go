@@ -75,15 +75,15 @@ func (w *rewrite) scan(ctx context.Context, j job, r *Report) (err error) {
 			break
 		}
 		result, maskErr := j.record(ctx, raw)
+		if !j.offline && maskErr == nil && len(result) > len(raw) {
+			// Tokens do not fit in place; redact to the same length instead.
+			result, maskErr = j.redact(ctx, raw)
+		}
 		if errors.Is(maskErr, errRecord) {
 			r.Unscrubbed = append(r.Unscrubbed, name+": invalid record")
 			result = raw
 		} else if maskErr != nil {
 			return maskErr
-		}
-		if !j.offline && len(result) > len(raw) {
-			r.Deferred = append(r.Deferred, name+": replacement grows")
-			result = raw
 		}
 		if err = w.store(j, offset, raw, result); err != nil {
 			return err
