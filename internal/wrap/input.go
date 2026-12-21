@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/sleepycroc/igy/internal/engine"
 )
@@ -49,56 +47,17 @@ func (r *Runner) mask(ctx context.Context, text string) (string, error) {
 	return result.Text, nil
 }
 
-// These options consume the following operand, rather than a user prompt.
-// In particular -c takes a config value in Codex but is a switch in Claude.
-var optionOperands = map[string][]string{
-	"claude": {
-		"--model", "--settings", "--output-format", "--input-format", "--permission-mode", "--session-id",
-		"--agent", "--effort", "--name", "-n", "--plugin-dir", "--setting-sources", "--debug-file",
-	},
-	"codex": {
-		"--model", "-m", "--sandbox", "-s", "--cd", "-C", "--config", "-c", "--profile", "-p",
-		"--enable", "--disable", "--local-provider", "--output-last-message", "-o", "--output-schema",
-	},
-}
-
-// Flags can precede the positional prompt (including before -p). Leave
-// known option operands alone; mask ambiguous positional candidates.
-func (r *Runner) args(ctx context.Context, name string, args []string) ([]string, error) {
+// An operand can be a prompt even without a subcommand or print flag.
+// Scan argv rather than guessing harness grammar; Mask leaves unmatched
+// bytes alone, including option names and separators in --option=value.
+func (r *Runner) args(ctx context.Context, args []string) ([]string, error) {
 	args = slices.Clone(args)
-	start := 0
-	harness := filepath.Base(name)
-	switch harness {
-	case "claude":
-		if !slices.Contains(args, "-p") && !slices.Contains(args, "--print") {
-			return args, nil
+	for i, arg := range args {
+		safe, err := r.mask(ctx, arg)
+		if err != nil {
+			return nil, err
 		}
-	case "codex":
-		start = slices.Index(args, "exec") + 1
-		if start == 0 {
-			return args, nil
-		}
-	default:
-		return args, nil
-	}
-	options := true
-	for i := start; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case options && arg == "--":
-			options = false
-		case options && slices.Contains(optionOperands[harness], arg):
-			i++
-		case options && strings.HasPrefix(arg, "-"):
-		default:
-			// Mask each remaining positional candidate, not just the last
-			// argument (it might be followed by another flag).
-			safe, err := r.mask(ctx, arg)
-			if err != nil {
-				return nil, err
-			}
-			args[i] = safe
-		}
+		args[i] = safe
 	}
 	return args, nil
 }

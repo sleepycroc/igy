@@ -27,7 +27,7 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	if err != nil {
 		return 0, err
 	}
-	args, err := r.args(ctx, name, argv)
+	args, err := r.args(ctx, argv)
 	if err != nil {
 		return 0, err
 	}
