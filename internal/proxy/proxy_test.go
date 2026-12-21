@@ -149,6 +149,24 @@ func TestProviderRequestMasking(t *testing.T) {
 	}
 }
 
+func TestModelBoundMemberNames(t *testing.T) {
+	for path, body := range map[string]string{
+		anth:       `{"messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"mapping":{"SECRET":"v"}}}]}]}`,
+		chat:       `{"messages":[{"role":"assistant","tool_calls":[{"function":{"arguments":"{\"mapping\":{\"SECRET\":\"v\"}}"}}]}]}`,
+		resp:       `{"input":[{"type":"function_call","arguments":"{\"mapping\":{\"SECRET\":\"v\"}}"}]}`,
+		"/unknown": `{"arguments":"{ \"SECRET\": \"v\" }","mapping":{"SECRET":"v"}}`,
+	} {
+		t.Run(path, func(t *testing.T) {
+			f := setup(t)
+			sent, _ := f.post(exchange{path: path, body: strings.ReplaceAll(body, "SECRET", fake), reply: `{}`})
+			require.Contains(t, sent, f.pw)
+			if path == "/unknown" {
+				require.JSONEq(t, strings.ReplaceAll(body, "SECRET", f.pw), sent)
+			}
+		})
+	}
+}
+
 func TestModelHistoryIsStableAndHumanClaimsUseHarnessIDs(t *testing.T) {
 	f := setup(t)
 	x := exchange{path: anth, body: `{"system":"base","messages":[{"role":"user","content":"` + fake + `"}]}`, reply: `{"content":[]}`}

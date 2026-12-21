@@ -147,12 +147,44 @@ func (h *history) text(ctx context.Context, s string) (string, error) {
 }
 
 func (h *history) mask(ctx context.Context, m object) error {
-	_, err := walk(m, func(s string) (string, error) { return h.text(ctx, s) })
-	return err
+	// Only provider function arguments carry a second JSON envelope. Decode
+	// those before the walk so even escaped member names are matched.
+	var functions []object
+	switch h.path {
+	case chat:
+		functions = append(functions, obj(m["function_call"]))
+		for _, v := range list(m["tool_calls"]) {
+			functions = append(functions, obj(obj(v)["function"]))
+		}
+	case responses:
+		if m["type"] == "function_call" {
+			functions = append(functions, m)
+		}
+	}
+	var decoded []object
+	for _, fn := range functions {
+		if raw := str(fn["arguments"]); raw != "" {
+			if args, err := decode(strings.NewReader(raw)); err == nil && obj(args) != nil {
+				fn["arguments"] = args
+				decoded = append(decoded, fn)
+			}
+		}
+	}
+	if _, err := walk(m, func(s string) (string, error) { return h.text(ctx, s) }); err != nil {
+		return err
+	}
+	for _, fn := range decoded {
+		data, err := json.Marshal(fn["arguments"])
+		if err != nil {
+			return err
+		}
+		fn["arguments"] = string(data)
+	}
+	return nil
 }
 
-// walk visits JSON string values, not schema keys. OpenAI encodes function
-// arguments as a second JSON document; decode before matching escaped values.
+// Member names can contain user data too. Never overwrite a different
+// member when two names would map to the same handle.
 func walk(v any, visit func(string) (string, error)) (any, error) {
 	var err error
 	switch t := v.(type) {
@@ -167,27 +199,22 @@ func walk(v any, visit func(string) (string, error)) (any, error) {
 		}
 	case object:
 		for _, k := range slices.Sorted(maps.Keys(t)) {
-			if k == "arguments" && str(t[k]) != "" {
-				t[k], err = arguments(str(t[k]), visit)
-			} else {
-				t[k], err = walk(t[k], visit)
+			key, keyErr := visit(k)
+			if keyErr != nil {
+				return nil, keyErr
 			}
-			if err != nil {
-				return nil, err
+			value, valueErr := walk(t[k], visit)
+			if valueErr != nil {
+				return nil, valueErr
 			}
+			if key != k {
+				if _, exists := t[key]; exists {
+					return nil, errWire
+				}
+				delete(t, k)
+			}
+			t[key] = value
 		}
 	}
 	return v, nil
-}
-
-func arguments(raw string, visit func(string) (string, error)) (string, error) {
-	args, err := decode(strings.NewReader(raw))
-	if err != nil || obj(args) == nil {
-		return visit(raw)
-	}
-	if _, err = walk(args, visit); err != nil {
-		return "", err
-	}
-	data, err := json.Marshal(args)
-	return string(data), err
 }
