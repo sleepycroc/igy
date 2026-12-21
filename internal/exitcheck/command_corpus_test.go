@@ -32,7 +32,7 @@ func commandCases(wire string) []credentialCase {
 		{"arrayUnlisted", `["client","--pw","{value}"]`, pw, nil},
 		{"arrayWord", `["echo","password","{value}"]`, pw, nil},
 		{"arrayNotWholeFlag", `["echo","some --password","{value}"]`, pw, nil},
-		{"literalShort", "probe -p {value} --user " + wire, "", nil},
+		{"literalShort", "probe -p {value} --user " + wire, pw, nil},
 		{"quotedShort", `probe "-p" "changeme"`, "", nil},
 		{"ordinaryCopy", "cp -p placeholder backup", "", nil},
 		{"arrayPositional", `["echo","xxx"]`, "", nil},

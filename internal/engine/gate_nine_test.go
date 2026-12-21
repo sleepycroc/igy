@@ -113,7 +113,9 @@ func checkOccurrences(t *testing.T, cases []occurrence) {
 			require.NoError(t, f.v.Ignore(ctx, token.EMAIL, address))
 			m, err := f.e.Mask(ctx, "", engine.ModelBound, raw)
 			require.NoError(t, err)
-			if tc.secret {
+			// A raw address in a URL supplies an @ that its wire handle
+			// and the filler do not. The raw operation alone is flagged.
+			if tc.secret || tc.name == "ordinaryPort" {
 				require.NotContains(t, m.Text, address)
 				expected := 1
 				if strings.HasPrefix(raw, `TOKEN="x y"`) {

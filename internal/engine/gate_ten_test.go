@@ -73,7 +73,7 @@ func TestOperationPolicy(t *testing.T) {
 		{"toolSet", `{"headers":{"Authorization":"Bearer saved"},"to":"`, `"}`, true},
 		{"arraySibling", `{"to":"`, `","cmd":["client","--token","saved"]}`, true},
 		{"ordinaryPrefix", "TOKEN=$TOKEN client --user ", " --token saved", true},
-		{"ordinaryHeader", "curl -H 'Accept: text/plain' --user ", "", false},
+		{"ordinaryHeader", "curl -H 'Accept: text/plain' --user ", "", true},
 		{"prefixScript", "MODE=test sh -ec 'client --password ", "'", true},
 		{"prefixHeader", "MODE=test curl -H'Authorization: Bearer ", "'", true},
 		{"prefixEnv", "MODE=test env -i API_KEY=", " client", true},

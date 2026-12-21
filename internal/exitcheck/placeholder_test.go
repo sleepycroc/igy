@@ -66,7 +66,6 @@ func TestOrdinaryArgumentsAndReferencesRemainLiteral(t *testing.T) {
 		"echo ⟦EMAIL:a4c2T⟧ xxx", "echo xxx ⟦EMAIL:a4c2T⟧", "xxx ⟦EMAIL:a4c2T⟧",
 		"echo ${YOUR_API_KEY}", "echo $YOUR_API_KEY", "API_KEY=$YOUR_API_KEY",
 		"client --token ${YOUR_API_KEY}",
-		"client -p 'xxx' --user ⟦EMAIL:a4c2T⟧",
 	} {
 		t.Run(text, func(t *testing.T) {
 			got, b := c.Check(t.Context(), exitcheck.Command{}, text)
@@ -75,6 +74,7 @@ func TestOrdinaryArgumentsAndReferencesRemainLiteral(t *testing.T) {
 		})
 	}
 	for _, text := range []string{
+		"client -p 'xxx' --user ⟦EMAIL:a4c2T⟧",
 		"echo password xxx", "echo api_key xxx",
 		"client --pw xxx", "client --pw=xxx", "client --cache-token=xxx", "client --api_key xxx",
 	} {

@@ -13,14 +13,10 @@ import (
 var indicator = regexp.MustCompile(`(?i)[\w-]*(?:pass|pw|secret|token|key|auth|bearer|` +
 	`cred|cookie|session|private|cert|sig)[\w-]*`)
 
-// A colon in a wire label is not a username/password separator. Look only
-// in the authority of a URL or the argument of a curl user option.
-var (
-	wireLabel    = regexp.MustCompile(`⟦[^⟦⟧\r\n]*⟧`)
-	passwordSlot = regexp.MustCompile(`://[^:/?#@\s"']*:[^/?#\s"']*@|` +
-		`(?:^|[\s"',\[])(?:-u|--user\b)(?:["']?\s*,\s*|\s*=?\s*)` +
-		`(?:"[^"\r\n]*:|'[^'\r\n]*:|[^\s"',]*:)`)
-)
+// Embedded quotes can be part of a URL (o'brien) or wrap an option.
+// Neither role needs a visible colon or a particular argument spelling.
+var passwordSlot = regexp.MustCompile(`://[^\s"']*(?:["'][^\s"',}\]][^\s"']*)*@|` +
+	`(?:^|[\s"',;|&\[(])(?:--user|-[a-zA-Z0-9]*u)`)
 
 type fieldHint struct {
 	kind    token.Type
@@ -91,7 +87,7 @@ func policyText(text string, live func(token.Token) bool) string {
 }
 
 func (f *Fields) observe(view sourceText) {
-	if f.operation.kind == "" && passwordSlot.MatchString(wireLabel.ReplaceAllString(view.text, "value")) {
+	if f.operation.kind == "" && passwordSlot.MatchString(view.text) {
 		f.operation = fieldHint{kind: token.PW}
 	}
 	start := 0
