@@ -6,6 +6,9 @@ import "github.com/sleepycroc/igy/internal/detect"
 // treat the exact runtime inputs from the review as live credentials.
 func reviewFiveCases() []reviewCase {
 	return []reviewCase{
+		{name: "F10", text: "data:application/octet-stream;base64,/WJjQWJjQWJjQWJjQWJjQWJjQWJjQWJj+12345678/AAZGF0ZGF0ZGF0ZGF0ZGF0YQ=="},
+		{name: "F11", text: "data:application/octet-stream;base64,QWJjQWJjQWJjQWJjQWJjQWJjQWJjQWJj+12025550123"},
+		{name: "F12", text: "https://example.invalid/#base64=/WJjQWJjQWJjQWJjQWJjQWJjQWJjQWJj+12345678/AAZGF0ZGF0ZGF0ZGF0ZGF0YQ== +12345678", want: []reviewHit{{detect.Phone, 101, 110, false}}},
 		{
 			name: "env-clean", text: "API_KEY='\u2003t8$fakeAA\t'",
 			want: []reviewHit{{detect.Key, 12, 21, false}}, padding: "padded",

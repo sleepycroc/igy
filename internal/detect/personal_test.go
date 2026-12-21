@@ -158,3 +158,37 @@ func TestBase64LeadingPhoneRequiresRegistration(t *testing.T) {
 		require.Equal(t, []detect.Finding{{Type: detect.Card, End: 18, Registered: true}}, got)
 	})
 }
+
+func TestEncodedFieldBoundaries(t *testing.T) {
+	t.Parallel()
+	const (
+		slash  = "/WJjQWJjQWJjQWJjQWJjQWJjQWJjQWJj+12345678/AAZGF0ZGF0ZGF0ZGF0ZGF0YQ=="
+		suffix = "QWJjQWJjQWJjQWJjQWJjQWJjQWJjQWJj+12025550123"
+		data   = "data:application/octet-stream;base64,"
+		url    = "https://example.invalid/"
+	)
+	for _, tc := range []struct {
+		name, text string
+	}{
+		{"F14", data + "Q" + slash[1:]},
+		{"short media type", "data:text/plain;base64," + slash},
+		{"label", "b64=" + suffix},
+		{"quoted label", `{"Base64": "` + slash + `"}`},
+		{"numeric value", "base64: 4111111111111111"},
+		{"query", url + "?blob=" + slash},
+		{"fragment", url + "#" + suffix},
+		{"second parameter", url + "?lang=en&blob=" + suffix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Empty(t, detect.Detect(tc.text, detect.Options{}))
+		})
+	}
+	t.Run("F13", func(t *testing.T) {
+		opts := detect.Options{Registered: []detect.Registered{{Type: detect.Phone, Normalized: "+12345678"}}}
+		require.Equal(t, []detect.Finding{{Type: detect.Phone, Start: 69, End: 78, Registered: true}}, detect.Detect(data+slash, opts))
+	})
+	t.Run("invalid whole field", func(t *testing.T) {
+		text := "b64=" + slash + "!"
+		require.Equal(t, []detect.Finding{{Type: detect.Phone, Start: 36, End: 45}}, detect.Detect(text, detect.Options{}))
+	})
+}

@@ -1,7 +1,6 @@
 package detect
 
 import (
-	"encoding/base64"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,14 +23,7 @@ var (
 	rrnPattern    = regexp.MustCompile(`\b\d{6}[- ]?[1-4]\d{6}\b`)
 	digitGroup    = regexp.MustCompile(`\b\d+\b`)
 	uuid          = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
-	// Treat slash-rooted redirects and hash routes as paths too. Stop at
-	// field boundaries so a following query or CSV payload is independent.
-	encodedRun      = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|/)[^\s"'<>?#,&]+|[a-z0-9+/]{8,}={0,2}`)
-	numberSuffix    = regexp.MustCompile(`[+/]\d{7,19}$`)
-	letter          = regexp.MustCompile(`[A-Za-z]`)
-	strictBase64    = base64.StdEncoding.Strict()
-	strictRawBase64 = base64.RawStdEncoding.Strict()
-	separators      = strings.NewReplacer("-", "", " ", "", ".", "")
+	separators    = strings.NewReplacer("-", "", " ", "", ".", "")
 )
 
 func (s *scan) personal() {
@@ -78,26 +70,8 @@ func (s *scan) excludeNumbers() {
 	if strings.Contains(s.text, "-") {
 		s.exclude(uuid.FindAllStringIndex(s.text, -1), numeric)
 	}
-	if strings.ContainsAny(s.text, "+/") {
-		runs := encodedRun.FindAllStringIndex(s.text, -1)
-		payloads := slices.DeleteFunc(runs, func(bounds []int) bool {
-			raw := s.text[bounds[0]:bounds[1]]
-			// A path segment or a phone following a label can round-trip
-			// as raw Base64. Decodability alone is not evidence of a blob.
-			if strings.HasPrefix(raw, "/") || strings.Contains(raw, "://") || numberSuffix.MatchString(raw) {
-				return true
-			}
-			if !strings.ContainsAny(raw, "+/") || !letter.MatchString(raw) {
-				return true
-			}
-			encoding := strictRawBase64
-			if strings.HasSuffix(raw, "=") {
-				encoding = strictBase64
-			}
-			_, err := encoding.DecodeString(raw)
-			return err != nil
-		})
-		s.exclude(payloads, numeric)
+	if strings.ContainsAny(s.text, "+/?#&") || strings.Contains(s.text, "64") {
+		s.exclude(encodedSpans(s.text), numeric)
 	}
 }
 
