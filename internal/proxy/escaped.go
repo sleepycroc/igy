@@ -21,11 +21,11 @@ func (x *exchange) escaped(ctx context.Context, text string, mask func(string) (
 	if !strings.Contains(text, `\`) {
 		return mask(text)
 	}
-	values, err := x.savedValues(ctx)
+	m, err := x.savedMatcher(ctx)
 	if err != nil {
 		return "", err
 	}
-	hits, err := newMatcher(values).find(text)
+	hits, err := m.find(text)
 	if err != nil {
 		return "", err
 	}
@@ -61,7 +61,12 @@ func (x *exchange) escaped(ctx context.Context, text string, mask func(string) (
 	return mask(strings.Join(append(parts, text[pos:]), ""))
 }
 
-func (x *exchange) savedValues(ctx context.Context) ([]detect.Registered, error) {
+// Load the store once per request, not per record or text. A value deleted
+// later in this request stays in the matcher and is still masked.
+func (x *exchange) savedMatcher(ctx context.Context) (*matcher, error) {
+	if x.saved != nil {
+		return x.saved, nil
+	}
 	list, err := x.vault.List(ctx)
 	if err != nil {
 		return nil, err
@@ -80,5 +85,6 @@ func (x *exchange) savedValues(ctx context.Context) ([]detect.Registered, error)
 		}
 		values = append(values, detect.Registered{Type: detect.Kind(entry.Type), Normalized: r.Value})
 	}
-	return values, nil
+	x.saved = newMatcher(values)
+	return x.saved, nil
 }

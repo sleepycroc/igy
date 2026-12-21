@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -90,7 +91,7 @@ func TestEscapedValueAfterBackslash(t *testing.T) {
 func TestEscapedValueKeepsStringDelimiters(t *testing.T) {
 	for _, path := range []string{anth, resp} {
 		for value, cases := range map[string][2]string{
-			`"Alpha-fake`:  {`\u0041lpha-fake`, `\"Alpha-fake`},
+			`"Alpha-fake`: {`\u0041lpha-fake`, `\"Alpha-fake`},
 			`fake-tail"`:  {`fake-tai\u006c`, `fake-tail\"`},
 			`\fake-slash`: {`fake-slash`, `\\fake-slash`},
 			`fake-back\`:  {`fake-bac\u006b`, `fake-back\\`},
@@ -106,6 +107,26 @@ func TestEscapedValueKeepsStringDelimiters(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestRepeatedEscapedRecordsWithLargeStore(t *testing.T) {
+	f := setup(t)
+	h := quotedPassword(t, f)
+	for i := range 506 {
+		_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: fmt.Sprintf("fake-entry-%03d-pass", i)})
+		require.NoError(t, err)
+	}
+	record := fmt.Sprintf("INFO {\"stdout\":%q}\n", quoted)
+	masked := fmt.Sprintf("INFO {\"stdout\":%q}\n", h)
+	elapsed := func(n int) time.Duration {
+		start := time.Now()
+		require.Equal(t, strings.Repeat(masked, n), forwarded(t, f, resp, strings.Repeat(record, n)))
+		return time.Since(start)
+	}
+	// The engine's per-request store work is the same for one record and for
+	// 3000; repeated records may add only a bounded scan, not store loads.
+	one := elapsed(1)
+	require.Less(t, elapsed(3000), 2*one+time.Second)
 }
 
 func TestEscapedRegistrationOutsideJSON(t *testing.T) {

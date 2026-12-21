@@ -58,6 +58,7 @@ func New(cfg config.Config, v *vault.Vault, mode Mode) (http.Handler, error) {
 
 type exchange struct {
 	*handler
+	saved       *matcher
 	path        string
 	session     engine.Session
 	visible     []string

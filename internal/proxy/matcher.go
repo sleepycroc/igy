@@ -12,8 +12,10 @@ import (
 // enumerating them: candidate bytes are decoded lazily from every raw
 // offset, so a preceding escape can never hide a value starting there.
 type matcher struct {
-	root  trieNode
-	names bool
+	root trieNode
+	// Exact matching, plus collapsed whitespace when a Name is saved.
+	modes []bool
+	first [256]bool
 }
 
 type trieNode struct {
@@ -25,11 +27,12 @@ type trieNode struct {
 }
 
 func newMatcher(values []detect.Registered) *matcher {
-	m := &matcher{}
+	m := &matcher{modes: []bool{false}}
 	for _, v := range values {
 		if v.Normalized == "" {
 			continue
 		}
+		m.first[v.Normalized[0]] = true
 		n := &m.root
 		for i := range len(v.Normalized) {
 			if n.next == nil {
@@ -44,7 +47,9 @@ func newMatcher(values []detect.Registered) *matcher {
 		}
 		n.value, n.end = v.Normalized, true
 		n.name = n.name || v.Type == detect.Name
-		m.names = m.names || v.Type == detect.Name
+		if v.Type == detect.Name && len(m.modes) == 1 {
+			m.modes = append(m.modes, true)
+		}
 	}
 	return m
 }
@@ -59,38 +64,55 @@ type escapedMatch struct {
 // re-read too much fail closed instead of being forwarded unscanned.
 func (m *matcher) find(text string) ([]escapedMatch, error) {
 	budget := 32*len(text) + 1<<16
-	modes := []bool{false}
-	if m.names {
-		modes = append(modes, true)
-	}
+	c := cursor{raw: rawText{budget: &budget, text: text}}
 	var hits []escapedMatch
 	for start := range len(text) {
-		if text[start] != '\\' && m.root.next[text[start]] == nil {
+		if text[start] != '\\' && !m.first[text[start]] {
 			continue
 		}
-		for _, collapse := range modes {
-			// Layer 0 is the raw text, which the engine scans itself. A
-			// deeper layer differs only after its input reveals a backslash.
-			for depth := 0; ; depth++ {
-				raw := &rawText{text: text, pos: start, budget: &budget}
-				var src source = raw
-				for range depth {
-					src = &layer{src: src}
-				}
-				value, end, backslash := m.walk(src, collapse)
-				if budget < 0 {
-					return nil, errWire
-				}
-				if depth > 0 && value != "" && text[start:end] != value {
-					hits = append(hits, escapedMatch{value, ambiguousStart(text, start, depth), end})
-				}
-				if !backslash {
-					break
-				}
-			}
+		hits = m.from(&c, start, hits)
+		if budget < 0 {
+			return nil, errWire
 		}
 	}
 	return hits, nil
+}
+
+// Layer 0 is the raw text, which the engine scans itself. A deeper layer
+// differs only after its input reveals a backslash.
+func (m *matcher) from(c *cursor, start int, hits []escapedMatch) []escapedMatch {
+	text := c.raw.text
+	for _, collapse := range m.modes {
+		for depth := 0; ; depth++ {
+			value, end, backslash := m.walk(c.at(start, depth), collapse)
+			if depth > 0 && value != "" && text[start:end] != value {
+				hits = append(hits, escapedMatch{value, ambiguousStart(text, start, depth), end})
+			}
+			if !backslash {
+				break
+			}
+		}
+	}
+	return hits
+}
+
+// One raw reader and its decoders, reused for every offset.
+type cursor struct {
+	layers []layer
+	raw    rawText
+}
+
+func (c *cursor) at(start, depth int) source {
+	c.raw.pos = start
+	var src source = &c.raw
+	if depth > len(c.layers) {
+		c.layers = append(c.layers, layer{})
+	}
+	for i := range depth {
+		c.layers[i] = layer{src: src, unit: c.layers[i].unit[:0]}
+		src = &c.layers[i]
+	}
+	return src
 }
 
 // An odd backslash run before the match would escape the handle's first
@@ -142,9 +164,9 @@ type source interface {
 }
 
 type rawText struct {
+	budget *int
 	text   string
 	pos    int
-	budget *int
 }
 
 func (r *rawText) read() (byte, int, bool) {
@@ -195,7 +217,7 @@ func (l *layer) decode() bool {
 	if ok && utf16.IsSurrogate(r) {
 		low := rune(-1)
 		if next, _, more := l.src.read(); more && next == '\\' {
-			if u, _, more := l.src.read(); more && u == 'u' {
+			if u, _, marker := l.src.read(); marker && u == 'u' {
 				low, ok = l.hex()
 			}
 		}
