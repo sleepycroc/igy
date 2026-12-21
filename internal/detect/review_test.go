@@ -9,7 +9,7 @@ import (
 	"github.com/sleepycroc/igy/internal/detect"
 )
 
-// All three reviews share a single gate. Offsets refer to the original bytes,
+// All reviews share a single gate. Offsets refer to the original bytes,
 // including when the same digits occur in a blob and as an independent value.
 type reviewHit struct {
 	kind       detect.Kind
@@ -40,6 +40,7 @@ func TestReviewCorpus(t *testing.T) {
 	cases = append(cases, referenceCases(pat)...)
 	cases = append(cases, quotedCases(pat)...)
 	cases = append(cases, providerCases(pat)...)
+	cases = append(cases, reviewFourCases(pat)...)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := detect.Options{Registered: tc.registry, Normalize: normalizeReviewValue}
