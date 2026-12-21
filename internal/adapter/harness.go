@@ -67,6 +67,12 @@ type Harness interface {
 	Configure(File, Route) ([]byte, error)
 }
 
+// Launcher is a harness whose setup installs a shim that starts it through
+// `igy run`. Shim returns "" where the wrapper is unsupported.
+type Launcher interface {
+	Shim() (string, error)
+}
+
 // File is one of the harness's configuration files.
 type File struct {
 	Path string

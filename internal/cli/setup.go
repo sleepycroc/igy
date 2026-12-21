@@ -88,6 +88,13 @@ func (op installation) apply(cmd *cobra.Command, cfg config.Config, h adapter.Ha
 	} else if err != nil {
 		return fmt.Errorf("%s setup: %w", p.Name, err)
 	}
+	if err == nil && !op.remove {
+		hint, hintErr := launcherHint(h)
+		if hintErr != nil {
+			return hintErr
+		}
+		action += hint
+	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", p.Name, action)
 	return err
 }
@@ -120,12 +127,14 @@ func report(cmd *cobra.Command, cfg config.Config, h adapter.Harness) error {
 	}
 	setup := adapter.Setup{Harness: h, Home: cfg.Paths.Home, Route: route}
 	connected, err := setup.Connected()
+	wrapper, wrapperErr := wrapperState(h)
+	err = errors.Join(err, wrapperErr)
 	installed := h.Installed()
 	status := "not connected; tier=none; restore=none; planned "
 	if installed && connected {
 		status = "connected (configuration only); "
 	}
-	_, writeErr := fmt.Fprintf(cmd.OutOrStdout(), "%s: installed=%t; %stier=%s; restore=%s; %s; %s\n",
-		p.Name, installed, status, p.TierReport(), p.Restore, route.Command, p.Limitations)
+	_, writeErr := fmt.Fprintf(cmd.OutOrStdout(), "%s: installed=%t; %stier=%s; restore=%s; %s%s; %s\n",
+		p.Name, installed, status, p.TierReport(), p.Restore, route.Command, wrapper, p.Limitations)
 	return errors.Join(err, writeErr)
 }
