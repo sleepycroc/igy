@@ -20,6 +20,23 @@ type envelope struct {
 	key   string
 }
 
+// History is processed in order by messages. Only walk the other prompt,
+// schema and extension payloads, never the provider's request controls.
+func (h *history) maskContext(ctx context.Context, body object) error {
+	visit := func(s string) (string, error) { return h.text(ctx, s, false) }
+	fields := []string{"system", "instructions", "prompt", "tools", "functions", "response_format", "text", "extra"}
+	for _, key := range fields {
+		if value, ok := body[key]; ok {
+			safe, err := walk(value, h.saved, visit)
+			if err != nil {
+				return err
+			}
+			body[key] = safe
+		}
+	}
+	return nil
+}
+
 func (h *history) envelopes(m object) []envelope {
 	var fields []envelope
 	switch h.path {

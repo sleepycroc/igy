@@ -85,8 +85,7 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 		}
 	}
 	input := body[key]
-	delete(body, key)
-	if err = h.mask(ctx, body, false); err != nil {
+	if err = h.maskContext(ctx, body); err != nil {
 		return nil, err
 	}
 	switch text := input.(type) {
