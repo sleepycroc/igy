@@ -1,0 +1,188 @@
+package proxy
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"strconv"
+	"strings"
+)
+
+func (s *stream) responsesEvent(ctx context.Context, m object) error {
+	idx := m["output_index"]
+	key := fmt.Sprint(idx)
+	item := obj(m["item"])
+	switch m["type"] {
+	case "response.output_item.added":
+		if s.mode == Restore && isCall(item) {
+			s.blocks[key] = item
+			return nil
+		}
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done",
+		"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
+		if s.mode == Restore {
+			return collectArguments(s.blocks[key], m)
+		}
+	case "response.output_text.delta":
+		m["delta"] = s.delta(ctx, key, str(m["delta"]))
+	case "response.output_text.done":
+		return s.finishText(ctx, key, m)
+	case "response.content_part.done":
+		if p := obj(m["part"]); p["type"] == "output_text" {
+			p["text"] = s.display(ctx, str(p["text"]))
+		}
+	case "response.output_item.done":
+		if s.mode == Restore && isCall(item) {
+			return s.completeItem(ctx, idx, item)
+		}
+		m["item"] = s.output(ctx, item)
+	case "response.completed", "response.incomplete", "response.failed":
+		return s.finishResponse(ctx, m)
+	}
+	return s.send(m)
+}
+
+func (s *stream) finishResponse(ctx context.Context, m object) error {
+	if err := s.snapshot(ctx, obj(m["response"])); err != nil {
+		return err
+	}
+	return s.send(m)
+}
+
+func (s *stream) finishText(ctx context.Context, key string, m object) error {
+	if tail := s.tail(ctx, key); tail != "" {
+		extra := maps.Clone(m)
+		delete(extra, "text")
+		extra["type"] = "response.output_text.delta"
+		extra["delta"] = tail
+		if err := s.send(extra); err != nil {
+			return err
+		}
+	}
+	m["text"] = s.display(ctx, str(m["text"]))
+	return s.send(m)
+}
+
+func collectArguments(call, m object) error {
+	if call == nil {
+		return errWire
+	}
+	field := "arguments"
+	if call["type"] == "custom_tool_call" {
+		field = "input"
+	}
+	if v, ok := m[field].(string); ok {
+		call[field] = v
+	} else {
+		call[field] = str(call[field]) + str(m["delta"])
+	}
+	return nil
+}
+
+func isCall(item object) bool {
+	return item["type"] == "function_call" || item["type"] == "custom_tool_call"
+}
+
+func (s *stream) completeItem(ctx context.Context, idx any, item object) error {
+	key := fmt.Sprint(idx)
+	call := s.blocks[key]
+	if call == nil {
+		call = object{}
+	}
+	delete(s.blocks, key)
+	maps.Copy(call, item)
+	checked := s.output(ctx, call)
+	s.done[key] = checked
+	return s.emitItem(idx, checked)
+}
+
+// A completed response repeats the entire output. Reuse the same verdict,
+// including its replacement item, instead of forwarding unchecked snapshots.
+func (s *stream) snapshot(ctx context.Context, r object) error {
+	if r == nil {
+		return errWire
+	}
+	out := list(r["output"])
+	for i, v := range out {
+		key := strconv.Itoa(i)
+		if s.mode == Restore && isCall(obj(v)) && s.done[key] == nil {
+			if err := s.completeItem(ctx, i, obj(v)); err != nil {
+				return err
+			}
+		}
+		if checked := s.done[key]; checked != nil {
+			out[i] = checked
+		} else {
+			out[i] = s.output(ctx, obj(v))
+		}
+	}
+	if len(s.blocks) > 0 {
+		return errWire
+	}
+	if len(s.visible) > 0 {
+		item := assistant("msg_igy_notice", strings.Join(s.visible, "\n"))
+		if err := s.emitItem(len(out), item); err != nil {
+			return err
+		}
+		r["output"] = append(out, item)
+		s.visible = nil
+	}
+	return nil
+}
+
+func (s *stream) emitItem(idx any, item object) error {
+	start := maps.Clone(item)
+	start["status"] = "in_progress"
+	field := "arguments"
+	kind := "function_call_arguments"
+	switch item["type"] {
+	case "message":
+		start["content"] = []any{}
+	case "custom_tool_call":
+		field = "input"
+		kind = "custom_tool_call_input"
+		start[field] = ""
+	default:
+		start[field] = ""
+	}
+	if err := s.send(object{"type": "response.output_item.added", "output_index": idx, "item": start}); err != nil {
+		return err
+	}
+	if isCall(item) {
+		event := object{
+			"type": "response." + kind + ".delta", "item_id": item["id"],
+			"output_index": idx, "delta": item[field],
+		}
+		if err := s.send(event); err != nil {
+			return err
+		}
+		delete(event, "delta")
+		event["type"] = "response." + kind + ".done"
+		event[field] = item[field]
+		if err := s.send(event); err != nil {
+			return err
+		}
+	} else if err := s.emitMessage(idx, item); err != nil {
+		return err
+	}
+	return s.send(object{"type": "response.output_item.done", "output_index": idx, "item": item})
+}
+
+func (s *stream) emitMessage(idx any, item object) error {
+	for i, v := range list(item["content"]) {
+		base := object{"item_id": item["id"], "output_index": idx, "content_index": i}
+		empty := object{"type": "output_text", "text": "", "annotations": []any{}}
+		for _, event := range []object{
+			{"type": "response.content_part.added", "part": empty},
+			{"type": "response.output_text.delta", "delta": obj(v)["text"]},
+			{"type": "response.output_text.done", "text": obj(v)["text"]},
+			{"type": "response.content_part.done", "part": v},
+		} {
+			maps.Copy(event, base)
+			if err := s.send(event); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

@@ -1,0 +1,131 @@
+package proxy_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sleepycroc/igy/internal/proxy"
+)
+
+func events(data ...string) string { return "data: " + strings.Join(data, "\n\ndata: ") + "\n\n" }
+
+func calls(name, a, b string) []exchange {
+	first := `{"a":"` + a + `",`
+	last := `"b":"` + b + `"}`
+	args := first + last
+	fn := fmt.Sprintf(`"name":%q,"arguments":%q`, name, args)
+	item := `{"type":"function_call","id":"fc_1","call_id":"c",` + fn + `}`
+	output := `{"output":[` + item + `]}`
+	return []exchange{
+		{path: anth, reply: `{"content":[{"type":"tool_use","name":"` + name + `","input":` + args + `}],"stop_reason":"tool_use"}`},
+		{path: chat, reply: `{"choices":[{"message":{"tool_calls":[{"function":{` + fn + `}}]},"finish_reason":"tool_calls"}]}`},
+		{path: resp, reply: output},
+		{path: anth, reply: events(
+			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"`+name+`","input":{}}}`,
+			fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, first),
+			fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, last),
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`, `{"type":"message_stop"}`)},
+		{path: chat, reply: events(
+			fmt.Sprintf(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":%q,"arguments":%q}}]}}]}`, name, first),
+			fmt.Sprintf(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":%q}}]}}]}`, last),
+			`{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`, `[DONE]`)},
+		{path: resp, reply: events(
+			`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","name":"`+name+`","arguments":""}}`,
+			fmt.Sprintf(`{"type":"response.function_call_arguments.delta","output_index":0,"delta":%q}`, first),
+			fmt.Sprintf(`{"type":"response.function_call_arguments.delta","output_index":0,"delta":%q}`, last),
+			`{"type":"response.output_item.done","output_index":0,"item":`+item+`}`,
+			`{"type":"response.completed","response":`+output+`}`)},
+	}
+}
+
+func TestBlockedCallsNeverReachHarness(t *testing.T) {
+	f := setup(t)
+	for _, row := range []struct{ last, reason, guidance string }{
+		{f.pw, "destination denied", "Remove keys"},
+		{"YOUR_API_KEY", "credential placeholder", "registered credential"},
+		{"xxx", "credential placeholder", "registered credential"},
+		{"⟦KEY:openai_test_7f3aQ⟧", "unknown token", "registered token"},
+		{"⟦PW:typo⟧", "incorrect token spelling", "token"},
+	} {
+		for i, x := range calls("Slack", f.mail, row.last) {
+			t.Run(fmt.Sprintf("%s/%d", row.reason, i), func(t *testing.T) {
+				x.body = `{}`
+				_, got := f.post(x)
+				for _, forbidden := range []string{fake, email, "tool_use", "tool_calls", "function_call", "Slack", "[igy] restored:"} {
+					require.NotContains(t, got, forbidden)
+				}
+				require.Contains(t, got, "[igy] blocked: "+row.reason)
+				require.Contains(t, got, row.guidance)
+				switch x.path {
+				case anth:
+					require.Contains(t, got, `"stop_reason":"end_turn"`)
+				case chat:
+					require.Contains(t, got, `"finish_reason":"stop"`)
+				case resp:
+					require.Contains(t, got, `"type":"output_text"`)
+				}
+			})
+		}
+	}
+}
+
+func TestAllowedCallsRestoreOnlyAtOwningBoundary(t *testing.T) {
+	f := setup(t)
+	for _, x := range calls("exec_command", f.mail, f.pw) {
+		x.body = `{}`
+		_, got := f.post(x)
+		require.Contains(t, got, fake)
+		require.Contains(t, got, email)
+		require.Contains(t, got, "[igy] restored:")
+		x.mode = proxy.MaskOnly
+		_, passthrough := f.post(x)
+		require.Contains(t, passthrough, "exec_command")
+		require.Contains(t, passthrough, f.pw)
+		require.NotContains(t, passthrough, fake)
+		require.NotContains(t, passthrough, email)
+		require.NotContains(t, passthrough, "[igy] restored:")
+	}
+}
+
+func TestAssistantTextWithSplitHandle(t *testing.T) {
+	f := setup(t)
+	for path, template := range map[string]string{
+		anth: `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":%q}}`,
+		chat: `{"choices":[{"index":0,"delta":{"content":%q}}]}`,
+		resp: `{"type":"response.output_text.delta","output_index":0,"delta":%q}`,
+	} {
+		sse := events(fmt.Sprintf(template, "before "+f.pw[:5]), fmt.Sprintf(template, f.pw[5:]+" after"))
+		_, got := f.post(exchange{path: path, body: `{}`, reply: sse})
+		require.Contains(t, got, "before ")
+		require.Contains(t, got, fake+" after")
+		require.NotContains(t, got, "⟦")
+		require.NotContains(t, got, "⟧")
+	}
+}
+
+func TestFileToolUsesTargetPath(t *testing.T) {
+	f := setup(t)
+	for _, path := range []string{".env", "main.go"} {
+		reply := `{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"` + path + `","content":"` + f.pw + `"}}]}`
+		_, got := f.post(exchange{path: anth, body: `{}`, reply: reply})
+		if path == ".env" {
+			require.Contains(t, got, fake)
+		} else {
+			require.NotContains(t, got, fake)
+			require.Contains(t, got, "[igy] blocked:")
+		}
+	}
+}
+
+func TestIncompleteArgumentsCannotReleasePrefix(t *testing.T) {
+	f := setup(t)
+	x := exchange{path: resp, body: `{}`, reply: `{"output":[{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"` + f.pw + `\""}]}`}
+	_, got := f.post(x)
+	require.NotContains(t, got, "function_call")
+	require.NotContains(t, got, fake)
+	require.Contains(t, got, "[igy] blocked:")
+}
