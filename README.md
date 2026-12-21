@@ -124,7 +124,7 @@ Exit checks fail closed: unknown, malformed, deleted, or near-miss tokens are bl
 - `[igy] restored: ...` — a token was replaced with the real value for a tool run (every run)
 - `[igy] blocked: ...` — a restore was refused, with the reason (always)
 
-Notices use harness hook channels where available, and fall back to proxy-inserted assistant text where the harness does not render user-visible hook notices. Human-facing first-time notices (`masked` and `token info`) are deduplicated once per session when a session ID is present, and the hook's first-prompt protocol marker is recorded once per session. Model-facing notices (the protocol line, `masked`, and `token info`) are replayed in model context on every proxy request in the same session.
+Notices use harness hook channels where available, and fall back to proxy-inserted assistant text where the harness does not render user-visible hook notices. Human-facing first-time notices (`masked` and `token info`) are deduplicated per channel and session when a session ID is present (the hook's first-prompt protocol marker is also recorded once per session), so in a Claude Code session using both the hooks and the proxy the same notice can appear twice—once from the hook and once from the proxy. On the model channel, the proxy adds the protocol line to supported requests and regenerates `masked` and `token info` notices from the conversation history each request carries, rather than storing and replaying them automatically, so they appear wherever that history is sent again.
 
 ## Threat model and limitations
 
