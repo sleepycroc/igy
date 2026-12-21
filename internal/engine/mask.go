@@ -1,11 +1,9 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
@@ -21,6 +19,7 @@ var ErrSource = errors.New("engine: invalid source")
 
 type message struct {
 	metadata map[string]vault.Metadata
+	ignored  map[string]bool
 	session  Session
 	source   Source
 	text     string
@@ -44,12 +43,22 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 	if err != nil {
 		return Result{}, fmt.Errorf("scan denied values: %w", err)
 	}
-	opts, err := e.registrations(ctx, list)
+	msg := message{
+		metadata: indexMetadata(list), ignored: make(map[string]bool),
+		session: session, source: source, text: text,
+	}
+	opts, err := e.registrations(ctx, list, msg)
 	if err != nil {
 		return Result{}, fmt.Errorf("load registrations: %w", err)
 	}
-	spans := merge(denied, findings(text, opts), token.Scan(text))
-	msg := message{indexMetadata(list), session, source, text}
+	candidates := selection{found: findings(text, opts), denied: make(map[vault.Span]bool, len(denied))}
+	for _, hit := range denied {
+		candidates.denied[hit] = true
+	}
+	spans, err := e.selectSpans(ctx, msg, candidates)
+	if err != nil {
+		return Result{}, fmt.Errorf("filter findings: %w", err)
+	}
 	parts := make([]string, 0, 2*len(spans)+1)
 	var notices []string
 	offset := 0
@@ -79,7 +88,7 @@ func normalize(kind detect.Kind, value string) string {
 	return norm
 }
 
-func (e *Engine) registrations(ctx context.Context, list []vault.Metadata) (detect.Options, error) {
+func (e *Engine) registrations(ctx context.Context, list []vault.Metadata, msg message) (detect.Options, error) {
 	opts := detect.Options{Normalize: normalize}
 	for _, m := range list {
 		if !m.DeletedAt.IsZero() {
@@ -98,6 +107,9 @@ func (e *Engine) registrations(ctx context.Context, list []vault.Metadata) (dete
 			return detect.Options{}, ignoreErr
 		}
 		if ignored {
+			// Do not register an ignored prefix, but remember the exact owner
+			// in case another detector matches those same bytes under a new type.
+			msg.ignored[r.Value] = true
 			continue
 		}
 		norm, normErr := token.Normalize(m.Type, r.Value)
@@ -113,56 +125,38 @@ func (e *Engine) registrations(ctx context.Context, list []vault.Metadata) (dete
 	return opts, nil
 }
 
-type match struct {
-	detect.Finding
-	denials int
-}
-
-// Registrations win ties, but a short registration can displace an entire
-// credential in Detect. Recover the unranked coverage only on such hits.
-func findings(text string, opts detect.Options) []detect.Finding {
-	found := detect.Detect(text, opts)
-	if !slices.ContainsFunc(found, func(f detect.Finding) bool { return f.Registered }) {
-		return found
-	}
-	found = append(found, detect.Detect(text, detect.Options{})...)
-	slices.SortStableFunc(found, func(a, b detect.Finding) int {
-		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(b.End, a.End))
-	})
-	return found
-}
-
-// Redact the union of overlapping ranges. Never store a larger value
-// containing a denial, or restore a crossing match as personal data.
-func merge(denied []vault.Span, findings []detect.Finding, handles []token.Span) []match {
-	all := make([]match, 0, len(denied)+len(findings))
-	for _, d := range denied {
-		all = append(all, match{Finding: detect.Finding{Start: d.Start, End: d.End}, denials: 1})
-	}
-	for _, f := range findings {
-		// A registered word may also occur in an existing token label.
-		for len(handles) > 0 && handles[0].End <= f.Start {
-			handles = handles[1:]
-		}
-		if len(handles) > 0 && handles[0].Start <= f.Start && f.End <= handles[0].End && handles[0].Err == nil {
+// Ignore applies to an individual match, never the union of its neighbors.
+// Normalized denials have the same priority as exact scan hits. Count a
+// window only once, even when multiple detectors recognize it.
+func (e *Engine) selectSpans(ctx context.Context, msg message, candidates selection) ([]match, error) {
+	active := candidates.found[:0]
+	for _, f := range candidates.found {
+		window := vault.Span{Start: f.Start, End: f.End}
+		if candidates.denied[window] {
 			continue
 		}
-		all = append(all, match{Finding: f})
-	}
-	slices.SortStableFunc(all, func(a, b match) int { return cmp.Compare(a.Start, b.Start) })
-	merged := all[:0]
-	for _, m := range all {
-		last := len(merged) - 1
-		if last >= 0 && merged[last].End > m.Start {
-			if m.End > merged[last].End {
-				merged[last].Finding = detect.Finding{Type: detect.Password, Start: merged[last].Start, End: m.End}
-			}
-			merged[last].denials += m.denials
-		} else {
-			merged = append(merged, m)
+		value := msg.text[f.Start:f.End]
+		kind := token.Type(f.Type)
+		denied, err := e.v.Denied(ctx, kind, value)
+		if err != nil {
+			return nil, err
+		}
+		if denied {
+			candidates.denied[window] = true
+			continue
+		}
+		if msg.ignored[value] {
+			continue
+		}
+		ignored, err := e.v.Ignored(ctx, kind, value)
+		if err != nil {
+			return nil, err
+		}
+		if !ignored {
+			active = append(active, f)
 		}
 	}
-	return merged
+	return merge(candidates.denied, separate(active), token.Scan(msg.text)), nil
 }
 
 func (e *Engine) replace(ctx context.Context, msg message, m match) (string, string, error) {
@@ -171,20 +165,6 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	}
 	value := msg.text[m.Start:m.End]
 	kind := token.Type(m.Type)
-	denied, err := e.v.Denied(ctx, kind, value)
-	if err != nil {
-		return "", "", err
-	}
-	if denied {
-		return DeletedMarker, deletedNotice, nil
-	}
-	ignored, err := e.v.Ignored(ctx, kind, value)
-	if err != nil {
-		return "", "", err
-	}
-	if ignored {
-		return value, "", nil
-	}
 	entry := vault.Entry{Type: kind, Value: value, Provider: m.Provider, Evidence: string(m.ProviderEvidence)}
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose
