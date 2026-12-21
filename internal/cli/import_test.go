@@ -12,6 +12,40 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
+func TestImportPaddedKeyPreservesIdentityAndDeletion(t *testing.T) {
+	const key = "sk-proj-FAKEpadded"
+	for _, tc := range []struct {
+		name, line string
+		deleted    bool
+	}{
+		{"reuse", `export OPENAI_API_KEY="  ` + key + `  " # test`, false},
+		{"denied", `export OPENAI_API_KEY="  ` + key + `  " # test`, true},
+		{"escaped padding", `OPENAI_API_KEY="\t` + key + `\t"`, true},
+		{"password variable", `DB_PASSWORD='  ` + key + `  '`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initialize(t)
+			handle := success(t, key, "add")
+			if tc.deleted {
+				success(t, "", "delete", "--yes", handle)
+			}
+			before := success(t, "", "list", "--json")
+			path := filepath.Join(t.TempDir(), ".env")
+			require.NoError(t, os.WriteFile(path, []byte(tc.line), 0o600))
+
+			r := execute(t, "", "import", path)
+			if tc.deleted {
+				require.ErrorIs(t, r.err, vault.ErrDenied)
+				require.Empty(t, r.out)
+			} else {
+				require.NoError(t, r.err)
+				require.Equal(t, "OPENAI_API_KEY -> "+handle+"\n", r.out)
+			}
+			require.Equal(t, before, success(t, "", "list", "--json"))
+		})
+	}
+}
+
 func TestImportResolvesCompletePasswordBytes(t *testing.T) {
 	initialize(t)
 	path := filepath.Join(t.TempDir(), ".env")

@@ -63,19 +63,48 @@ func assignment(line, filename string) (string, vault.Entry, error) {
 	if err != nil || value == "" {
 		return "", vault.Entry{}, err
 	}
-	text := m[1] + "=" + literal
-	for _, f := range detect.Detect(text, detect.Options{Filename: filename}) {
-		if f.Start <= len(m[1]) {
-			continue
-		}
-		if passwordName.MatchString(m[1]) || text[f.Start:f.End] != value {
-			return m[1], vault.Entry{Type: token.PW, Value: value}, nil
-		}
-		return m[1], vault.Entry{
-			Type: token.Type(f.Type), Value: value, Provider: f.Provider, Evidence: string(f.ProviderEvidence),
-		}, nil
+	a := envAssignment{name: m[1], value: value, literal: literal}
+	return a.name, a.classify(detect.Options{Filename: filename}), nil
+}
+
+type envAssignment struct {
+	name, value, literal string
+}
+
+func (a envAssignment) classify(opts detect.Options) vault.Entry {
+	trimmed := strings.TrimSpace(a.value)
+	// Escaped padding (e.g. \t) can hide a key boundary in the source.
+	// Check the decoded candidate first but retain the original for literals.
+	spellings := []string{a.literal}
+	if trimmed != a.value && strings.Contains(a.literal, `\`) {
+		spellings = []string{trimmed, a.literal}
 	}
-	return "", vault.Entry{}, nil
+	for _, spelling := range spellings {
+		text := a.name + "=" + spelling
+		for _, f := range detect.Detect(text, opts) {
+			if f.Start <= len(a.name) {
+				continue
+			}
+			match := text[f.Start:f.End]
+			if f.Type == detect.Key && match == trimmed {
+				return detectedEntry(f, a.value)
+			}
+			if spelling != a.literal {
+				continue
+			}
+			if passwordName.MatchString(a.name) || match != a.value {
+				return vault.Entry{Type: token.PW, Value: a.value}
+			}
+			return detectedEntry(f, a.value)
+		}
+	}
+	return vault.Entry{}
+}
+
+func detectedEntry(f detect.Finding, value string) vault.Entry {
+	return vault.Entry{
+		Type: token.Type(f.Type), Value: value, Provider: f.Provider, Evidence: string(f.ProviderEvidence),
+	}
 }
 
 // Return both the decoded value and its spelling without any trailing comment.
