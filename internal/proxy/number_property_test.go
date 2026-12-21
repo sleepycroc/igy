@@ -60,8 +60,10 @@ func TestNumericHistoryProperty(t *testing.T) {
 					require.Equal(t, handle, got["bare"])
 					require.Equal(t, handle, got["quoted"])
 					require.Equal(t, want, got["doc"])
+					nestedText, ok := got["nested"].(string)
+					require.True(t, ok)
 					var nested map[string]string
-					require.NoError(t, json.Unmarshal([]byte(got["nested"].(string)), &nested))
+					require.NoError(t, json.Unmarshal([]byte(nestedText), &nested))
 					require.Equal(t, map[string]string{"stdout": want}, nested)
 					require.Equal(t, 3, strings.Count(sent, "9007199254740993"))
 					after, err := f.v.List(t.Context())

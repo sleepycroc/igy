@@ -55,10 +55,10 @@ func (s savedNumber) mask(text func(string) (string, error)) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, parseErr := token.Parse(masked); parseErr != nil {
-		return s.handle, nil
+	if _, parseErr := token.Parse(masked); parseErr == nil {
+		return masked, nil
 	}
-	return masked, nil
+	return s.handle, nil
 }
 
 func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
@@ -83,9 +83,9 @@ func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
 		if !entry.DeletedAt.IsZero() {
 			continue
 		}
-		r, err := x.vault.Resolve(ctx, entry.Token)
-		if err != nil {
-			return nil, err
+		r, resolveErr := x.vault.Resolve(ctx, entry.Token)
+		if resolveErr != nil {
+			return nil, resolveErr
 		}
 		if r.Status != vault.Live {
 			continue

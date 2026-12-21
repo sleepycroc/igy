@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,9 +23,9 @@ import (
 )
 
 type wireGroup struct {
+	Mode   proxy.Mode
 	Values [][2]string
 	Rows   []wireCase
-	Mode   proxy.Mode
 }
 
 type wireCase struct {
@@ -100,7 +101,7 @@ func TestStringWireParity(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &groups))
 	require.NotEmpty(t, groups)
 	for i, group := range groups {
-		t.Run(fmt.Sprint(i), func(t *testing.T) {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			for j, got := range group.capture(t) {
 				require.Equal(t, group.Rows[j].Want, got, group.Rows[j].Input)
 			}
@@ -116,7 +117,7 @@ func stringPropertyGroups() []wireGroup {
 	rng := rand.New(rand.NewPCG(49, 7))
 	middles := []string{"[]", "{}", `["abc"]`, `\path`, "%25", "🚀", `"q"`, "a]b{c", `\u005b`, "%5B]"}
 	contexts := []string{"[INFO] %s done", `log "%s"`, `{"stdout":%q,"ok":true}`, `["x",%q]`, `PASSWORD="%s"`, `API_KEY='%s'`}
-	var groups []wireGroup
+	groups := make([]wireGroup, 0, 2*len(middles))
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 		for _, middle := range middles {
 			secret := fmt.Sprintf("fake%sBreeze%d", middle, rng.IntN(100000))
@@ -149,7 +150,7 @@ func TestStringParityProperty(t *testing.T) {
 	groups := stringPropertyGroups()
 	require.Len(t, recorded, len(groups))
 	for i, group := range groups {
-		t.Run(fmt.Sprint(i), func(t *testing.T) {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			require.Equal(t, recorded[i].Values, group.Values)
 			require.Len(t, recorded[i].Rows, len(group.Rows))
 			for j, got := range group.capture(t) {
