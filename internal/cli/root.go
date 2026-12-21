@@ -29,7 +29,7 @@ func newRoot(registry adapter.Registry) *cobra.Command {
 		newDeleteCommand(), newImportCommand(), newIgnoreCommand(), newVaultCommand(), newRecoverCommand(),
 		newScrubCommand(),
 		newRunCommand(),
-		newHookCommand(registry),
+		newHookCommand(registry), newSetupCommand(registry), newStatusCommand(registry),
 	)
 	return root
 }
