@@ -90,6 +90,8 @@ func TestPTYReportEndsBeforeUnmarkedPaste(t *testing.T) {
 		{"released_arrow", "\x1b[", "A"},
 		{"DCS", "", "\x1bP1$r0m\x1b\\"},
 		{"SS3", "", "\x1bOP"},
+		{"SS3_digit", "", "\x1bO1"},
+		{"SS3_intermediate", "", "\x1bO;"},
 		{"Alt", "", "\x1bx"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -15,8 +15,9 @@ const maxStringPayload = 4096
 
 const (
 	ordinary      inputSequence = iota
-	parameters                  // CSI or SS3, through the final byte
+	parameters                  // CSI, through the final byte
 	controlString               // OSC, DCS, SOS, PM or APC
+	ss3                         // ESC O introduces exactly one key byte
 	mouseButton                 // X10: three opaque bytes after CSI M
 	mouseColumn
 	mouseRow
@@ -112,7 +113,7 @@ func afterPrefix(prefix int, b byte) inputSequence {
 	case ']', 'P', 'X', '^', '_':
 		return controlString
 	case 'O':
-		return parameters
+		return ss3
 	default:
 		return ordinary // Alt+key, including the end of ST
 	}
@@ -124,7 +125,7 @@ func (s *inputStream) nextSequence(b byte) inputSequence {
 		return mouseColumn
 	case mouseColumn:
 		return mouseRow
-	case mouseRow:
+	case mouseRow, ss3:
 		return ordinary
 	case controlString:
 		s.stringBytes++
