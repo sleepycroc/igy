@@ -33,32 +33,30 @@ var (
 	providerName = regexp.MustCompile(`(?:^|[^a-z0-9])(openai|anthropic|github|stripe|google|aws|slack|gitlab|npm)[_-]`)
 )
 
-func (c Checker) placeholder(ctx context.Context, text string) *Block {
+func (c Checker) placeholders(ctx context.Context, text string) []Block {
 	// Hide variable names without shifting the byte offsets of later matches.
 	if strings.Contains(text, "$") {
 		text = reference.ReplaceAllStringFunc(text, func(ref string) string {
 			return strings.Repeat("$", len(ref))
 		})
 	}
-	m := credential.FindStringSubmatchIndex(text)
-	if m == nil {
-		return nil
-	}
-	start, end := m[0], m[1]
-	for i := 2; i < len(m); i += 2 {
-		if m[i] >= 0 {
-			start, end = m[i], m[i+1]
-			break
+	matches := credential.FindAllStringSubmatchIndex(text, -1)
+	blocks := make([]Block, 0, len(matches))
+	for _, m := range matches {
+		start, end := m[2], m[3]
+		if start < 0 {
+			start, end = m[4], m[5]
 		}
+		hint := strings.ToLower(text[m[0]:end])
+		kind := token.KEY
+		if password.MatchString(hint) {
+			kind = token.PW
+		}
+		b := c.suggest(ctx, kind, provider(hint))
+		b.Start, b.End = start, end
+		blocks = append(blocks, *b)
 	}
-	hint := strings.ToLower(text[m[0]:end])
-	kind := token.KEY
-	if password.MatchString(hint) {
-		kind = token.PW
-	}
-	b := c.suggest(ctx, kind, provider(hint))
-	b.Start, b.End = start, end
-	return b
+	return blocks
 }
 
 func (c Checker) suggest(ctx context.Context, kind token.Type, service string) *Block {

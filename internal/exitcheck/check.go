@@ -67,41 +67,54 @@ type Result struct {
 	Restored []token.Token
 }
 
-// Check returns a zero Result on every refusal. Check the gaps separately so
-// labels and restored plaintext are never interpreted as placeholders.
+// Check returns the first refusal in source order, with no partial result.
 func (c Checker) Check(ctx context.Context, dst Destination, text string) (Result, *Block) {
+	result, blocks := c.CheckAll(ctx, dst, text)
+	if len(blocks) != 0 {
+		return Result{}, &blocks[0]
+	}
+	return result, nil
+}
+
+// CheckAll returns either the complete result or every refusal in source
+// order. Offsets refer to the original input, not a reconstructed suffix.
+func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Result, []Block) {
 	// A token boundary does not start a new field.
 	if m := standalone.FindStringSubmatchIndex(text); m != nil {
 		b := c.suggest(ctx, token.KEY, "")
 		b.Start, b.End = m[2], m[3]
-		return Result{}, b
+		return Result{}, []Block{*b}
 	}
 	spans := token.Scan(text)
 	values := make([]Value, len(spans))
+	var blocks []Block
 	offset := 0
 	for i, span := range spans {
-		if b := c.checkGap(ctx, text[offset:span.Start]); b != nil {
-			b.Start += offset
-			b.End += offset
-			return Result{}, b
+		if span.Start < offset {
+			// A split typo consumed this fragment of the same handle.
+			offset = max(offset, span.End)
+			continue
 		}
+		blocks = append(blocks, c.checkGap(ctx, text[offset:span.Start], offset)...)
+		offset = span.End
 		if span.Err != nil {
 			b := c.typo(ctx, text[span.Start:span.End], text[span.End:])
 			b.Start, b.End = span.Start, max(span.End, span.Start+b.End)
-			return Result{}, b
+			blocks = append(blocks, *b)
+			offset = b.End
+			continue
 		}
 		value, b := c.resolve(ctx, dst, span.Token)
 		if b != nil {
 			b.Start, b.End, b.Token = span.Start, span.End, span.Token
-			return Result{}, b
+			blocks = append(blocks, *b)
+			continue
 		}
 		values[i] = value
-		offset = span.End
 	}
-	if b := c.checkGap(ctx, text[offset:]); b != nil {
-		b.Start += offset
-		b.End += offset
-		return Result{}, b
+	blocks = append(blocks, c.checkGap(ctx, text[offset:], offset)...)
+	if len(blocks) != 0 {
+		return Result{}, blocks
 	}
 	if len(spans) == 0 {
 		return Result{Text: text}, nil

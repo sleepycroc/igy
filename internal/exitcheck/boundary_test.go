@@ -12,6 +12,26 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
+func TestFirstRefusalUsesSourceOrder(t *testing.T) {
+	t.Parallel()
+	c := exitcheck.Checker{Resolver: vault{}}
+	const text = "앞 GITHUB_TOKEN=xxx [KEY:typo]"
+	result, first := c.Check(t.Context(), exitcheck.Command{}, text)
+	require.Zero(t, result)
+	require.NotNil(t, first)
+	require.Equal(t, exitcheck.Placeholder, first.Reason)
+	require.Equal(t, "xxx", text[first.Start:first.End])
+
+	input := text + " ⟦EMAIL:a4c2T⟧ YOUR_API_KEY [PW:typo] xxx"
+	got, blocks := c.CheckAll(t.Context(), exitcheck.Command{}, input)
+	require.Zero(t, got)
+	require.Len(t, blocks, 5)
+	require.Equal(t, *first, blocks[0])
+	for i, want := range []string{"xxx", "[KEY:typo]", "⟦EMAIL:a4c2T⟧", "YOUR_API_KEY", "[PW:typo]"} {
+		require.Equal(t, want, input[blocks[i].Start:blocks[i].End])
+	}
+}
+
 func TestBlockDiscardsEntireOperation(t *testing.T) {
 	t.Parallel()
 	email := handle(t, token.EMAIL, "")
