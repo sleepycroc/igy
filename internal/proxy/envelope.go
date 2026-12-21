@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"maps"
 	"reflect"
 	"strings"
 	"unicode"
@@ -20,21 +21,22 @@ type envelope struct {
 	key   string
 }
 
-// History is processed in order by messages. Only walk the other prompt,
-// schema and extension payloads, never the provider's request controls.
+// History is processed separately. Exempt only scalar controls at the
+// request root; schema members and tool data can have the same names.
 func (h *history) maskContext(ctx context.Context, body object) error {
-	visit := func(s string) (string, error) { return h.text(ctx, s, false) }
-	fields := []string{"system", "instructions", "prompt", "tools", "functions", "response_format", "text", "extra"}
-	for _, key := range fields {
-		if value, ok := body[key]; ok {
-			safe, err := walk(value, h.saved, visit)
-			if err != nil {
-				return err
-			}
-			body[key] = safe
+	controls := make(object)
+	for _, key := range []string{
+		"max_tokens", "max_output_tokens", "max_completion_tokens", "temperature",
+		"top_p", "top_k", "n", "seed", "frequency_penalty", "presence_penalty",
+	} {
+		if number, ok := body[key].(json.Number); ok {
+			controls[key] = number
+			delete(body, key)
 		}
 	}
-	return nil
+	_, err := walk(body, h.saved, func(s string) (string, error) { return h.text(ctx, s, false) })
+	maps.Copy(body, controls)
+	return err
 }
 
 func (h *history) envelopes(m object) []envelope {
