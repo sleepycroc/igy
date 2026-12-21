@@ -1,6 +1,7 @@
 package proxy_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,6 +10,47 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
 )
+
+func TestSerializedNumberLiteralsDoNotCreateEntries(t *testing.T) {
+	for _, literal := range []string{"1701011000000.0", "-5555555555554444", "1.1701011000000e-3", "1E+12025550175"} {
+		for path, body := range map[string]string{
+			anth: `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":%q}]}]}`,
+			chat: `{"messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"lookup","arguments":%q}}]}]}`,
+			resp: `{"input":[{"type":"function_call_output","call_id":"c","output":%q}]}`,
+		} {
+			t.Run(literal+path, func(t *testing.T) {
+				f := setup(t)
+				before, err := f.v.List(t.Context())
+				require.NoError(t, err)
+				doc := `{"timestamp_ms":` + literal + `}`
+				sent, _ := f.post(exchange{path: path, body: fmt.Sprintf(body, doc), reply: `{}`})
+				require.Contains(t, sent, `\"timestamp_ms\":`+literal+`}`)
+				after, err := f.v.List(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, before, after)
+			})
+		}
+	}
+}
+
+func TestNumbersInNestedSerializedResults(t *testing.T) {
+	for _, record := range []string{`{"item:12":-5555555555554444}`, "{\"id\":\n1701011000000.0\n}"} {
+		t.Run(record, func(t *testing.T) {
+			f := setup(t)
+			before, err := f.v.List(t.Context())
+			require.NoError(t, err)
+			wrapper := fmt.Sprintf(`{"stdout":%q}`, record)
+			sent, _ := f.post(exchange{
+				path: resp, reply: `{}`,
+				body: fmt.Sprintf(`{"input":[{"type":"function_call_output","call_id":"c","output":%q}]}`, wrapper),
+			})
+			require.Equal(t, wrapper, resultText(t, resp, sent))
+			after, err := f.v.List(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
 
 func TestSerializedNumericResultKeepsUnregisteredIDs(t *testing.T) {
 	f := setup(t)

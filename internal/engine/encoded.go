@@ -38,9 +38,9 @@ func (msg message) candidates() ([]detect.Finding, error) {
 }
 
 type spellingScan struct {
-	message
 	aliases map[string]string
 	found   []detect.Finding
+	message
 }
 
 // Bind matches to occurrences, not strings. The same bytes can be a
@@ -107,8 +107,8 @@ func (msg message) value(f detect.Finding) string {
 		return value
 	}
 	raw := msg.text[f.Start:f.End]
-	if original, ok := msg.aliases[raw]; ok && msg.saved[raw] == "" {
-		return original
+	if number, ok := msg.numbers[raw]; ok {
+		return number.original
 	}
 	return raw
 }

@@ -201,7 +201,10 @@ func (h *history) showNotices(lines []string, shown map[string]bool) {
 // lexeme otherwise, even if it resembles a new card.
 func (m *matcher) maskNumber(n json.Number, visit func(string) (string, error)) (any, error) {
 	raw := string(n)
-	if m == nil || !m.containsLiteral(raw) {
+	if m == nil {
+		return n, nil
+	}
+	if value, _, _ := m.walk(&units{text: raw}, 0, 0, false); value != raw {
 		return n, nil
 	}
 	safe, err := visit(raw)

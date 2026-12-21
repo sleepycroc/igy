@@ -16,7 +16,7 @@ import (
 
 func TestSeparatedPhoneNumber(t *testing.T) {
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
-		for _, spelling := range []string{"1-202-555-0175", "+1 (202) 555.0175"} {
+		for _, spelling := range []string{"1-202-555-0175", "+1 (202) 555-0175"} {
 			t.Run(string(mode)+"/"+spelling, func(t *testing.T) {
 				f := setup(t)
 				handle, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: spelling})

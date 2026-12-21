@@ -21,7 +21,7 @@ type message struct {
 	metadata metadataIndex
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
-	aliases  map[string]string
+	numbers  map[string]savedNumber
 	encoded  map[vault.Span]string
 	session  Session
 	source   Source
@@ -85,9 +85,10 @@ func (e *Engine) catalog(ctx context.Context, source Source) (message, error) {
 	}
 	msg := message{
 		source: source, metadata: indexMetadata(list), ignored: make(map[string]bool),
-		saved: make(map[string]detect.Kind), aliases: make(map[string]string),
+		saved: make(map[string]detect.Kind), numbers: make(map[string]savedNumber),
 	}
 	msg.opts.Normalize = normalize
+	msg.opts.SavedNumbersOnly = source == ModelBound
 	for _, m := range list {
 		if !m.DeletedAt.IsZero() {
 			continue
@@ -116,10 +117,8 @@ func (e *Engine) catalog(ctx context.Context, source Source) (message, error) {
 			return message{}, normErr
 		}
 		msg.opts.Registered = append(msg.opts.Registered, forms...)
-		for _, form := range forms[1:] {
-			if source == ModelBound && strings.Trim(form.Normalized, "0123456789") == "" {
-				msg.aliases[form.Normalized] = r.Value
-			}
+		if source == ModelBound {
+			msg.indexNumbers(forms, savedNumber{original: r.Value, handle: m.Token})
 		}
 		// Keep the wire type's normalization, but protect the actual stored
 		// bytes as a credential during both masking and restore inspection.
@@ -153,7 +152,11 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose
 	}
-	handle, err := e.v.GetOrCreate(ctx, entry)
+	handle := msg.numbers[msg.text[m.Start:m.End]].handle
+	var err error
+	if handle == "" {
+		handle, err = e.v.GetOrCreate(ctx, entry)
+	}
 	if errors.Is(err, vault.ErrDenied) {
 		return DeletedMarker, deletedNotice, nil
 	}

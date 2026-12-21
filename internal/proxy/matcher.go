@@ -57,20 +57,6 @@ type escapedMatch struct {
 	start, end int
 }
 
-// Numbers have no escape layers. Check every offset, including digits
-// following a sign or inside a fraction or exponent.
-func (m *matcher) containsLiteral(text string) bool {
-	d := units{text: text}
-	for i := range len(text) {
-		if m.first[text[i]] {
-			if value, _, _ := m.walk(&d, 0, i, false); value != "" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // Each escape layer must be valid JSON string content, so a match never
 // includes an unescaped delimiter. Units are decoded once per layer and raw
 // offset, so restarting at every offset stays linear even in text encoded

@@ -63,8 +63,43 @@ func TestSavedDigitsInsideNumber(t *testing.T) {
 
 	sent, _ := f.post(exchange{
 		path: resp, reply: `{}`,
-		body: `{"input":[{"type":"shell_call","action":{"commands":["test"],"timeout_ms":-82376149.00e+2}}]}`,
+		body: `{"input":[{"type":"shell_call","action":{"commands":["test","wait -82376149.00e+2 ms"],"timeout_ms":-82376149.00e+2,"code":82376149}}]}`,
 	})
-	require.NotContains(t, sent, "82376149")
-	require.Contains(t, sent, `"timeout_ms":"-`+handle+`.00e+2"`)
+	require.Contains(t, sent, `"timeout_ms":-82376149.00e+2`)
+	require.Contains(t, sent, `"code":"`+handle+`"`)
+	require.Contains(t, sent, `"wait -`+handle+`.00e+2 ms"`)
+}
+
+func TestNumericSpellingPreservesPunctuation(t *testing.T) {
+	for _, tc := range []struct {
+		kind                token.Type
+		saved, other, exact string
+	}{
+		{token.PW, "80.80", "8080", "80.80"},
+		{token.PHONE, "+1 (202) 555.0175", "12025550175", "1202555.0175"},
+		{token.CARD, "12,345", "12345", `"12,345"`},
+	} {
+		t.Run(tc.saved, func(t *testing.T) {
+			f := setup(t)
+			handle, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: tc.kind, Value: tc.saved})
+			require.NoError(t, err)
+			sent, _ := f.post(exchange{
+				path: anth, reply: `{}`,
+				body: `{"messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"port":` + tc.other + `,"exact":` + tc.exact + `}}]}]}`,
+			})
+			require.Contains(t, sent, `"port":`+tc.other)
+			require.Contains(t, sent, `"exact":"`+handle+`"`)
+		})
+	}
+}
+
+func TestSerializedPortDoesNotMatchDecimalPassword(t *testing.T) {
+	f := setup(t)
+	_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "80.80"})
+	require.NoError(t, err)
+	sent, _ := f.post(exchange{
+		path: chat, reply: `{}`,
+		body: `{"model":"fake","messages":[{"role":"assistant","tool_calls":[{"type":"function","id":"call1","function":{"name":"lookup","arguments":"{\"port\":8080,\"other\":[180.80,80.800,80.80e0]}"}}]},{"role":"tool","tool_call_id":"call1","content":"done"}]}`,
+	})
+	require.Contains(t, sent, `{\"port\":8080,\"other\":[180.80,80.800,80.80e0]}`)
 }
