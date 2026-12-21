@@ -148,12 +148,12 @@ func (r relay) pump(wake *os.File, drain bool, consume func([]byte) error) error
 	}
 }
 
-// Escape can be a key on its own. After a short idle gap deliver that
-// key once, but keep the prefix matched: a delayed paste must still
-// enter masking, never fall through to ordinary typing.
+// Any partial opener may be a shortcut (e.g. Alt+[). After an idle gap
+// release only new bytes, retaining the match for a delayed paste. Even
+// an unframed child keeps keys already delivered; they cannot be retracted.
 func (r relay) poll(fds []unix.PollFd, drain bool) error {
 	s := r.stream
-	if !drain && s.prefix == 1 && s.sent == 0 {
+	if !drain && s.prefix > s.sent {
 		n, err := unix.Poll(fds, 50)
 		if n != 0 || err != nil {
 			return err
