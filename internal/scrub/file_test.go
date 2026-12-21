@@ -81,7 +81,9 @@ func TestOfflineM2SamplesPreserveUnrelatedBytes(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, r.Unscrubbed)
 			require.Empty(t, r.Deferred)
-			require.Equal(t, []string{physical}, r.Changed)
+			require.Len(t, r.Changed, 1)
+			require.Contains(t, r.Changed[0], h+" transcript #")
+			require.NotContains(t, r.Changed[0], physical)
 			after := data(t, path)
 			next := stat(t, path)
 			require.False(t, os.SameFile(prior, next))
@@ -148,9 +150,9 @@ func TestLiveAppendBeforeAndAfterPwriteUsesSameInode(t *testing.T) {
 		return mask(ctx, s)
 	}
 	var r Report
-	require.NoError(t, j.jsonl(t.Context(), path, &r))
+	require.NoError(t, j.jsonl(t.Context(), target{path: path, label: "test transcript"}, &r))
 	require.Len(t, r.Deferred, 2)
-	require.Equal(t, []string{path}, r.Changed)
+	require.Equal(t, []string{"test transcript"}, r.Changed)
 	require.Empty(t, r.Unscrubbed)
 	_, err = f.WriteString("false\n")
 	require.NoError(t, err)

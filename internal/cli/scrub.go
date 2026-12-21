@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -16,7 +17,12 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
-var errUnscrubbed = errors.New("session storage remains unscrubbed")
+var (
+	errUnscrubbed = errors.New("session storage remains unscrubbed")
+	errSelector   = errors.New("--session requires a non-empty session ID")
+	errSetup      = errors.New("could not open scrub configuration or vault")
+	errUsage      = errors.New("expected scrub <claude|codex> [--session id | --all] [--offline] [--backup]")
+)
 
 func newScrubCommand() *cobra.Command {
 	var id string
@@ -25,43 +31,47 @@ func newScrubCommand() *cobra.Command {
 		Use:       "scrub <harness>",
 		Short:     "Mask residual values in Claude Code or Codex session storage",
 		ValidArgs: []string{"claude", "codex"},
-		Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) != 1 || (args[0] != "claude" && args[0] != "codex") {
+				return errUsage
+			}
+			if cmd.Flags().Changed("session") && id == "" {
+				return errSelector
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			home, err := scrubHome(args[0])
 			if err != nil {
-				return err
+				return errSetup
 			}
 			cfg, err := config.Load(cmd.Context())
 			if err != nil {
-				return err
+				return errSetup
 			}
 			v, err := scrubVault(cmd.Context(), cfg.Paths.VaultDB)
 			if err != nil {
-				return err
+				return errSetup
 			}
-			defer func() { err = errors.Join(err, v.Close()) }()
+			defer func() {
+				if v.Close() != nil {
+					err = errors.Join(err, errSetup)
+				}
+			}()
 			eng, err := engine.New(cfg, v)
 			if err != nil {
-				return err
+				return errSetup
 			}
 			o := scrub.Options{Home: home, Offline: offline, Backup: backup, Engine: eng}
 			r, err := o.Scrub(cmd.Context(), args[0], id)
-			for _, group := range []struct {
-				name  string
-				items []string
-			}{{"changed", r.Changed}, {"deferred", r.Deferred}, {"unscrubbed", r.Unscrubbed}} {
-				for _, item := range group.items {
-					if _, e := fmt.Fprintln(cmd.OutOrStdout(), group.name, item); e != nil {
-						return errors.Join(err, e)
-					}
-				}
-			}
+			err = errors.Join(err, writeScrubReport(cmd.OutOrStdout(), r))
 			if offline && len(r.Deferred)+len(r.Unscrubbed) > 0 {
 				return errors.Join(err, errUnscrubbed)
 			}
 			return err
 		},
 	}
+	cmd.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
 	cmd.Flags().StringVar(&id, "session", "", "Scrub this session ID")
 	cmd.Flags().BoolVar(&all, "all", false, "Scrub all sessions (default)")
 	cmd.MarkFlagsMutuallyExclusive("session", "all")
@@ -99,4 +109,18 @@ func scrubVault(ctx context.Context, path string) (*vault.Vault, error) {
 		return nil, err
 	}
 	return (vault.Options{}).Open(ctx, path, key)
+}
+
+func writeScrubReport(w io.Writer, r scrub.Report) error {
+	for _, group := range []struct {
+		name  string
+		items []string
+	}{{"changed", r.Changed}, {"deferred", r.Deferred}, {"unscrubbed", r.Unscrubbed}} {
+		for _, item := range group.items {
+			if _, e := fmt.Fprintln(w, group.name, item); e != nil {
+				return errors.New("could not write scrub report")
+			}
+		}
+	}
+	return nil
 }

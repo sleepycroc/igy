@@ -39,14 +39,16 @@ func TestStateScrubsTextAndStructuredValuesButReportsOpaqueCells(t *testing.T) {
 	var r Report
 	require.NoError(t, o.history(ctx, "s", nil, &r))
 	require.Len(t, r.Unscrubbed, 1)
-	require.Contains(t, r.Unscrubbed[0], path)
+	require.Contains(t, r.Unscrubbed[0], "codex state #")
 	require.Empty(t, r.Changed)
 	_, err = lock.ExecContext(ctx, "ROLLBACK")
 	require.NoError(t, err)
 	require.NoError(t, lock.Close())
 	r = Report{}
 	require.NoError(t, o.history(ctx, "s", nil, &r))
-	require.Equal(t, []string{path}, r.Changed)
+	require.Len(t, r.Changed, 1)
+	require.Contains(t, r.Changed[0], "codex state #")
+	require.NotContains(t, r.Changed[0], path)
 	require.Len(t, r.Unscrubbed, 1)
 	require.Contains(t, r.Unscrubbed[0], "guardian_review_feedback.record: opaque")
 	var title, first, preview string

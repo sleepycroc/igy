@@ -39,6 +39,15 @@ type stateField struct {
 	editable, opaque bool
 }
 
+// Schema identifiers can also be user-controlled. Only emit known field names.
+func (f stateField) reportField() string {
+	feedback := f.table == "guardian_review_feedback" && f.name == "record"
+	if feedback || slices.Contains(contentFields[f.table], f.name) {
+		return f.table + "." + f.name
+	}
+	return "unrecognized or operational column"
+}
+
 // Generate statements with SQLite’s %w identifier escaping. All values bind separately.
 func stateFields(ctx context.Context, tx *sql.Tx) (fields []stateField, err error) {
 	const catalog = `SELECT t.name,c.name,c.type,c.pk,c.hidden,
@@ -83,7 +92,7 @@ func (o Options) stateChanges(ctx context.Context, tx *sql.Tx, s target, r *Repo
 			return nil, e
 		}
 		if reason != "" {
-			r.Unscrubbed = append(r.Unscrubbed, s.path+": "+f.table+"."+f.name+": "+reason)
+			r.Unscrubbed = append(r.Unscrubbed, s.label+": "+f.reportField()+": "+reason)
 		}
 		changes = append(changes, edits...)
 	}

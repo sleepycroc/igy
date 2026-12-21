@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -38,7 +37,7 @@ type (
 		mask            func(context.Context, string) (string, error)
 		offline, backup bool
 	}
-	target struct{ path, id string }
+	target struct{ path, id, label string }
 )
 
 // Scrub accepts an absolute transcript path, a session ID, or an empty selector
@@ -53,19 +52,19 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 	}
 	sessions, err := o.discover(harness, selector)
 	if err != nil {
-		return r, err
+		return r, safeFailure(err)
 	}
 	index := make(map[string][]int64)
 	for _, s := range sessions {
 		j := o.replay()
-		if err = j.jsonl(ctx, s.path, &r); err != nil {
-			r.failure(s.path, err)
+		if err = j.jsonl(ctx, s, &r); err != nil {
+			r.failure(s.label, err)
 			continue
 		}
 		if o.Offline && harness == "codex" {
 			positions, e := lineStarts(s.path)
 			if e != nil {
-				r.failure(s.path, e)
+				r.failure(s.label, e)
 			} else {
 				index[s.id] = positions
 			}
@@ -77,7 +76,7 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 			id = sessions[0].id
 		}
 		if err = o.history(ctx, id, index, &r); err != nil {
-			return r, err
+			return r, safeFailure(err)
 		}
 	}
 	return r, ctx.Err()
@@ -89,10 +88,6 @@ func (o Options) replay() job {
 		v, err := o.Engine.Mask(ctx, "", engine.ModelBound, s)
 		return v.Text, err
 	}}
-}
-
-func (r *Report) failure(path string, err error) {
-	r.Unscrubbed = append(r.Unscrubbed, fmt.Sprintf("%s: %v", path, err))
 }
 
 func (o Options) discover(h, selector string) ([]target, error) {
@@ -126,7 +121,7 @@ func (o Options) discover(h, selector string) ([]target, error) {
 		}
 		id, ok := sessionID(h, d.Name())
 		if ok && (selector == "" || selector == id || selector == path) {
-			found = append(found, target{path, id})
+			found = append(found, target{path: path, id: id, label: storeLabel(h+" transcript", id)})
 		}
 		return nil
 	})

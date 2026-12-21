@@ -40,7 +40,7 @@ func TestHistoryTransactionCheckpointBackupAndLock(t *testing.T) {
 	offsets := map[string][]int64{"s": {0, 7, 24}}
 	require.NoError(t, o.history(ctx, "s", offsets, &r))
 	require.Len(t, r.Unscrubbed, 1)
-	require.Contains(t, r.Unscrubbed[0], path)
+	require.Contains(t, r.Unscrubbed[0], "codex thread history #")
 	require.Empty(t, r.Changed)
 	_, err = lock.ExecContext(ctx, "COMMIT")
 	require.NoError(t, err)
@@ -48,7 +48,9 @@ func TestHistoryTransactionCheckpointBackupAndLock(t *testing.T) {
 	r = Report{}
 	require.NoError(t, o.history(ctx, "s", offsets, &r))
 	require.Empty(t, r.Unscrubbed)
-	require.Equal(t, []string{path}, r.Changed)
+	require.Len(t, r.Changed, 1)
+	require.Contains(t, r.Changed[0], "codex thread history #")
+	require.NotContains(t, r.Changed[0], path)
 	var start, end, cursor int
 	require.NoError(t, db.QueryRowContext(ctx, "select rollout_byte_offset,rollout_end_byte_offset from thread_turns").Scan(&start, &end))
 	require.Equal(t, 7, start)

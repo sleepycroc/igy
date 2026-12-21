@@ -30,13 +30,17 @@ func (o Options) history(ctx context.Context, id string, index map[string][]int6
 		if !strings.HasSuffix(n, ".sqlite") || (!isState && !strings.HasPrefix(n, "thread_history")) {
 			continue
 		}
-		path := filepath.Join(o.Home, n)
+		kind := "codex thread history"
+		if isState {
+			kind = "codex state"
+		}
+		s := target{path: filepath.Join(o.Home, n), id: id, label: storeLabel(kind, n)}
 		if !entry.Type().IsRegular() || (!isState && n != "thread_history_1.sqlite") {
-			r.failure(path, errSchema)
+			r.failure(s.label, errSchema)
 			continue
 		}
-		if e := o.database(ctx, target{path, id}, index, r); e != nil {
-			r.failure(path, e)
+		if e := o.database(ctx, s, index, r); e != nil {
+			r.failure(s.label, e)
 		}
 	}
 	return nil
@@ -86,7 +90,7 @@ func (o Options) database(ctx context.Context, s target, index map[string][]int6
 		return err
 	}
 	if len(changes) > 0 {
-		r.Changed = append(r.Changed, s.path)
+		r.Changed = append(r.Changed, s.label)
 	}
 	var busy, total, done int
 	err = db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &total, &done)

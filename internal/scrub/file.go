@@ -14,11 +14,12 @@ import (
 type rewrite struct {
 	src, staged         *os.File
 	info                os.FileInfo
-	path                string
+	path, label         string
 	modified, published bool
 }
 
-func (j job) jsonl(ctx context.Context, path string, r *Report) (err error) {
+func (j job) jsonl(ctx context.Context, s target, r *Report) (err error) {
+	path := s.path
 	// This lock serializes igy writers, not harness appenders. An abandoned
 	// lock is reported rather than stolen from a potentially live scrubber.
 	lock, err := os.OpenFile(path+".igy-lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -37,10 +38,10 @@ func (j job) jsonl(ctx context.Context, path string, r *Report) (err error) {
 	if err != nil {
 		return err
 	}
-	w := rewrite{src: f, info: info, path: path}
+	w := rewrite{src: f, info: info, path: path, label: s.label}
 	defer func() {
 		if w.published {
-			r.Changed = append(r.Changed, path)
+			r.Changed = append(r.Changed, s.label)
 		}
 		err = errors.Join(err, w.close())
 	}()
@@ -56,7 +57,7 @@ func (j job) jsonl(ctx context.Context, path string, r *Report) (err error) {
 }
 
 func (w *rewrite) scan(ctx context.Context, j job, r *Report) (err error) {
-	f, current, path := w.src, w.info, w.path
+	f, current := w.src, w.info
 	// Never chase a moving EOF. A partial last record belongs to the appender.
 	rd := bufio.NewReader(io.NewSectionReader(f, 0, current.Size()))
 	var offset int64
@@ -68,7 +69,7 @@ func (w *rewrite) scan(ctx context.Context, j job, r *Report) (err error) {
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return readErr
 		}
-		name := fmt.Sprintf("%s:%d", path, line)
+		name := fmt.Sprintf("%s:%d", w.label, line)
 		if errors.Is(readErr, io.EOF) && !j.offline {
 			r.Deferred = append(r.Deferred, name+": incomplete line")
 			break
