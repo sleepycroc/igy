@@ -73,7 +73,8 @@ func TestChatProseAndNoticesReplay(t *testing.T) {
 				}
 			}
 			prose := strings.Join(parts, "")
-			require.True(t, strings.HasPrefix(prose, "Hello there\n[igy] masked:"), prose)
+			require.True(t, strings.HasPrefix(prose, "[igy] masked:"), prose)
+			require.True(t, strings.HasSuffix(prose, "\nHello there"), prose)
 			x.body = fmt.Sprintf(`{"messages":[%s,{"role":"assistant","content":%q}]}`, user, prose)
 			sent, _ := f.post(x)
 			require.Contains(t, sent, `"content":"Hello there"`)

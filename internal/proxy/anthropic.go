@@ -33,8 +33,8 @@ func (x *exchange) messagesResponse(ctx context.Context, body object) {
 	if !allowed && body["stop_reason"] == "tool_use" {
 		body["stop_reason"] = "end_turn"
 	}
-	if len(x.visible) > 0 {
-		body["content"] = append(blocks, textBlock(strings.Join(x.visible, "\n")))
+	if line := x.takeNotices(); line != "" {
+		body["content"] = append([]any{textBlock(line)}, blocks...)
 	}
 }
 
@@ -103,6 +103,9 @@ func (s *stream) startBlock(ctx context.Context, m object, idx json.Number) erro
 	if err := s.release(ctx, true); err != nil {
 		return err
 	}
+	if err := s.insertNotices(idx); err != nil {
+		return err
+	}
 	b := obj(m["content_block"])
 	s.next++
 	switch b["type"] {
@@ -131,12 +134,8 @@ func (s *stream) release(ctx context.Context, confirmed bool) error {
 }
 
 func (s *stream) finishMessage(m, d object) error {
-	if len(s.visible) > 0 {
-		if err := s.emitText(s.next, strings.Join(s.visible, "\n")); err != nil {
-			return err
-		}
-		s.visible = nil
-		s.next++
+	if err := s.insertNotices(s.next); err != nil {
+		return err
 	}
 	if d["stop_reason"] == "tool_use" && !s.allowed {
 		d["stop_reason"] = "end_turn"
@@ -163,6 +162,9 @@ func (s *stream) emitCall(ctx context.Context, idx any, call object) error {
 	call["input"] = object{}
 	s.allowed = true
 	s.notice(line)
+	if err = s.insertNotices(idx); err != nil {
+		return err
+	}
 	return s.emitBlock(idx, call, object{"type": "input_json_delta", "partial_json": string(data)})
 }
 

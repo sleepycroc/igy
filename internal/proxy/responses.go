@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
-	"strings"
 )
 
 func (s *stream) responsesEvent(ctx context.Context, m object) error {
+	if m["output_index"] != nil {
+		if err := s.insertNotices(0); err != nil {
+			return err
+		}
+	}
 	switch m["type"] {
 	case "response.completed", "response.incomplete", "response.failed":
 		return s.finishResponse(ctx, m)
@@ -53,6 +57,9 @@ func (s *stream) responsesEvent(ctx context.Context, m object) error {
 }
 
 func (s *stream) finishResponse(ctx context.Context, m object) error {
+	if err := s.insertNotices(0); err != nil {
+		return err
+	}
 	if err := s.snapshot(ctx, obj(m["response"]), m["type"] == "response.completed"); err != nil {
 		return err
 	}
@@ -107,6 +114,9 @@ func (s *stream) completeItem(ctx context.Context, idx any, item object) error {
 	maps.Copy(call, item)
 	checked := s.output(ctx, call, true)
 	s.done[key] = checked
+	if err := s.insertNotices(idx); err != nil {
+		return err
+	}
 	return s.emitItem(idx, checked)
 }
 
@@ -122,6 +132,9 @@ func (s *stream) snapshot(ctx context.Context, r object, success bool) error {
 		if s.mode == Restore && s.clientCall(obj(v)) && s.done[key] == nil {
 			delete(s.blocks, key)
 			s.done[key] = s.output(ctx, obj(v), success && completed(r))
+			if err := s.insertNotices(i); err != nil {
+				return err
+			}
 			if err := s.emitItem(i, s.done[key]); err != nil {
 				return err
 			}
@@ -136,13 +149,11 @@ func (s *stream) snapshot(ctx context.Context, r object, success bool) error {
 		s.notice("[igy] blocked: missing complete tool call. Retry the entire call.")
 		clear(s.blocks)
 	}
-	if len(s.visible) > 0 {
-		item := assistant("msg_igy_notice", strings.Join(s.visible, "\n"))
-		if err := s.emitItem(len(out), item); err != nil {
-			return err
-		}
-		r["output"] = append(out, item)
-		s.visible = nil
+	if err := s.insertNotices(len(out)); err != nil {
+		return err
+	}
+	if len(s.inserted) > 0 {
+		r["output"] = s.withNotices(out)
 	}
 	return nil
 }
@@ -172,13 +183,16 @@ func (s *stream) emitItem(idx any, item object) error {
 			"type": "response." + kind + ".delta", "item_id": item["id"],
 			"output_index": idx, "delta": item[field],
 		}
+		// The wire encoder renumbers indexes. Build both frames from the
+		// provider index before either frame is sent.
+		done := maps.Clone(event)
+		delete(done, "delta")
+		done["type"] = "response." + kind + ".done"
+		done[field] = item[field]
 		if err := s.send(event); err != nil {
 			return err
 		}
-		delete(event, "delta")
-		event["type"] = "response." + kind + ".done"
-		event[field] = item[field]
-		if err := s.send(event); err != nil {
+		if err := s.send(done); err != nil {
 			return err
 		}
 	case "message":

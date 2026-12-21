@@ -68,8 +68,9 @@ func TestNativeCallsCheckedAtDestination(t *testing.T) {
 				}
 				var out struct{ Output []json.RawMessage }
 				require.NoError(t, json.Unmarshal([]byte(got), &out))
-				require.NotEmpty(t, out.Output)
-				require.JSONEq(t, strings.ReplaceAll(item, f.pw, fake), string(out.Output[0]))
+				require.Len(t, out.Output, 2)
+				require.Contains(t, string(out.Output[0]), "[igy] restored:")
+				require.JSONEq(t, strings.ReplaceAll(item, f.pw, fake), string(out.Output[1]))
 			})
 		}
 	}

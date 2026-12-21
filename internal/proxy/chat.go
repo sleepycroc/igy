@@ -14,6 +14,9 @@ func (s *stream) chatChunk(ctx context.Context, m object) error {
 		if c == nil {
 			return errWire
 		}
+		if err := s.chatNotices(m, c); err != nil {
+			return err
+		}
 		key := fmt.Sprint(c["index"])
 		d := obj(c["delta"])
 		if d == nil {
@@ -101,18 +104,17 @@ func (s *stream) finishChat(ctx context.Context, c object, key string) {
 	delete(d, "content")
 	if s.mode == Restore {
 		s.finishCalls(ctx, c, key)
-	} else if len(s.visible) > 0 {
-		d["content"] = appendLines("", s.visible)
-		s.visible = nil
 	}
 	// Clients concatenate delta.content without delimiters. Keep the notice
 	// on its own line even when the finish delta itself contains no prose.
 	notices := str(d["content"])
-	if notices != "" && (text != "" || s.prose[key]) {
+	if notices != "" && s.prose[key] {
 		notices = "\n" + notices
 	}
-	if text != "" || notices != "" {
-		d["content"] = text + notices
+	if notices != "" {
+		d["content"] = prefix(notices, text)
+	} else if text != "" {
+		d["content"] = text
 	}
 	delete(s.prose, key)
 }

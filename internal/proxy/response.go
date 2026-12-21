@@ -22,10 +22,16 @@ func (x *exchange) response(ctx context.Context, body object) {
 		for i, item := range out {
 			out[i] = x.output(ctx, obj(item), completed(body))
 		}
-		if len(x.visible) > 0 {
-			body["output"] = append(out, assistant("msg_igy_notice", strings.Join(x.visible, "\n")))
+		if line := x.takeNotices(); line != "" {
+			body["output"] = append([]any{assistant("msg_igy_notice", line)}, out...)
 		}
 	}
+}
+
+func (x *exchange) takeNotices() string {
+	text := strings.Join(x.visible, "\n")
+	x.visible = nil
+	return text
 }
 
 func (x *exchange) notice(line string) {
@@ -47,16 +53,12 @@ func (x *exchange) chatMessage(ctx context.Context, choice, msg object) {
 	}
 	calls := list(msg["tool_calls"])
 	kept := make([]any, 0, len(calls))
-	lines := x.visible
-	x.visible = nil
 	for _, item := range calls {
 		line, ok := x.check(ctx, obj(item))
 		if ok {
 			kept = append(kept, item)
 		}
-		if line != "" {
-			lines = append(lines, line)
-		}
+		x.notice(line)
 	}
 	if len(kept) > 0 {
 		msg["tool_calls"] = kept
@@ -72,12 +74,14 @@ func (x *exchange) chatMessage(ctx context.Context, choice, msg object) {
 			delete(msg, "function_call")
 			choice["finish_reason"] = "stop"
 		}
-		if line != "" {
-			lines = append(lines, line)
-		}
+		x.notice(line)
 	}
-	if len(lines) > 0 {
-		msg["content"] = appendLines(str(msg["content"]), lines)
+	if line := x.takeNotices(); line != "" {
+		if parts := list(msg["content"]); parts != nil {
+			msg["content"] = append([]any{textBlock(line)}, parts...)
+		} else {
+			msg["content"] = prefix(line, str(msg["content"]))
+		}
 	}
 }
 

@@ -119,6 +119,9 @@ func TestHostedItemsAreMaskedOnlyOnReplay(t *testing.T) {
 		reply := `{"output":[` + strings.ReplaceAll(item, fake, f.pw) + `]}`
 		sent, got := f.post(exchange{path: resp, mode: proxy.Restore, body: body, reply: reply})
 		require.Contains(t, sent, f.pw)
-		require.JSONEq(t, strings.ReplaceAll(item, fake, f.pw), string(snapshotItems(t, got)[0]))
+		items := snapshotItems(t, got)
+		require.Len(t, items, 2)
+		require.Contains(t, string(items[0]), "[igy] masked:")
+		require.JSONEq(t, strings.ReplaceAll(item, fake, f.pw), string(items[1]))
 	}
 }

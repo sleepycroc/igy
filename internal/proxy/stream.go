@@ -19,6 +19,7 @@ type stream struct {
 	blocks     map[string]object
 	chats      map[string]map[int]object
 	done       map[string]object
+	inserted   []insertion
 	next       int
 	sequence   int64
 	allowed    bool
@@ -78,6 +79,11 @@ func (s *stream) event(ctx context.Context, data string) error {
 }
 
 func (s *stream) send(m object) error {
+	if len(s.inserted) > 0 {
+		if err := s.shiftIndex(m); err != nil {
+			return err
+		}
+	}
 	event := ""
 	if kind := str(m["type"]); kind != "" && s.path != chat {
 		if strings.ContainsAny(kind, "\r\n") {
