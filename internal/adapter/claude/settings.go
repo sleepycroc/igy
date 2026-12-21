@@ -57,6 +57,9 @@ func (h Harness) Configure(f adapter.File, route adapter.Route) ([]byte, error) 
 		if err := json.Unmarshal(f.Data, &doc); err != nil {
 			return nil, err
 		}
+		if disabled, err := hooksDisabled(f.Data); err != nil || disabled {
+			return nil, errors.Join(err, ErrHooksDisabled)
+		}
 	}
 	if err := addHooks(doc); err != nil {
 		return nil, err

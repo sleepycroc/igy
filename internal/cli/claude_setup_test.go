@@ -62,6 +62,35 @@ func TestClaudeSetupInstallsHooksRouteAndShimReversibly(t *testing.T) {
 	require.NoFileExists(t, shim)
 }
 
+func TestClaudeHonorsDisableAllHooks(t *testing.T) {
+	claudeEnv(t)
+	settings := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "settings.json")
+	const disabled = `{"disableAllHooks":true}`
+	require.NoError(t, os.WriteFile(settings, []byte(disabled), 0o600))
+	root := NewRootCommand()
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs([]string{"setup", "--harness", "claude"})
+	require.ErrorIs(t, root.ExecuteContext(t.Context()), claude.ErrHooksDisabled)
+	assertContents(t, settings, disabled)
+	require.NoFileExists(t, filepath.Join(filepath.Dir(settings), "igy-bin", "claude"))
+	require.Contains(t, igy(t, "", "status"), "claude: installed=")
+	require.Contains(t, igy(t, "", "status"), "hooks off: disableAllHooks in "+settings)
+
+	require.NoError(t, os.Remove(settings))
+	project := t.TempDir()
+	t.Chdir(project)
+	igy(t, "", "setup", "--harness", "claude")
+	require.NoError(t, os.Mkdir(filepath.Join(project, ".claude"), 0o700))
+	local := filepath.Join(project, ".claude", "settings.local.json")
+	require.NoError(t, os.WriteFile(local, []byte(disabled), 0o600))
+	status := igy(t, "", "status")
+	require.Contains(t, status, "claude: installed=")
+	require.Contains(t, status, "hooks not running (hooks off: disableAllHooks in "+local)
+	require.NotContains(t, status, "connected (configuration only)")
+	require.Contains(t, igy(t, "", "setup", "--harness", "claude"), "warning: hooks off")
+}
+
 func TestClaudeSetupKeepsAnExistingModelEndpoint(t *testing.T) {
 	claudeEnv(t)
 	settings := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "settings.json")
