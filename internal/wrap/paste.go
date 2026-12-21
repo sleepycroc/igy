@@ -84,11 +84,11 @@ func (s *inputStream) closePaste(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		_, err = io.WriteString(s.dest, text+pasteEnd)
+		_, err = io.WriteString(s.dest, text+s.closer)
 		return err
 	case rejected:
 		// Balance the forwarded opener and resume typing in this same read.
-		_, err := io.WriteString(s.dest, pasteEnd)
+		_, err := io.WriteString(s.dest, s.closer)
 		return err
 	case cancelled, typing:
 		return nil
@@ -113,7 +113,7 @@ func (s *inputStream) interrupt(b byte) error {
 	if err := s.discard("interrupted paste discarded; Ctrl-C again to exit"); err != nil {
 		return err
 	}
-	_, err := io.WriteString(s.dest, pasteEnd+string([]byte{b}))
+	_, err := io.WriteString(s.dest, s.closer+string([]byte{b}))
 	return err
 }
 

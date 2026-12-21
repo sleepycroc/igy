@@ -24,7 +24,7 @@ func (r relay) startOutput(workers *sync.WaitGroup, wake *os.File, dest io.Write
 	if !ok {
 		workers.Go(func() {
 			r.worker(func() error {
-				return pump(int(r.master.Fd()), wake, true, func(data []byte) error {
+				return r.readOutput(wake, func(data []byte) error {
 					_, err := dest.Write(data)
 					return err
 				})
@@ -38,7 +38,7 @@ func (r relay) startOutput(workers *sync.WaitGroup, wake *os.File, dest io.Write
 	workers.Go(func() {
 		defer close(queue)
 		r.worker(func() error {
-			return pump(int(r.master.Fd()), wake, true, tty.enqueue(queue))
+			return r.readOutput(wake, tty.enqueue(queue))
 		})
 	})
 	workers.Go(func() {

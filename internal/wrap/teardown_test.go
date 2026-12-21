@@ -77,7 +77,7 @@ func TestExitDuringPasteNeverEchoesInFlightTail(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", "stty raw -echo; printf ready; exec dd bs=1 count=6 2>/dev/null"})
+				_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", `stty raw -echo; printf '\033[?2004hready'; exec dd bs=1 count=6 2>/dev/null`})
 				done <- runErr
 			}()
 			select {
@@ -118,7 +118,7 @@ func TestExitDuringPasteNeverEchoesInFlightTail(t *testing.T) {
 			select {
 			case text := <-echo:
 				require.Zero(t, strings.Count(text, fakeKey), "unexpected echo: %d bytes", len(text)-1)
-				require.Equal(t, "\x00", text)
+				require.Equal(t, outerOn+outerOff+"\x00", text)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}

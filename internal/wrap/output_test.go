@@ -4,8 +4,10 @@ package wrap
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +59,11 @@ func TestRestoreWithUnreadOutput(t *testing.T) {
 			cmd := exec.CommandContext(ctx, self, "-test.run=^TestRestoreWithUnreadOutput$")
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = s, os.Stderr, os.Stderr
 			require.NoError(t, cmd.Start())
+			var enabled [len(outerOn)]byte
+			require.NoError(t, readable(m))
+			_, err = io.ReadFull(m, enabled[:])
+			require.NoError(t, err)
+			require.Equal(t, outerOn, string(enabled[:]))
 			require.NoError(t, readable(m))
 			switch mode {
 			case "saturated":
@@ -73,10 +80,10 @@ func TestRestoreWithUnreadOutput(t *testing.T) {
 			restored, err := unix.FcntlInt(s.Fd(), unix.F_GETFL, 0)
 			require.NoError(t, err)
 			require.Equal(t, flags, restored)
+			remaining := terminalBytes(t, m, 0)
+			require.True(t, strings.HasSuffix(remaining, outerOff), "reset missing after %s", mode)
 			if mode == "one_byte" {
-				_, err = m.Read(b[:])
-				require.NoError(t, err)
-				require.Equal(t, byte('X'), b[0])
+				require.Equal(t, "X"+outerOff, remaining)
 			}
 		})
 	}

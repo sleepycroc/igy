@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync/atomic"
 
 	"github.com/sleepycroc/igy/internal/engine"
 )
@@ -67,10 +68,13 @@ func (r *Runner) args(ctx context.Context, args []string) ([]string, error) {
 type inputStream struct {
 	runner    *Runner
 	dest      io.Writer
+	closer    string
 	paste     []byte
 	line      []byte
 	prefix    int
+	sent      int
 	endPrefix int
+	requested atomic.Bool
 	phase     pastePhase
 	aborted   bool
 }
@@ -88,20 +92,41 @@ func (s *inputStream) write(ctx context.Context, data []byte) error {
 			}
 			continue
 		}
-		// Opening delimiter bytes are safe and go out immediately, so a
-		// standalone Escape key never waits for another read.
-		delimiter := s.opening(b)
-		if _, err := s.dest.Write([]byte{b}); err != nil {
-			return err
-		}
-		if delimiter {
-			continue
-		}
-		if err := s.typed(ctx, b); err != nil {
+		if err := s.key(ctx, b); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *inputStream) key(ctx context.Context, b byte) error {
+	before := s.prefix
+	delimiter := s.opening(b)
+	if s.phase == collecting {
+		sent := s.sent
+		s.sent = 0
+		s.closer = ""
+		if s.requested.Load() {
+			s.closer = pasteEnd
+			_, err := io.WriteString(s.dest, pasteStart[sent:])
+			return err
+		}
+		return nil
+	}
+	// An arrow key or other non-paste escape shares the marker prefix.
+	if before != 0 && s.prefix <= before {
+		if _, err := io.WriteString(s.dest, pasteStart[s.sent:before]); err != nil {
+			return err
+		}
+		s.sent = 0
+	}
+	if delimiter {
+		return nil
+	}
+	if _, err := s.dest.Write([]byte{b}); err != nil {
+		return err
+	}
+	return s.typed(ctx, b)
 }
 
 func (s *inputStream) opening(b byte) bool {

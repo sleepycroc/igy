@@ -34,7 +34,14 @@ func pressureSession(t *testing.T, script string) (*os.File, <-chan sessionExit)
 	ack, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, ack.Close()) })
-	r.Input, r.Output, r.Notices, r.Hook = s, s, s, nil
+	// Mirror the inherited descriptor used by the CLI. os.OpenFile's
+	// runtime poller otherwise changes the blocking mode on calls to Fd.
+	fd, err := unix.Dup(int(s.Fd()))
+	require.NoError(t, err)
+	unix.CloseOnExec(fd)
+	tty := os.NewFile(uintptr(fd), "inherited tty")
+	t.Cleanup(func() { require.NoError(t, tty.Close()) })
+	r.Input, r.Output, r.Notices, r.Hook = tty, tty, tty, nil
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(cancel)
 	done := make(chan sessionExit, 1)

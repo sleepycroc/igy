@@ -57,6 +57,9 @@ func interactive() ([]byte, error) {
 		_, err = fmt.Printf("%s %d\n", event, cols)
 		return err
 	}
+	if _, err := fmt.Print("\x1b[?2004h"); err != nil {
+		return nil, err
+	}
 	if err := report("ready"); err != nil {
 		return nil, err
 	}

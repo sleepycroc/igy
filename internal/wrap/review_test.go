@@ -19,6 +19,7 @@ import (
 func TestOversizePasteDiscardsThroughClosingMarker(t *testing.T) {
 	var dst, notices bytes.Buffer
 	stream := inputStream{runner: &Runner{Notices: &notices}, dest: &dst}
+	stream.requested.Store(true)
 	ctx := t.Context()
 	require.NoError(t, stream.write(ctx, []byte(pasteStart)))
 	padding := bytes.Repeat([]byte{' '}, 8192)
@@ -36,6 +37,7 @@ func TestOversizePasteDiscardsThroughClosingMarker(t *testing.T) {
 func TestInterruptedPasteForwardsCancelNotPendingText(t *testing.T) {
 	var dst, notices bytes.Buffer
 	stream := inputStream{runner: &Runner{Notices: &notices}, dest: &dst}
+	stream.requested.Store(true)
 	require.NoError(t, stream.write(t.Context(), []byte(pasteStart+"pending")))
 	require.NoError(t, stream.write(t.Context(), []byte{3}))
 	require.Equal(t, pasteStart+pasteEnd+"\x03", dst.String())

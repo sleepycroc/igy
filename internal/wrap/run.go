@@ -62,15 +62,19 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	// output nonblocking: stdin and stdout can share a file description.
 	fd := -1
 	if input != nil {
+		control, controlErr := r.controlFD(input)
+		if controlErr != nil {
+			return 0, controlErr
+		}
 		fd = int(input.Fd())
 		if _, err = term.MakeRaw(fd); err != nil {
 			return 0, err
 		}
 		defer func() {
-			err = errors.Join(err, stream.discardTail(fd),
+			err = errors.Join(err, stream.discardTail(fd), writeMode(control, disablePaste),
 				flushInput(fd), unix.IoctlSetTermios(fd, setMode, original))
 		}()
-		if err = pty.InheritSize(input, slave); err != nil {
+		if err = writeMode(control, enablePaste); err != nil {
 			return 0, err
 		}
 	}
@@ -92,7 +96,8 @@ func (r *Runner) prepare(ctx context.Context, cmd *exec.Cmd, slave *os.File) (*o
 		state, err := unix.IoctlGetTermios(int(f.Fd()), getMode)
 		if err == nil {
 			cmd.Stdin = slave
-			return f, state, unix.IoctlSetTermios(int(slave.Fd()), setMode, state)
+			return f, state, errors.Join(pty.InheritSize(f, slave),
+				unix.IoctlSetTermios(int(slave.Fd()), setMode, state))
 		}
 		if !errors.Is(err, unix.ENOTTY) && !errors.Is(err, unix.ENODEV) {
 			return nil, nil, err

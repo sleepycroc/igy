@@ -168,6 +168,7 @@ func TestSplitDelimitersNeverReleasePartialPaste(t *testing.T) {
 	r, _ := runnerFixture(t)
 	var data bytes.Buffer
 	stream := inputStream{runner: r, dest: &data}
+	stream.requested.Store(true)
 	for _, b := range []byte(pasteStart + fakeKey + pasteEnd[:5]) {
 		require.NoError(t, stream.write(t.Context(), []byte{b}))
 	}
@@ -176,4 +177,30 @@ func TestSplitDelimitersNeverReleasePartialPaste(t *testing.T) {
 	handle := strings.TrimSuffix(strings.TrimPrefix(data.String(), pasteStart), pasteEnd)
 	_, err := token.Parse(handle)
 	require.NoError(t, err)
+}
+
+func TestSplitModeRequestsKeepPastePairsBalanced(t *testing.T) {
+	r, _ := runnerFixture(t)
+	var child, screen bytes.Buffer
+	stream := inputStream{runner: r, dest: &child}
+	filter := pasteFilter{requested: &stream.requested}
+	output := func(text string) {
+		for _, b := range []byte(text) {
+			_, err := screen.Write(filter.filter([]byte{b}))
+			require.NoError(t, err)
+		}
+	}
+	input := func(text string) {
+		for _, b := range []byte(text) {
+			require.NoError(t, stream.write(t.Context(), []byte{b}))
+		}
+	}
+	output("\x1b[?2003h" + outerOn + "a")
+	input(pasteStart + "first")
+	output(outerOff)
+	input(pasteEnd + pasteStart + "second")
+	output(outerOn + "\x1b[?2004X")
+	input(pasteEnd + "\x1b[A")
+	require.Equal(t, pasteStart+"first"+pasteEnd+"second\x1b[A", child.String())
+	require.Equal(t, "\x1b[?2003ha\x1b[?2004X", screen.String())
 }

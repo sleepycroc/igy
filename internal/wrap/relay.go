@@ -42,7 +42,7 @@ func (r relay) readInput(ctx context.Context, wake *os.File) (err error) {
 		return nil
 	}
 	defer func() { err = errors.Join(err, r.stream.finish()) }()
-	return pump(r.input, wake, false, func(data []byte) error { return r.stream.write(ctx, data) })
+	return r.pump(wake, false, func(data []byte) error { return r.stream.write(ctx, data) })
 }
 
 func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal) (code int, err error) {
@@ -114,7 +114,11 @@ func (r relay) forward(process *os.Process, sig os.Signal) error {
 
 // Closing wake's writer interrupts an idle terminal read without closing
 // the caller's stdin. Drain already readable child output after Wait.
-func pump(fd int, wake *os.File, drain bool, consume func([]byte) error) error {
+func (r relay) pump(wake *os.File, drain bool, consume func([]byte) error) error {
+	fd := r.input
+	if drain {
+		fd = int(r.master.Fd())
+	}
 	stop := wake.Fd()
 	if fd < 0 || fd > math.MaxInt32 || stop > math.MaxInt32 {
 		return unix.EBADF
@@ -123,7 +127,7 @@ func pump(fd int, wake *os.File, drain bool, consume func([]byte) error) error {
 	var buf [8192]byte
 	defer clear(buf[:])
 	for {
-		_, err := unix.Poll(fds, -1)
+		err := r.poll(fds, drain)
 		switch {
 		case errors.Is(err, unix.EINTR):
 			continue
@@ -142,6 +146,25 @@ func pump(fd int, wake *os.File, drain bool, consume func([]byte) error) error {
 			}
 		}
 	}
+}
+
+// Escape can be a key on its own. After a short idle gap deliver that
+// key once, but keep the prefix matched: a delayed paste must still
+// enter masking, never fall through to ordinary typing.
+func (r relay) poll(fds []unix.PollFd, drain bool) error {
+	s := r.stream
+	if !drain && s.prefix == 1 && s.sent == 0 {
+		n, err := unix.Poll(fds, 50)
+		if n != 0 || err != nil {
+			return err
+		}
+		if _, err = io.WriteString(s.dest, pasteStart[s.sent:s.prefix]); err != nil {
+			return err
+		}
+		s.sent = s.prefix
+	}
+	_, err := unix.Poll(fds, -1)
+	return err
 }
 
 func readChunk(fd int, data []byte, drain bool) (int, error) {

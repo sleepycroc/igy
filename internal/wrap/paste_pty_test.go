@@ -57,7 +57,7 @@ func TestRejectedPasteDoesNotReachChildOrRestoredTerminal(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		// Read the two markers and the eleven bytes of subsequent typing.
-		_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", "stty raw -echo; printf ready; exec dd bs=1 count=23 2>/dev/null"})
+		_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", `stty raw -echo; printf '\033[?2004hready'; exec dd bs=1 count=23 2>/dev/null`})
 		done <- runErr
 	}()
 	await := func(ch <-chan struct{}) {
@@ -84,6 +84,7 @@ func TestRejectedPasteDoesNotReachChildOrRestoredTerminal(t *testing.T) {
 	}
 	require.Equal(t, "ready"+pasteStart+pasteEnd+keys, out.String())
 	require.NotContains(t, notices.String(), fakeKey)
+	require.Equal(t, outerOn+outerOff, terminalBytes(t, master, 0))
 	// The first new canonical line and its echo must contain only new
 	// input, not queued rejected bytes or a re-echoed paste suffix.
 	_, err = io.WriteString(master, "next\n")
@@ -111,7 +112,7 @@ func TestExitDuringPasteDiscardsAndNotifies(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		// Consume just the six-byte opener and exit without a closing delimiter.
-		_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", "stty raw -echo; printf ready; dd bs=1 count=6 2>/dev/null"})
+		_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", `stty raw -echo; printf '\033[?2004hready'; dd bs=1 count=6 2>/dev/null`})
 		done <- runErr
 	}()
 	select {
@@ -143,6 +144,7 @@ func TestExitDuringPasteDiscardsAndNotifies(t *testing.T) {
 func TestCancelAfterLimitDoesNotReclassifyPasteTail(t *testing.T) {
 	var dest, notices bytes.Buffer
 	s := inputStream{runner: &Runner{Notices: &notices, MaxPasteBytes: 4}, dest: &dest}
+	s.requested.Store(true)
 	require.NoError(t, s.write(t.Context(), []byte(pasteStart+"12345\x03pending\x04\r")))
 	require.Equal(t, pasteStart+pasteEnd+"\x03\x04\r", dest.String())
 	require.ErrorIs(t, s.write(t.Context(), []byte{3}), errPasteCancelled)
