@@ -39,6 +39,68 @@ CREATE TABLE notices (
 ALTER TABLE entries ADD COLUMN exact BLOB;
 CREATE UNIQUE INDEX entries_exact ON entries(exact);`}
 
+// SQLite derives sidecar permissions from the database even for read-only
+// header inspection. Tighten it first, then cover files created on first
+// access without changing the process-wide umask. Import sources are not
+// working vaults and must not have their permissions rewritten.
+func privateDB(ctx context.Context, path string, writable bool) (*sql.DB, error) {
+	if err := secureFiles(path); err != nil {
+		return nil, err
+	}
+	db, err := connect(path, writable)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = db.ExecContext(ctx, "PRAGMA schema_version"); err == nil {
+		err = secureFiles(path)
+	}
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return db, nil
+}
+
+func secureFiles(path string) error {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		err := secureFile(path + suffix)
+		if suffix != "" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("secure vault%s: %w", suffix, err)
+		}
+	}
+	return nil
+}
+
+func secureFile(path string) (err error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return ErrSchema
+	}
+	if info.Mode().Perm() == 0o600 {
+		return nil
+	}
+	// Never chmod by name after Lstat: a link substituted between the two
+	// calls could otherwise change permissions on an unrelated file.
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	current, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, current) {
+		return ErrSchema
+	}
+	return f.Chmod(0o600)
+}
+
 func connect(path string, writable bool) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {

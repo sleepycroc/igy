@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/sleepycroc/igy/internal/keystore"
@@ -89,7 +88,7 @@ func (o Options) Create(ctx context.Context, path string, k Keys) (*Vault, error
 		return nil, err
 	}
 	err = publish(path, func(name string) (result error) {
-		db, openErr := connect(name, true)
+		db, openErr := privateDB(ctx, name, true)
 		if openErr != nil {
 			return openErr
 		}
@@ -130,7 +129,7 @@ const selectHeader = `SELECT id,version,master,recovery,params FROM header WHERE
 
 // ReadHeader reads public KDF parameters without unlocking the vault.
 func ReadHeader(ctx context.Context, path string) (Header, error) {
-	db, err := connect(path, false)
+	db, err := privateDB(ctx, path, false)
 	if err != nil {
 		return Header{}, err
 	}
@@ -138,25 +137,9 @@ func ReadHeader(ctx context.Context, path string) (Header, error) {
 	return h.Header, errors.Join(err, db.Close())
 }
 
-func writableDB(path string) (*sql.DB, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, ErrSchema
-	}
-	if info.Mode().Perm() != 0o600 {
-		if err = os.Chmod(path, 0o600); err != nil {
-			return nil, err
-		}
-	}
-	return connect(path, true)
-}
-
 // Recover replaces the master envelope and KDF parameters atomically.
 func (o Options) Recover(ctx context.Context, path string, k Keys) (err error) {
-	db, err := writableDB(path)
+	db, err := privateDB(ctx, path, true)
 	if err != nil {
 		return err
 	}
@@ -185,7 +168,7 @@ func (o Options) Recover(ctx context.Context, path string, k Keys) (err error) {
 
 // Open authenticates the master key before migrating an existing vault.
 func (o Options) Open(ctx context.Context, path string, key keystore.WrappingKey) (*Vault, error) {
-	db, err := writableDB(path)
+	db, err := privateDB(ctx, path, true)
 	if err != nil {
 		return nil, err
 	}
