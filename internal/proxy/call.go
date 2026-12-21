@@ -125,25 +125,33 @@ func preflight(value any, key string, check func(string) (string, error)) error 
 		}
 	case []any:
 		for _, item := range v {
+			// An argv element is not a standalone secret field. Let the
+			// shared whole-call check see its actual preceding option.
+			if _, ok := item.(string); ok && (key == "command" || key == "argv" || key == "args") {
+				continue
+			}
 			if err := preflight(item, key, check); err != nil {
 				return err
 			}
 		}
 	case string:
-		if !strings.ContainsAny(v, "⟦⟧") {
-			if _, err := check(v); err != nil {
-				return err
-			}
-		}
-		if key != "" && !strings.ContainsAny(key, "⟦⟧") {
-			before, _, _ := strings.Cut(v, "⟦")
-			if !strings.Contains(before, "⟧") {
-				_, err := check(key + "=" + strings.TrimSpace(before))
-				return err
-			}
-		}
+		return preflightText(key, v, check)
 	}
 	return nil
+}
+
+func preflightText(key, value string, check func(string) (string, error)) error {
+	if !strings.ContainsAny(value, "⟦⟧") {
+		if _, err := check(value); err != nil {
+			return err
+		}
+	}
+	before, _, _ := strings.Cut(value, "⟦")
+	if key == "" || strings.ContainsAny(key, "⟦⟧") || strings.Contains(before, "⟧") {
+		return nil
+	}
+	_, err := check(key + "=" + strings.TrimSpace(before))
+	return err
 }
 
 func (x *exchange) display(ctx context.Context, s string) string {
