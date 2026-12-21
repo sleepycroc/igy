@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -42,21 +43,24 @@ func (r *Runtime) restored(req Request) (string, error) {
 	if req.Session == "" || req.CallID == "" {
 		return "", nil
 	}
-	path := r.receipt(req)
-	data, err := os.ReadFile(path)
+	f, err := os.OpenFile(r.receipt(req), os.O_RDWR, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	// Concurrent results may read the receipt, but only one can consume it.
-	if err = os.Remove(path); errors.Is(err, os.ErrNotExist) {
-		return "", nil
+	if r.LockReceipt == nil {
+		return "", errors.Join(errInvalidEvent, f.Close())
 	}
-	if err != nil {
-		return "", err
+	if err = r.LockReceipt(f); err != nil {
+		return "", errors.Join(err, f.Close())
 	}
+	data, err := io.ReadAll(f)
+	if err != nil || len(data) == 0 {
+		return "", errors.Join(err, f.Close())
+	}
+	r.result = f
 	return string(data), nil
 }
 

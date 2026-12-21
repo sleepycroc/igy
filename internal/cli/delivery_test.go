@@ -55,3 +55,47 @@ func TestFirstNoticeClaimsDoNotAffectMaskingAfterWriteFailure(t *testing.T) {
 	require.NotContains(t, *r.Updated, p.Text)
 	require.Empty(t, r.Model+r.Human)
 }
+
+func TestRestoredReceiptSurvivesFailedResultDelivery(t *testing.T) {
+	for _, failure := range []string{"encode", "closed pipe"} {
+		t.Run(failure, func(t *testing.T) {
+			h := fakeHarness(t)
+			h.invoke(t, "", "init")
+			const value = "fake-result-password"
+			handle := h.invoke(t, value, "add", "--type", "PW")
+			p := payload{Session: "one", Call: "same", Text: handle, Path: filepath.Join(t.TempDir(), ".env")}
+			require.False(t, h.execute(t, p).Block)
+			p.Text = "ok" // No masked or token-info notices can satisfy this test.
+			if failure == "encode" {
+				event := h.Capabilities.Events["after"]
+				bad := event
+				bad.Parse = func(raw []byte) (adapter.Request, error) {
+					req, err := event.Parse(raw)
+					req.Encode = func(adapter.Response) ([]byte, error) { return nil, io.ErrUnexpectedEOF }
+					return req, err
+				}
+				h.Capabilities.Events["after"] = bad
+				denied := h.hook(t, "after", p)
+				h.Capabilities.Events["after"] = event
+				require.True(t, denied.Block)
+				require.Nil(t, denied.Updated)
+				require.Equal(t, hookFailure, denied.Model)
+				require.Equal(t, hookFailure, denied.Human)
+			} else {
+				h.failWrite(t, "after", p)
+			}
+
+			result := h.hook(t, "after", p)
+			require.False(t, result.Block)
+			require.Equal(t, &p.Text, result.Updated)
+			for _, channel := range []string{result.Model, result.Human} {
+				require.Contains(t, channel, "[igy] restored: "+handle)
+				require.NotContains(t, channel, value)
+			}
+			replay := h.hook(t, "after", p)
+			require.False(t, replay.Block)
+			require.Empty(t, replay.Model+replay.Human)
+			assertContents(t, p.Path, value+"\n")
+		})
+	}
+}

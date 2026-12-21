@@ -13,6 +13,8 @@ import (
 // Runtime borrows the unlocked engine for one hook invocation.
 type Runtime struct {
 	Engine      *engine.Engine
+	LockReceipt func(*os.File) error
+	result      *os.File
 	Home        string
 	Profile     Profile
 	reservation string
@@ -20,7 +22,7 @@ type Runtime struct {
 
 // Handle only returns a complete wire response. The caller must discard the
 // bytes and use Event.Block on any error, including vault unlock/close errors.
-// Call Abort if the response cannot be delivered.
+// Always call Finish after attempting to write the response.
 func (r *Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte, error) {
 	if req.Encode == nil || r.Engine == nil {
 		return nil, errInvalidEvent
@@ -83,13 +85,25 @@ func (r *Runtime) restore(ctx context.Context, event Event, req Request) ([]byte
 	return wire, nil
 }
 
-// Abort releases only this invocation's pre-tool reservation. Leaving it
-// behind would block a new attempt to execute the same call.
-func (r *Runtime) Abort() error {
-	if r.reservation == "" {
+// Finish consumes a result receipt only after a complete normal response.
+// Failure releases a pre-tool reservation but preserves a post-tool receipt.
+func (r *Runtime) Finish(delivered bool) error {
+	if !delivered && r.reservation != "" {
+		return os.Remove(r.reservation)
+	}
+	f := r.result
+	if f == nil {
 		return nil
 	}
-	return os.Remove(r.reservation)
+	if !delivered {
+		return f.Close()
+	}
+	// Mark consumed under lock: another reader may already have opened
+	// this inode before we close and unlink it.
+	if err := f.Truncate(0); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	return errors.Join(f.Close(), os.Remove(f.Name()))
 }
 
 func (r *Runtime) hasPostTool() bool {
