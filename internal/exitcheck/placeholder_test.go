@@ -113,3 +113,41 @@ func TestCredentialPositionRestrictsOnlyTheRelevantOccurrence(t *testing.T) {
 		require.Equal(t, h, input[start:blocks[i].End])
 	}
 }
+
+func TestCredentialPositionsAfterEmptyFields(t *testing.T) {
+	t.Parallel()
+	email := handle(t, token.EMAIL, "")
+	c := exitcheck.Checker{Resolver: vault{email: exitcheck.Value("agent@example.invalid")}}
+	for _, tc := range []struct {
+		prefix string
+		kind   token.Type
+	}{
+		{"PASSWORD=\nAPI_KEY=", token.KEY},
+		{"API_KEY=\nPASSWORD=", token.PW},
+		{"token:\n  password: ", token.PW},
+		{"secret:\n  api_key: ", token.KEY},
+		{"token:\n  --password ", token.PW},
+		{"secret: Bearer ", token.KEY},
+		{"앞 PASSWORD=  \r\nTOKEN=\r\n\tAPI_KEY=", token.KEY},
+		{"{\"password\":\n  \"", token.PW},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			text := tc.prefix + token.Format(email)
+			_, placeholder := c.Check(t.Context(), exitcheck.Command{}, tc.prefix+"xxx")
+			require.NotNil(t, placeholder)
+			require.Equal(t, exitcheck.Placeholder, placeholder.Reason)
+			require.Equal(t, len(tc.prefix), placeholder.Start)
+			require.Equal(t, tc.kind, exitcheck.CredentialPositions(text)[placeholder.Start])
+			r, b := c.Check(t.Context(), exitcheck.ExternalSend("mail"), text)
+			require.Zero(t, r)
+			require.NotNil(t, b)
+			require.Equal(t, exitcheck.Denied, b.Reason)
+			require.Equal(t, placeholder.Start, b.Start)
+		})
+	}
+	for _, prefix := range []string{"PASSWORD=\n", "API_KEY= \r\n  ", "secret:\n"} {
+		r, b := c.Check(t.Context(), exitcheck.ExternalSend("mail"), prefix+token.Format(email))
+		require.Nil(t, b)
+		require.Equal(t, prefix+"agent@example.invalid", r.Text)
+	}
+}

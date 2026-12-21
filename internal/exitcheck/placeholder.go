@@ -17,8 +17,10 @@ const (
 	field        = `(?:[a-z0-9]+[_-])*(?:api[_-]?key|` + passwordPart + `|token|secret|access[_-]?key)(?:[_-]\w+)?`
 	// Short options are command-specific. Do not let the field matcher
 	// restart after a hyphen and reinterpret an unlisted flag as an assignment.
-	flag       = `--(?:password|passwd|api-?key|token|secret|client-secret|access-key)(?:[ \t]+|=)`
-	assignment = field + `["']?\s*[:=]\s*`
+	flag = `--(?:password|passwd|api-?key|token|secret|client-secret|access-key)(?:[ \t]+|=)`
+	// Quoted JSON keys may have a multiline value. A plain assignment
+	// ends at the line break, even when there is no value.
+	assignment = field + `(?:["']\s*:\s*|["']?[ \t]*[:=][ \t]*)`
 	position   = `(?:^|[^\w-])(?:` + flag + `|bearer[ \t]+|` + assignment + `)["']?`
 	template   = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
 		`\b(?:sk-|ghp_|sk_live_|sk_test_)[a-z0-9_.-]*x{3,}\b)`
@@ -39,11 +41,22 @@ var (
 // the flag boundary that keeps unrelated options out of credential policy.
 func CredentialPositions(text string) map[int]token.Type {
 	positions := make(map[int]token.Type)
-	for _, m := range valueStart.FindAllStringIndex(text, -1) {
-		kind := credentialKind(strings.ToLower(text[m[0]:m[1]]))
-		positions[m[1]] = kind
+	for offset := 0; offset < len(text); {
+		m := valueStart.FindStringIndex(text[offset:])
+		if m == nil {
+			break
+		}
+		start, end := offset+m[0], offset+m[1]
+		// The last ASCII separator of a prefix can also be the leading
+		// boundary of a nested prefix, as in "secret: Bearer …".
+		offset = end - 1
+		if end == len(text) || text[end] == '\r' || text[end] == '\n' {
+			continue
+		}
+		kind := credentialKind(strings.ToLower(text[start:end]))
+		positions[end] = kind
 		// A detector may exclude padding inside opening quotes.
-		trimmed := strings.TrimLeft(text[m[1]:], " \t\r\n")
+		trimmed := strings.TrimLeft(text[end:], " \t")
 		positions[len(text)-len(trimmed)] = kind
 	}
 	return positions
