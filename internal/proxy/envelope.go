@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 
@@ -40,9 +41,9 @@ func (h *history) envelopes(m object) []envelope {
 	return fields
 }
 
-func (h *history) mask(ctx context.Context, m object) error {
+func (h *history) mask(ctx context.Context, m object, result bool) error {
 	fields := h.envelopes(m)
-	if _, err := walk(m, func(s string) (string, error) { return h.text(ctx, s) }); err != nil {
+	if _, err := walk(m, func(s string) (string, error) { return h.text(ctx, s, result) }); err != nil {
 		return err
 	}
 	for _, f := range fields {
@@ -57,74 +58,94 @@ func (h *history) mask(ctx context.Context, m object) error {
 // Scan each representation: a registration may match the serialized text
 // itself, or become visible only after unescaping. Walk the original object
 // so rewriting a member name cannot silently collapse it onto another key.
-func maskText(text string, mask func(string) (string, error)) (string, error) {
+type textMask func(string) (string, error)
+
+func maskText(text string, mask textMask, result bool) (string, error) {
 	raw, err := mask(text)
 	if err != nil {
 		return "", err
 	}
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || !strings.ContainsAny(trimmed[:1], `[{"`) || !json.Valid([]byte(trimmed)) {
-		if strings.ContainsAny(text, "\r\n") && strings.ContainsAny(text, `[{"`) {
-			return maskRecords(text, raw, mask)
-		}
+	if !strings.ContainsAny(text, `[{"`) {
 		return raw, nil
 	}
-	value, parseErr := decode(strings.NewReader(trimmed))
-	if parseErr != nil {
-		return "", parseErr
-	}
-	safe, err := walk(value, func(child string) (string, error) { return maskText(child, mask) })
+	return mask.records(text, raw, result)
+}
+
+func (mask textMask) document(text, raw string, value any) (string, error) {
+	changed := false
+	safe, err := walk(value, func(child string) (string, error) {
+		next, maskErr := maskText(child, mask, false)
+		changed = changed || next != child
+		return next, maskErr
+	})
 	if err != nil {
 		return "", err
 	}
+	if raw == text && !changed {
+		return raw, nil
+	}
 	// Preserve whitespace and key order when the raw scan already gave the
 	// same result. An opaque registration may cover the entire document.
-	scanned, parseErr := decode(strings.NewReader(raw))
-	if parseErr != nil {
+	if raw != text {
 		if _, tokenErr := token.Parse(raw); tokenErr == nil || raw == engine.DeletedMarker {
 			return raw, nil
 		}
-		return "", errWire
-	}
-	if reflect.DeepEqual(scanned, safe) {
-		return raw, nil
+		scanned, parseErr := decode(strings.NewReader(raw))
+		if parseErr != nil {
+			return "", errWire
+		}
+		if reflect.DeepEqual(scanned, safe) {
+			return raw, nil
+		}
 	}
 	encoded, err := json.Marshal(safe)
 	if err != nil {
 		return "", err
 	}
-	start := strings.Index(text, trimmed)
-	return mask(text[:start] + string(encoded) + text[start+len(trimmed):])
+	return string(encoded), nil
 }
 
-// Tool output may mix logs, JSON Lines and pretty-printed records. Decode
-// from a line boundary, not one line at a time: a record may span lines.
-// Preserve surrounding whitespace, delimiters and non-JSON output verbatim.
-func maskRecords(text, raw string, mask func(string) (string, error)) (string, error) {
+// Only tool results can mix records with same-line prose. Elsewhere keep
+// whole documents and JSON Lines, including standalone quoted strings.
+func (mask textMask) records(text, raw string, result bool) (string, error) {
 	var parts []string
 	copied := 0
+	budget := 4 * len(text)
 	for pos := 0; pos < len(text); {
-		start := len(text) - len(strings.TrimLeft(text[pos:], " \t\r\n"))
+		start := recordStart(text, pos, result)
 		if start == len(text) {
 			break
 		}
-		end := recordEnd(text, start)
-		if end > start {
-			record := text[start:end]
-			safe, err := maskText(record, mask)
+		pos = start + 1
+		value, size := decodeRecord(text[start:], result && text[start] != '"')
+		if value == nil {
+			// Malformed outer brackets may contain valid inner records.
+			// Bound overlapping failed parses, never forward unscanned text.
+			budget -= size
+			if budget < 0 {
+				return "", errWire
+			}
+			continue
+		}
+		end := start + size
+		pos = end
+		record := text[start:end]
+		scanned := record
+		if raw != text {
+			var err error
+			scanned, err = mask(record)
 			if err != nil {
 				return "", err
 			}
-			if safe != record {
-				parts = append(parts, text[copied:start], safe)
-				copied = end
-			}
 		}
-		next := strings.IndexAny(text[end:], "\r\n")
-		if next < 0 {
-			break
+		safe, err := mask.document(record, scanned, value)
+		if err != nil {
+			return "", err
 		}
-		pos = end + next + 1
+		if safe != scanned {
+			parts = append(parts, text[copied:start], safe)
+			copied = end
+		}
 	}
 	if copied == 0 {
 		return raw, nil
@@ -134,22 +155,53 @@ func maskRecords(text, raw string, mask func(string) (string, error)) (string, e
 	if raw == text {
 		return joined, nil
 	}
+	if _, err := token.Parse(raw); err == nil || raw == engine.DeletedMarker {
+		return raw, nil
+	}
 	return mask(joined)
 }
 
-func recordEnd(text string, start int) int {
-	if text[start] != '{' && text[start] != '[' && text[start] != '"' {
-		return start
+func recordStart(text string, pos int, result bool) int {
+	line := pos == 0 || text[pos-1] == '\n' || text[pos-1] == '\r'
+	for ; pos < len(text); pos++ {
+		switch text[pos] {
+		case '\n', '\r':
+			line = true
+			continue
+		case ' ', '\t':
+			continue
+		case '{', '[':
+			if line || result {
+				return pos
+			}
+		case '"':
+			if line {
+				return pos
+			}
+		}
+		line = false
 	}
-	decoder := json.NewDecoder(strings.NewReader(text[start:]))
-	var record json.RawMessage
-	if decoder.Decode(&record) != nil {
-		return start
+	return pos
+}
+
+// The size is the consumed record length or the failed scan's byte cost.
+func decodeRecord(text string, inline bool) (any, int) {
+	d := json.NewDecoder(strings.NewReader(text))
+	d.UseNumber()
+	var value any
+	if err := d.Decode(&value); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return nil, int(syntax.Offset)
+		}
+		return nil, len(text)
 	}
-	end := start + int(decoder.InputOffset())
-	rest := strings.TrimLeft(text[end:], " \t")
-	if rest != "" && rest[0] != '\n' && rest[0] != '\r' {
-		return start
+	end := int(d.InputOffset())
+	if !inline {
+		rest := strings.TrimLeft(text[end:], " \t")
+		if rest != "" && rest[0] != '\n' && rest[0] != '\r' {
+			return nil, end
+		}
 	}
-	return end
+	return value, end
 }

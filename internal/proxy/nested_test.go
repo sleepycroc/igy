@@ -30,6 +30,10 @@ func TestToolResultJSONStringsAreMasked(t *testing.T) {
 					{"logs", "start\r\n  ", doc, "\t\r\nend"},
 					{"mixed", "log\n", pretty, "\n{\"exit\":0}\nend"},
 					{"second", "{\"exit\":0}\r\n\t", pretty, "  \nend"},
+					{"prefix", "INFO ", doc, "\n{\"exit\":0}"},
+					{"suffix", "", doc, " [ok]"},
+					{"adjacent", "{\"exit\":0} ", doc, ""},
+					{"array", "[INFO] [", doc, "] [ok]"},
 				} {
 					t.Run(tc.name, func(t *testing.T) {
 						sent, _ := f.post(exchange{path: path, body: fmt.Sprintf(body, tc.prefix+tc.record+tc.suffix), mode: mode, reply: `{}`})

@@ -32,6 +32,7 @@ func TestInvalidEnvelopesNeverForwarded(t *testing.T) {
 		fmt.Sprintf(`{"type":"mcp_approval_request","arguments":%q}`, fmt.Sprintf(`{%q:1,%q:2}`, quoted, h)),
 		fmt.Sprintf(`{"type":"function_call_output","output":%q}`, fmt.Sprintf(`[{%q:1,%q:2}]`, fake, f.pw)),
 		fmt.Sprintf(`{"type":"function_call_output","output":%q}`, fmt.Sprintf("log\n{%q:1,%q:2}\nend", quoted, h)),
+		fmt.Sprintf(`{"type":"function_call_output","output":%q}`, fmt.Sprintf("INFO {%q:1,%q:2} [ok]", quoted, h)),
 	} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, resp, strings.NewReader(`{"input":[`+item+`]}`)))

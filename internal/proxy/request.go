@@ -47,7 +47,7 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 			return m.Text, e
 		}
 		masked, maskErr := walk(raw, func(s string) (string, error) {
-			return maskText(s, mask)
+			return maskText(s, mask, false)
 		})
 		if maskErr != nil {
 			return nil, maskErr
@@ -70,12 +70,12 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	}
 	input := body[key]
 	delete(body, key)
-	if err = h.mask(ctx, body); err != nil {
+	if err = h.mask(ctx, body, false); err != nil {
 		return nil, err
 	}
 	switch text := input.(type) {
 	case string:
-		masked, maskErr := h.text(ctx, text)
+		masked, maskErr := h.text(ctx, text, false)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -118,7 +118,7 @@ func prefix(line, text string) string {
 
 // Session claims govern only the human channel. Replay the model channel
 // from the ordered history even after a previous request claimed the notice.
-func (h *history) text(ctx context.Context, s string) (string, error) {
+func (h *history) text(ctx context.Context, s string, result bool) (string, error) {
 	// Raw, decoded and rewritten representations belong to one text, not
 	// separate user-visible events. Never share this cache across results.
 	scanned := make(map[string]string)
@@ -132,7 +132,7 @@ func (h *history) text(ctx context.Context, s string) (string, error) {
 			scanned[raw] = safe
 		}
 		return safe, err
-	})
+	}, result)
 }
 
 func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) (string, error) {
