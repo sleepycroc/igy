@@ -121,55 +121,71 @@ func backupDB(ctx context.Context, db *sql.DB, path string) (err error) {
 
 type column struct{ selectSQL, updateSQL string }
 
-func (o Options) payloads(ctx context.Context, tx *sql.Tx, id string) ([]mutation, error) {
+func (o Options) payloads(ctx context.Context, tx *sql.Tx, s target, r *Report) ([]mutation, error) {
 	var result []mutation
-	for _, c := range []column{
-		{
-			"SELECT rowid,item_json FROM thread_items",
+	for _, c := range []struct {
+		name string
+		column
+	}{
+		{"thread_items.item_json", column{
+			`SELECT rowid,typeof(item_json),CASE WHEN typeof(item_json)='text' THEN item_json END
+ FROM thread_items`,
 			"UPDATE thread_items SET item_json=? WHERE rowid=?",
-		},
-		{
-			"SELECT rowid,item_json FROM thread_realtime_items",
+		}},
+		{"thread_realtime_items.item_json", column{
+			`SELECT rowid,typeof(item_json),CASE WHEN typeof(item_json)='text' THEN item_json END
+ FROM thread_realtime_items`,
 			"UPDATE thread_realtime_items SET item_json=? WHERE rowid=?",
-		},
-		{
-			"SELECT rowid,error_json FROM thread_turns",
+		}},
+		{"thread_turns.error_json", column{
+			`SELECT rowid,typeof(error_json),CASE WHEN typeof(error_json)='text' THEN error_json END
+ FROM thread_turns`,
 			"UPDATE thread_turns SET error_json=? WHERE rowid=?",
-		},
+		}},
 	} {
-		m, err := o.columnChanges(ctx, tx, c, id)
+		edits, opaque, err := o.columnChanges(ctx, tx, c.column, s.id)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, m...)
+		if opaque {
+			r.Unscrubbed = append(r.Unscrubbed, s.label+": "+c.name+": opaque non-text content left unchanged")
+		}
+		result = append(result, edits...)
 	}
 	return result, nil
 }
 
-func (o Options) columnChanges(ctx context.Context, tx *sql.Tx, c column, id string) (result []mutation, err error) {
+func (o Options) columnChanges(ctx context.Context, tx *sql.Tx, c column, id string,
+) (result []mutation, opaque bool, err error) {
 	rows, err := tx.QueryContext(ctx, c.selectSQL+" WHERE (?='' OR thread_id=?)", id, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		var row int64
+		var kind string
 		var raw []byte
-		if err = rows.Scan(&row, &raw); err != nil {
-			return nil, err
+		if err = rows.Scan(&row, &kind, &raw); err != nil {
+			return nil, false, err
 		}
-		if raw == nil {
+		switch kind {
+		case "null":
+			continue
+		case "text":
+		default:
+			opaque = true
 			continue
 		}
 		masked, e := o.replay().record(ctx, raw)
 		if e != nil {
-			return nil, e
+			return nil, false, e
 		}
 		if !bytes.Equal(raw, masked) {
 			result = append(result, mutation{c.updateSQL, []any{string(masked), row}})
 		}
 	}
-	return result, rows.Err()
+	return result, opaque, rows.Err()
 }
 
 // Repair from ordinals, not a delta against an assumed previous version.

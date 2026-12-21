@@ -80,3 +80,26 @@ func TestHistoryTransactionCheckpointBackupAndLock(t *testing.T) {
 	require.NoError(t, o.history(ctx, "s", offsets, &r))
 	require.Equal(t, Report{}, r)
 }
+
+func TestHistoryJSONBlobRemainsOpaque(t *testing.T) {
+	o, _ := fixture(t)
+	db, err := sql.Open("sqlite", filepath.Join(o.Home, "thread_history_1.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	ctx := t.Context()
+	_, err = db.ExecContext(ctx, schema)
+	require.NoError(t, err)
+	raw := []byte("{\"prompt\":\"010-0000-0000\"}")
+	_, err = db.ExecContext(ctx, "INSERT INTO thread_items VALUES('blob',?)", raw)
+	require.NoError(t, err)
+	var r Report
+	require.NoError(t, o.history(ctx, "", nil, &r))
+	var kind string
+	var after []byte
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT typeof(item_json),item_json FROM thread_items WHERE thread_id='blob'").Scan(&kind, &after))
+	require.Equal(t, "blob", kind)
+	require.Equal(t, raw, after)
+	require.Len(t, r.Unscrubbed, 1)
+	require.Contains(t, r.Unscrubbed[0], "opaque")
+	require.Len(t, r.Changed, 1)
+}

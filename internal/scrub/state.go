@@ -17,7 +17,7 @@ func (o Options) storeChanges(ctx context.Context, tx *sql.Tx, s target,
 	if strings.HasPrefix(filepath.Base(s.path), "state_") {
 		return o.stateChanges(ctx, tx, s, r)
 	}
-	edits, err := o.payloads(ctx, tx, s.id)
+	edits, err := o.payloads(ctx, tx, s, r)
 	if err != nil {
 		return nil, err
 	}
