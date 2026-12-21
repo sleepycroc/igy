@@ -1,0 +1,110 @@
+package detect
+
+import (
+	"cmp"
+	"slices"
+)
+
+// Kind uses the token vocabulary without depending on the token package.
+type Kind string
+
+// Supported value types. Names require registration.
+const (
+	Key      Kind = "KEY"
+	Password Kind = "PW"
+	Phone    Kind = "PHONE"
+	Email    Kind = "EMAIL"
+	RRN      Kind = "RRN"
+	Card     Kind = "CARD"
+	Name     Kind = "NAME"
+)
+
+// Options supplies optional context and already-normalized registered values.
+// Label describes the input's keys, e.g. "openai test". Normalize should wrap
+// the caller's token normalizer for a single (kind, raw value), returning ""
+// on invalid input. Without it, only literal and space-folded name matches
+// are available for registered values. Passwords are always matched verbatim.
+type Options struct {
+	Normalize  func(Kind, string) string
+	Filename   string
+	Label      string
+	Registered []Registered
+}
+
+// Finding identifies text[Start:End] by byte offset. Only keys have status
+// and attribution. A finding never contains a copy of the matched value.
+type Finding struct {
+	Type             Kind
+	Provider         string
+	Purpose          string
+	ProviderEvidence Evidence
+	PurposeEvidence  Evidence
+	Status           KeyStatus
+	Start            int
+	End              int
+	Registered       bool
+}
+
+type span struct{ Start, End int }
+
+type priority int
+
+const (
+	generic priority = iota
+	specific
+	registered
+)
+
+type candidate struct {
+	Type Kind
+	span
+	rank priority
+}
+
+type scan struct {
+	text    string
+	matches []candidate
+	opts    Options
+}
+
+// Detect returns non-overlapping findings in source order. Registrations
+// override specific formats, which override generic assignments. Within a
+// tier, prefer longer matches, then earlier matches, then discovery order.
+func Detect(text string, opts Options) []Finding {
+	s := scan{text: text, opts: opts}
+	s.keys()
+	s.personal()
+	s.registered()
+	return s.resolve()
+}
+
+func (s *scan) add(kind Kind, pos span, rank priority) {
+	s.matches = append(s.matches, candidate{kind, pos, rank})
+}
+
+func (s *scan) resolve() []Finding {
+	if len(s.matches) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(s.matches, func(a, b candidate) int {
+		return cmp.Or(cmp.Compare(b.rank, a.rank),
+			cmp.Compare(b.End-b.Start, a.End-a.Start), cmp.Compare(a.Start, b.Start))
+	})
+	used := make([]bool, len(s.text))
+	result := make([]Finding, 0, len(s.matches))
+	for _, m := range s.matches {
+		if slices.Contains(used[m.Start:m.End], true) {
+			continue
+		}
+		for i := m.Start; i < m.End; i++ {
+			used[i] = true
+		}
+		f := Finding{Type: m.Type, Start: m.Start, End: m.End, Registered: m.rank == registered}
+		if f.Type == Key {
+			s.describe(&f)
+		}
+		result = append(result, f)
+	}
+	slices.SortFunc(result, func(a, b Finding) int { return cmp.Compare(a.Start, b.Start) })
+	return result
+}

@@ -1,0 +1,119 @@
+package detect
+
+import (
+	"regexp"
+	"strings"
+	"time"
+)
+
+const (
+	local = `[a-z0-9_%+-]+`
+	host  = `[a-z0-9](?:[a-z0-9-]*[a-z0-9])?`
+)
+
+var (
+	emailPattern  = regexp.MustCompile(`(?i)` + local + `(?:\.` + local + `)*@(?:` + host + `\.)+[a-z]{2,}\b`)
+	koreanPhone   = regexp.MustCompile(`\b0(?:1[016789]|2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)[ .-]?\d{3,4}[ .-]?\d{4}\b`)
+	international = regexp.MustCompile(`\+[1-9](?:[ .-]?\d){6,14}\b`)
+	rrnPattern    = regexp.MustCompile(`\b\d{6}[- ]?[1-4]\d{6}\b`)
+	digitGroup    = regexp.MustCompile(`\b\d+\b`)
+	separators    = strings.NewReplacer("-", "", " ", "", ".", "")
+)
+
+func (s *scan) personal() {
+	if strings.Contains(s.text, "@") {
+		for _, m := range emailPattern.FindAllStringIndex(s.text, -1) {
+			if m[0] == 0 || !strings.ContainsAny(s.text[m[0]-1:m[0]], ".@") {
+				s.add(Email, span{m[0], m[1]}, specific)
+			}
+		}
+	}
+	for _, m := range koreanPhone.FindAllStringIndex(s.text, -1) {
+		s.add(Phone, span{m[0], m[1]}, specific)
+	}
+	for _, m := range international.FindAllStringIndex(s.text, -1) {
+		digits := separators.Replace(s.text[m[0]:m[1]])
+		if strings.HasPrefix(digits, "+82") {
+			national := "0" + digits[3:]
+			if koreanPhone.FindString(national) != national {
+				continue
+			}
+		}
+		s.add(Phone, span{m[0], m[1]}, specific)
+	}
+	for _, m := range rrnPattern.FindAllStringIndex(s.text, -1) {
+		digits := separators.Replace(s.text[m[0]:m[1]])
+		// The gender digit selects the century. Since October 2020
+		// the remaining digits need not include a checksum.
+		century := "19"
+		if digits[6] >= '3' {
+			century = "20"
+		}
+		if _, err := time.Parse("20060102", century+digits[:6]); err == nil {
+			s.add(RRN, span{m[0], m[1]}, specific)
+		}
+	}
+	s.cards()
+}
+
+// A separator can also separate two independent numbers. Test every
+// complete group boundary within the 19-digit limit before resolving spans.
+func (s *scan) cards() {
+	groups := digitGroup.FindAllStringIndex(s.text, -1)
+	for i, first := range groups {
+		start := first[0]
+		if s.text[start] < '2' || s.text[start] > '6' {
+			continue
+		}
+		end := start
+		var digits []byte
+		for _, group := range groups[i:] {
+			gap := s.text[end:group[0]]
+			if gap != "" && gap != " " && gap != "-" {
+				break
+			}
+			if len(digits)+group[1]-group[0] > 19 {
+				break
+			}
+			end = group[1]
+			digits = append(digits, s.text[group[0]:end]...)
+			if len(digits) >= 13 && knownIssuer(string(digits)) && luhn(string(digits)) {
+				s.add(Card, span{start, end}, specific)
+			}
+		}
+	}
+}
+
+func knownIssuer(digits string) bool {
+	n := len(digits)
+	two, four := digits[:2], digits[:4]
+	switch {
+	case digits[0] == '4': // Visa
+		return n == 13 || n == 16 || n == 19
+	case two >= "51" && two <= "55", four >= "2221" && four <= "2720": // Mastercard
+		return n == 16
+	case two == "34", two == "37": // American Express
+		return n == 15
+	case digits[:3] >= "300" && digits[:3] <= "305", two == "36", two == "38", two == "39":
+		return n == 14
+	case four == "6011", two == "65", digits[:3] >= "644" && digits[:3] <= "649",
+		two == "62", four >= "3528" && four <= "3589": // Discover, UnionPay, JCB
+		return n >= 16
+	}
+	return false
+}
+
+func luhn(digits string) bool {
+	sum := 0
+	for i := range len(digits) {
+		n := int(digits[i] - '0')
+		if (len(digits)-i)%2 == 0 {
+			n *= 2
+			if n > 9 {
+				n -= 9
+			}
+		}
+		sum += n
+	}
+	return sum%10 == 0
+}
