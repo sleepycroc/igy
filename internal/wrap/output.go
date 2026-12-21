@@ -3,15 +3,79 @@
 package wrap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"math"
 	"os"
+	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
+
+// Darwin can wait for the slave's output to drain on close, before Wait
+// returns. A stalled outer terminal must not prevent the master being read.
+// Keep ordinary files and custom writers lossless and synchronous.
+func (r relay) startOutput(workers *sync.WaitGroup, wake *os.File, dest io.Writer) {
+	tty, ok := dest.(terminalWriter)
+	if !ok {
+		workers.Go(func() {
+			r.worker(func() error {
+				return pump(r.master, wake, true, func(data []byte) error {
+					_, err := dest.Write(data)
+					return err
+				})
+			})
+		})
+		return
+	}
+	// At most 64 pump reads (512 KiB). The reader owns the queue;
+	// cancellation interrupts a blocked write without closing caller FDs.
+	queue := make(chan []byte, 64)
+	workers.Go(func() {
+		defer close(queue)
+		r.worker(func() error {
+			return pump(r.master, wake, true, tty.enqueue(queue))
+		})
+	})
+	workers.Go(func() {
+		r.worker(func() error {
+			for data := range queue {
+				if _, err := tty.Write(data); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
+}
+
+// Give a slow consumer a chance to catch up. If the terminal stays full,
+// drop excess output until space returns, not the rest of the session:
+// a harness may catch SIGINT and keep running.
+func (w terminalWriter) enqueue(queue chan<- []byte) func([]byte) error {
+	stalled := false
+	return func(data []byte) error {
+		if len(queue) < cap(queue) {
+			queue <- bytes.Clone(data)
+			stalled = false
+			return nil
+		}
+		if !stalled {
+			select {
+			case queue <- bytes.Clone(data):
+			case <-w.stopped:
+				stalled = true
+			case <-time.After(100 * time.Millisecond):
+				stalled = true
+			}
+		}
+		return nil
+	}
+}
 
 var errOutputStopped = errors.New("igy run: terminal output stalled during shutdown")
 

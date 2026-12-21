@@ -19,7 +19,12 @@ func TestRestoreWithUnreadOutput(t *testing.T) {
 		r, _ := runnerFixture(t)
 		r.Input, r.Output, r.Hook = os.Stdin, os.Stdin, nil
 		script, want := "printf X", 0
-		if mode == "saturated" {
+		switch mode {
+		case "finite":
+			script = "exec head -c 3072 /dev/zero"
+		case "interrupt":
+			script, want = "exec yes", 130
+		case "saturated":
 			script, want = "exec yes", 143
 		}
 		code, err := r.Run(t.Context(), "/bin/sh", []string{"-c", script})
@@ -27,7 +32,7 @@ func TestRestoreWithUnreadOutput(t *testing.T) {
 		require.Equal(t, want, code)
 		return
 	}
-	for _, mode := range []string{"one_byte", "saturated"} {
+	for _, mode := range []string{"one_byte", "saturated", "finite", "interrupt"} {
 		t.Run(mode, func(t *testing.T) {
 			m, s, err := pty.Open()
 			require.NoError(t, err)
@@ -53,8 +58,11 @@ func TestRestoreWithUnreadOutput(t *testing.T) {
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = s, os.Stderr, os.Stderr
 			require.NoError(t, cmd.Start())
 			require.NoError(t, readable(m))
-			if mode == "saturated" {
+			switch mode {
+			case "saturated":
 				require.NoError(t, cmd.Process.Signal(unix.SIGTERM))
+			case "interrupt":
+				require.NoError(t, cmd.Process.Signal(unix.SIGINT))
 			}
 			runErr := cmd.Wait()
 			after, err := unix.IoctlGetTermios(int(s.Fd()), getMode)

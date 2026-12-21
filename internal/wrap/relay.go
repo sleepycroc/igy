@@ -67,21 +67,7 @@ func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signa
 	}
 	var workers sync.WaitGroup
 	workers.Go(func() { r.worker(func() error { return r.readInput(ctx, wake) }) })
-	workers.Go(func() {
-		r.worker(func() error {
-			output := local.Output
-			return pump(r.master, wake, true, func(data []byte) error {
-				_, writeErr := output.Write(data)
-				if errors.Is(writeErr, errOutputStopped) {
-					// Darwin can wait for the slave's output to drain on
-					// close. Keep reading even if the outer reader is gone.
-					output = io.Discard
-					return nil
-				}
-				return writeErr
-			})
-		})
-	})
+	r.startOutput(&workers, wake, local.Output)
 	wait := make(chan error, 1)
 	go func() { wait <- cmd.Wait() }()
 	cancelled := ctx.Done()
