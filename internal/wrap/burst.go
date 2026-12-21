@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"unicode/utf8"
 )
 
 // Unmarked text has no trustworthy boundary at a read(2) split. Hold the
@@ -59,9 +58,8 @@ func (s *inputStream) flushText(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// A short IME commit can exceed the byte threshold. Scan it, but
-	// preserve its ordinary key semantics if no substitution was needed.
-	if s.requested.Load() && (safe != text || utf8.RuneCountInString(text) >= burstBytes) {
+	// Speed alone does not turn ordinary typing or an IME commit into a paste.
+	if safe != text && s.requested.Load() {
 		safe = pasteStart + safe + pasteEnd
 	}
 	_, err = io.WriteString(s.dest, safe)

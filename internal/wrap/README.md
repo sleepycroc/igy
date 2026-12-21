@@ -9,14 +9,15 @@ printable bytes** is scanned as one paste before delivery. The wrapper
 keeps the whole run across reads until **5 ms of idle time** or a control
 byte (including Enter, Escape or Delete). A read boundary is not a paste
 boundary. Over-limit text is discarded through the end of the run.
+Unchanged bursts are forwarded byte-for-byte. Only a substitution can
+add paste markers to unmarked input, and only if the child requested them.
 
 The first printable byte could be the start of a split paste. Isolated
 printable keys therefore get at most one 5 ms coalescing window, not a
 wait for Enter or for eight bytes. Short runs bypass the masking engine.
-Short multibyte IME commits crossing the byte threshold are scanned but
-pass through unchanged when no replacement is needed. Control keys
-delimit runs immediately; ambiguous opener prefixes use the separate
-50 ms shortcut timeout.
+Control keys delimit runs immediately; ambiguous opener prefixes use the
+separate 50 ms shortcut timeout. Terminal replies, mouse reports, and
+escape keys are forwarded outside the text detector, across read splits.
 
 This is a heuristic, not a guarantee for slow input. Short unmarked
 values and fragments separated by longer pauses can look like typing.

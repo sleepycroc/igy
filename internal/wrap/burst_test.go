@@ -133,3 +133,12 @@ func TestUnmarkedPasteAfterReleasedShortcut(t *testing.T) {
 	_, err = token.Parse(handle)
 	require.NoError(t, err)
 }
+
+func TestPTYUnchangedBurstsStayUnframed(t *testing.T) {
+	t.Setenv("FAKE_MODE", outerOn)
+	for _, text := range []string{"abcdefgh", "hello world", "한글입력테스트입니다"} {
+		t.Run(text, func(t *testing.T) {
+			require.Equal(t, text, recordTerminalInput(t, "", text))
+		})
+	}
+}
