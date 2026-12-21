@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/exitcheck"
@@ -62,7 +63,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 			return span.Err != nil || !msg.metadata.live(span.Token)
 		})
 	}
-	for _, f := range found {
+	for _, f := range slices.DeleteFunc(found, msg.numericControl) {
 		if !f.Registered {
 			f.Start = fields.ContentStart(f.Start)
 			if f.Start >= f.End {
@@ -94,6 +95,24 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		all = append(all, match{Finding: detect.Finding{Start: d.Start, End: d.End}, denials: 1})
 	}
 	return merge(all), nil
+}
+
+// Serialized tool history is scanned as raw text before it is parsed.
+// Apply the same saved-only rule to bare numeric scalars as the outer
+// request walk, before a heuristic can create a permanent registration.
+func (msg message) numericControl(f detect.Finding) bool {
+	if msg.source != ModelBound || f.Registered || (f.Type != detect.RRN && f.Type != detect.Card) {
+		return false
+	}
+	if strings.Trim(msg.text[f.Start:f.End], "0123456789") != "" {
+		return false
+	}
+	left := strings.TrimRight(msg.text[:f.Start], " \t\r\n")
+	right := strings.TrimLeft(msg.text[f.End:], " \t\r\n")
+	if left == "" || right == "" {
+		return left == "" && right == "" && f.Type == detect.RRN
+	}
+	return strings.ContainsAny(left[len(left)-1:], ":[,") && strings.ContainsAny(right[:1], ",]}")
 }
 
 // Candidates are in discovery order, not source order. Only live vault
