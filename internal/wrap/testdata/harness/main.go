@@ -1,23 +1,6 @@
 // The fake harness reports terminal events on stdout and records input on disk.
 package main
 
-/*
-#include <termios.h>
-#include <sys/ioctl.h>
-#include <unistd.h>
-static int raw(void) {
-	struct termios t;
-	if (tcgetattr(0, &t)) return -1;
-	cfmakeraw(&t);
-	return tcsetattr(0, TCSANOW, &t);
-}
-static int cols(void) {
-	struct winsize w;
-	return ioctl(0, TIOCGWINSZ, &w) == 0 ? w.ws_col : -1;
-}
-*/
-import "C"
-
 import (
 	"bytes"
 	"fmt"
@@ -27,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/term"
 )
 
 func main() {
@@ -57,15 +42,28 @@ func run() (int, error) {
 }
 
 func interactive() ([]byte, error) {
-	if C.raw() != 0 {
-		return nil, syscall.ENOTTY
+	fd := int(os.Stdin.Fd())
+	if _, err := term.MakeRaw(fd); err != nil {
+		return nil, err
 	}
 	win := make(chan os.Signal, 1)
 	signal.Notify(win, syscall.SIGWINCH)
 	defer signal.Stop(win)
-	fmt.Printf("ready %d\n", int(C.cols()))
+	report := func(event string) error {
+		cols, _, err := term.GetSize(fd)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Printf("%s %d\n", event, cols)
+		return err
+	}
+	if err := report("ready"); err != nil {
+		return nil, err
+	}
 	<-win
-	fmt.Printf("resize %d\n", int(C.cols()))
+	if err := report("resize"); err != nil {
+		return nil, err
+	}
 	var data bytes.Buffer
 	var b [1]byte
 	for {

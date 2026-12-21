@@ -1,4 +1,4 @@
-//go:build (darwin || linux) && cgo
+//go:build darwin || linux
 
 package wrap
 
@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"syscall"
 
+	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 )
 
@@ -78,7 +79,7 @@ func (r relay) forward(process *os.Process, sig os.Signal) error {
 	if r.input == nil {
 		return nil
 	}
-	return resize(r.input, r.master)
+	return pty.InheritSize(r.input, r.master)
 }
 
 // Closing wake's writer interrupts an idle terminal read without closing

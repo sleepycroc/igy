@@ -1,4 +1,4 @@
-//go:build (darwin || linux) && cgo
+//go:build darwin || linux
 
 package wrap
 
@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 
 	"github.com/sleepycroc/igy/internal/config"
 	"github.com/sleepycroc/igy/internal/engine"
@@ -62,21 +64,21 @@ func TestPTYRelaysWindowInputAndExit(t *testing.T) {
 	r, w, harness := fixture(t)
 	t.Setenv("FAKE_TTY", "1")
 	t.Setenv("FAKE_EXIT", "37")
-	outer, err := openTerminal()
+	master, slave, err := pty.Open()
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, outer.master.Close()); require.NoError(t, outer.slave.Close()) })
+	t.Cleanup(func() { require.NoError(t, master.Close()); require.NoError(t, slave.Close()) })
 	setWidth := func(width uint16) {
-		require.NoError(t, unix.IoctlSetWinsize(int(outer.slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: width, Row: 24}))
+		require.NoError(t, unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: width, Row: 24}))
 	}
 	setWidth(79)
 	read, write, err := os.Pipe()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, read.Close()); require.NoError(t, write.Close()) })
 	require.NoError(t, read.SetReadDeadline(time.Now().Add(10*time.Second)))
-	original, err := terminalMode(outer.slave)
+	original, err := term.GetState(int(slave.Fd()))
 	require.NoError(t, err)
 	var notices bytes.Buffer
-	r.Input, r.Output, r.Notices = outer.slave, write, &notices
+	r.Input, r.Output, r.Notices = slave, write, &notices
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	type outcome struct {
@@ -99,7 +101,7 @@ func TestPTYRelaysWindowInputAndExit(t *testing.T) {
 	require.NoError(t, unix.Kill(os.Getpid(), unix.SIGWINCH))
 	expectLine("resize 111")
 	const plain = "\x1b[A\x1b[B\x03\x01한글"
-	_, err = io.WriteString(outer.master, plain+pasteStart+fakeKey+pasteEnd+"\x1d")
+	_, err = io.WriteString(master, plain+pasteStart+fakeKey+pasteEnd+"\x1d")
 	require.NoError(t, err)
 	select {
 	case result := <-done:
@@ -120,13 +122,13 @@ func TestPTYRelaysWindowInputAndExit(t *testing.T) {
 	// Darwin sets PENDIN when switching back to canonical mode and
 	// clears it on the next input. Exercise the restored line discipline
 	// (including erase processing) before comparing its steady state.
-	_, err = io.WriteString(outer.master, "ax\x7fb\n")
+	_, err = io.WriteString(master, "ax\x7fb\n")
 	require.NoError(t, err)
 	var canonical [3]byte
-	_, err = io.ReadFull(outer.slave, canonical[:])
+	_, err = io.ReadFull(slave, canonical[:])
 	require.NoError(t, err)
 	require.Equal(t, "ab\n", string(canonical[:]))
-	restored, err := terminalMode(outer.slave)
+	restored, err := term.GetState(int(slave.Fd()))
 	require.NoError(t, err)
 	require.Equal(t, original, restored)
 }

@@ -1,4 +1,4 @@
-//go:build (!darwin && !linux) || !cgo
+//go:build !darwin && !linux
 
 package wrap
 
@@ -7,10 +7,10 @@ import (
 	"errors"
 )
 
-// Supported reports whether this build has a native PTY.
+// Supported reports whether the wrapper supports this operating system.
 const Supported = false
 
 // Run reports the platform limitation without opening the vault or a harness.
 func (*Runner) Run(context.Context, string, []string) (int, error) {
-	return 0, errors.New("igy run: unsupported platform or build (requires macOS or Linux with native PTY support)")
+	return 0, errors.New("igy run: unsupported platform (requires macOS or Linux)")
 }

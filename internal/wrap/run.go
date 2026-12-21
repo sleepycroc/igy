@@ -1,4 +1,4 @@
-//go:build (darwin || linux) && cgo
+//go:build darwin || linux
 
 package wrap
 
@@ -13,10 +13,12 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
-// Supported reports whether the native PTY library is available in this build.
+// Supported reports whether the wrapper supports this operating system.
 const Supported = true
 
 // Run returns the child's shell exit code separately from wrapper errors.
@@ -29,45 +31,45 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	if err != nil {
 		return 0, err
 	}
-	p, err := openTerminal()
+	master, slave, err := pty.Open()
 	if err != nil {
 		return 0, err
 	}
-	defer func() { err = errors.Join(err, p.master.Close()) }()
+	defer func() { err = errors.Join(err, master.Close()) }()
 	defer func() {
-		if p.slave != nil {
-			err = errors.Join(err, p.slave.Close())
+		if slave != nil {
+			err = errors.Join(err, slave.Close())
 		}
 	}()
 	lifetime, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	cmd := &exec.Cmd{Path: path, Args: append([]string{name}, args...)}
-	cmd.Stdout, cmd.Stderr = p.slave, p.slave
+	cmd.Stdout, cmd.Stderr = slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 1}
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		return strings.HasPrefix(entry, "IGY_MASTER_KEY=")
 	})
-	input, original, err := r.prepare(ctx, cmd, p)
+	input, original, err := r.prepare(ctx, cmd, slave)
 	if err != nil {
 		return 0, err
 	}
 	if input != nil {
-		defer func() { err = errors.Join(err, original.apply(input)) }()
+		defer func() { err = errors.Join(err, term.Restore(int(input.Fd()), original)) }()
 	}
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals, unix.SIGWINCH, unix.SIGHUP, unix.SIGINT, unix.SIGTERM, unix.SIGQUIT)
 	defer signal.Stop(signals)
 	if input != nil {
-		if err = resize(input, p.slave); err != nil {
+		if err = pty.InheritSize(input, slave); err != nil {
 			return 0, err
 		}
 	}
 	if err = cmd.Start(); err != nil {
 		return 0, err
 	}
-	closeErr := p.slave.Close()
-	p.slave = nil
-	bridge := relay{runner: r, input: input, master: p.master, stop: stop}
+	closeErr := slave.Close()
+	slave = nil
+	bridge := relay{runner: r, input: input, master: master, stop: stop}
 	code, err = bridge.serve(lifetime, cmd, signals)
 	if r.Hook != nil {
 		err = errors.Join(err, r.Hook.AfterExit(context.WithoutCancel(ctx), code))
@@ -75,35 +77,36 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	return code, errors.Join(err, closeErr)
 }
 
-func (r *Runner) prepare(ctx context.Context, cmd *exec.Cmd, p terminal) (*os.File, mode, error) {
+func (r *Runner) prepare(ctx context.Context, cmd *exec.Cmd, slave *os.File) (*os.File, *term.State, error) {
 	if f, ok := r.Input.(*os.File); ok {
-		m, err := terminalMode(f)
+		state, err := term.GetState(int(f.Fd()))
 		if err == nil {
-			cmd.Stdin = p.slave
-			return f, m, enterRaw(f, p.slave, m)
+			cmd.Stdin = slave
+			return enterRaw(f, slave, state)
 		}
 		if !errors.Is(err, unix.ENOTTY) && !errors.Is(err, unix.ENODEV) {
-			return nil, m, err
+			return nil, nil, err
 		}
 	}
 	// Give piped prompts normal EOF semantics, not canonical PTY line
 	// discipline (which interprets control bytes and truncates long lines).
 	data, err := io.ReadAll(io.LimitReader(r.Input, maxInput+1))
 	if err != nil {
-		return nil, mode{}, err
+		return nil, nil, err
 	}
 	if len(data) > maxInput {
-		return nil, mode{}, errInputLimit
+		return nil, nil, errInputLimit
 	}
 	safe, err := r.mask(ctx, string(data))
 	clear(data)
 	cmd.Stdin = strings.NewReader(safe)
-	return nil, mode{}, err
+	return nil, nil, err
 }
 
-func enterRaw(input, slave *os.File, m mode) error {
-	if err := m.apply(slave); err != nil {
-		return err
+func enterRaw(input, slave *os.File, state *term.State) (*os.File, *term.State, error) {
+	if err := term.Restore(int(slave.Fd()), state); err != nil {
+		return nil, nil, err
 	}
-	return m.raw().apply(input)
+	original, err := term.MakeRaw(int(input.Fd()))
+	return input, original, err
 }
