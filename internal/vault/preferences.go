@@ -23,7 +23,7 @@ func (v *Vault) Ignore(ctx context.Context, kind token.Type, value string) error
 	if err != nil {
 		return err
 	}
-	_, err = v.db.ExecContext(ctx, "INSERT INTO ignored VALUES(?) ON CONFLICT DO NOTHING", key)
+	_, err = v.conn().ExecContext(ctx, "INSERT INTO ignored VALUES(?) ON CONFLICT DO NOTHING", key)
 	return err
 }
 
@@ -34,7 +34,7 @@ func (v *Vault) Ignored(ctx context.Context, kind token.Type, value string) (boo
 		return false, err
 	}
 	var ignored bool
-	err = v.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ignored WHERE digest=?)", key).Scan(&ignored)
+	err = v.conn().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ignored WHERE digest=?)", key).Scan(&ignored)
 	return ignored, err
 }
 
@@ -52,7 +52,7 @@ func (v *Vault) FirstNotice(ctx context.Context, n Notice) (bool, error) {
 		return false, err
 	}
 	var claimed bool
-	err := v.db.QueryRowContext(ctx, `INSERT INTO notices VALUES(?,?,?) ON CONFLICT DO NOTHING RETURNING true`,
+	err := v.conn().QueryRowContext(ctx, `INSERT INTO notices VALUES(?,?,?) ON CONFLICT DO NOTHING RETURNING true`,
 		n.Session, n.Token, n.Kind).Scan(&claimed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

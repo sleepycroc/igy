@@ -68,7 +68,7 @@ func (v *Vault) claim(ctx context.Context, in Entry, create bool) (string, error
 		return "", err
 	}
 	var handle string
-	err = transaction(ctx, v.db, func(tx *sql.Tx) error {
+	err = v.write(ctx, func(tx *sql.Tx) error {
 		blocked, e := id.denied(ctx, tx)
 		if e != nil {
 			return e
@@ -151,7 +151,7 @@ const selectCiphertext = `SELECT sealed FROM entries WHERE token=?`
 
 // Resolve authenticates the original bytes against the exact token spelling.
 func (v *Vault) Resolve(ctx context.Context, handle string) (Result, error) {
-	return v.resolve(v.db.QueryRowContext(ctx, selectCiphertext, handle), handle)
+	return v.resolve(v.conn().QueryRowContext(ctx, selectCiphertext, handle), handle)
 }
 
 func (v *Vault) resolve(row *sql.Row, handle string) (Result, error) {

@@ -42,6 +42,7 @@ type Header struct {
 // Vault is an unlocked, concurrency-safe handle. Close it when finished.
 type Vault struct {
 	db      *sql.DB
+	tx      *sql.Tx
 	aead    cipher.AEAD
 	opts    Options
 	index   []byte

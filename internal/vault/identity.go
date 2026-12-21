@@ -45,7 +45,7 @@ func (v *Vault) CredentialClass(ctx context.Context, handle, value string) (toke
 		return "", err
 	}
 	var kind token.Type
-	err = v.db.QueryRowContext(ctx, `
+	err = v.conn().QueryRowContext(ctx, `
 		SELECT CASE digest WHEN ?1 THEN ?4 ELSE ?5 END
 		FROM aliases WHERE token=?3 AND digest IN (?1,?2)
 		ORDER BY digest=?1 DESC LIMIT 1`, key, pw, handle, token.KEY, token.PW).Scan(&kind)

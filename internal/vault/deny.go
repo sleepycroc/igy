@@ -18,7 +18,7 @@ func (v *Vault) Denied(ctx context.Context, kind token.Type, value string) (bool
 	if err != nil {
 		return false, err
 	}
-	return id.denied(ctx, v.db)
+	return id.denied(ctx, v.conn())
 }
 
 type rowQuerier interface {
@@ -46,7 +46,7 @@ func (id identity) denied(ctx context.Context, q rowQuerier) (bool, error) {
 // type. The retire_aliases trigger moves each affected token's aliases in
 // the same statement. Repeating a deletion preserves the tombstone time.
 func (v *Vault) Delete(ctx context.Context, handle string) error {
-	return transaction(ctx, v.db, func(tx *sql.Tx) error {
+	return v.write(ctx, func(tx *sql.Tx) error {
 		r, err := v.resolve(tx.QueryRowContext(ctx, selectCiphertext, handle), handle)
 		if err != nil {
 			return err
@@ -84,7 +84,7 @@ type Span struct{ Start, End int }
 type candidates map[uint64]map[string]bool
 
 func (v *Vault) filters(ctx context.Context) (result map[int]candidates, err error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,scan FROM deny`)
+	rows, err := v.conn().QueryContext(ctx, `SELECT size,fingerprint,scan FROM deny`)
 	if err != nil {
 		return nil, err
 	}
