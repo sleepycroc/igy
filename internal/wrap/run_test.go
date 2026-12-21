@@ -39,7 +39,7 @@ func (w *witness) AfterExit(_ context.Context, code int) error {
 	return err
 }
 
-func fixture(t *testing.T) (*Runner, *witness, string) {
+func runnerFixture(t *testing.T) (*Runner, *witness) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("IGY_HOME", dir)
@@ -54,10 +54,16 @@ func fixture(t *testing.T) (*Runner, *witness, string) {
 	require.NoError(t, err)
 	w := &witness{path: filepath.Join(dir, "record")}
 	t.Setenv("FAKE_RECORD", w.path)
-	harness := filepath.Join(dir, "claude")
+	return &Runner{Engine: e, Session: "test", Hook: w, Notices: new(bytes.Buffer), Output: io.Discard}, w
+}
+
+func fixture(t *testing.T) (*Runner, *witness, string) {
+	t.Helper()
+	r, w := runnerFixture(t)
+	harness := filepath.Join(t.TempDir(), "claude")
 	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", harness, "./testdata/harness").CombinedOutput()
 	require.NoError(t, err, string(out))
-	return &Runner{Engine: e, Session: "test", Hook: w, Notices: new(bytes.Buffer), Output: io.Discard}, w, harness
+	return r, w, harness
 }
 
 func TestPTYRelaysWindowInputAndExit(t *testing.T) {
@@ -159,7 +165,7 @@ func TestPromptAndPipeAreMaskedBeforeStart(t *testing.T) {
 }
 
 func TestSplitDelimitersNeverReleasePartialPaste(t *testing.T) {
-	r, _, _ := fixture(t)
+	r, _ := runnerFixture(t)
 	var data bytes.Buffer
 	stream := inputStream{runner: r, dest: &data}
 	for _, b := range []byte(pasteStart + fakeKey + pasteEnd[:5]) {

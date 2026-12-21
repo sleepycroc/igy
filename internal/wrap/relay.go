@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 
 	"github.com/creack/pty"
@@ -22,34 +23,46 @@ type relay struct {
 	stop   context.CancelCauseFunc
 }
 
+var errWorkerPanic = errors.New("igy run: terminal relay failed")
+
+// Only the owner reaps the child and restores the terminal. Never format a
+// panic value from a stream: it can contain input or harness output.
+func (r relay) worker(work func() error) {
+	defer func() {
+		if recover() != nil {
+			r.stop(errWorkerPanic)
+		}
+	}()
+	if err := work(); err != nil {
+		r.stop(err)
+	}
+}
+
+func (r relay) readInput(ctx context.Context, wake *os.File) (err error) {
+	if r.input == nil {
+		return nil
+	}
+	stream := inputStream{runner: r.runner, dest: r.master}
+	defer func() { err = errors.Join(err, stream.finish()) }()
+	return pump(r.input, wake, false, func(data []byte) error { return stream.write(ctx, data) })
+}
+
 func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal) (int, error) {
 	wake, wakeWriter, err := os.Pipe()
 	if err != nil {
 		killErr := cmd.Process.Kill()
 		return exitStatus(cmd.Wait(), errors.Join(err, killErr))
 	}
-	inputDone, outputDone := make(chan error, 1), make(chan error, 1)
-	go func() {
-		var inputErr error
-		if r.input != nil {
-			stream := inputStream{runner: r.runner, dest: r.master}
-			inputErr = pump(r.input, wake, false, func(data []byte) error { return stream.write(ctx, data) })
-		}
-		if inputErr != nil {
-			r.stop(inputErr)
-		}
-		inputDone <- inputErr
-	}()
-	go func() {
-		outErr := pump(r.master, wake, true, func(data []byte) error {
-			_, writeErr := r.runner.Output.Write(data)
-			return writeErr
+	var workers sync.WaitGroup
+	workers.Go(func() { r.worker(func() error { return r.readInput(ctx, wake) }) })
+	workers.Go(func() {
+		r.worker(func() error {
+			return pump(r.master, wake, true, func(data []byte) error {
+				_, writeErr := r.runner.Output.Write(data)
+				return writeErr
+			})
 		})
-		if outErr != nil {
-			r.stop(outErr)
-		}
-		outputDone <- outErr
-	}()
+	})
 	wait := make(chan error, 1)
 	go func() { wait <- cmd.Wait() }()
 	cancelled := ctx.Done()
@@ -66,7 +79,8 @@ func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signa
 			}
 		case waitErr := <-wait:
 			closeErr := wakeWriter.Close()
-			bridgeErr := errors.Join(err, closeErr, <-inputDone, <-outputDone, wake.Close(), context.Cause(ctx))
+			workers.Wait()
+			bridgeErr := errors.Join(err, closeErr, wake.Close(), context.Cause(ctx))
 			return exitStatus(waitErr, bridgeErr)
 		}
 	}

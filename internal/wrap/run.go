@@ -54,7 +54,9 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 		return 0, err
 	}
 	if input != nil {
-		defer func() { err = errors.Join(err, term.Restore(int(input.Fd()), original)) }()
+		// TCSAFLUSH discards unread raw bytes in the same kernel operation
+		// that restores ECHO/ICANON. A separate drain would race new input.
+		defer func() { err = errors.Join(err, unix.IoctlSetTermios(int(input.Fd()), setModeFlushInput, original)) }()
 	}
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals, unix.SIGWINCH, unix.SIGHUP, unix.SIGINT, unix.SIGTERM, unix.SIGQUIT)
@@ -77,9 +79,9 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	return code, errors.Join(err, closeErr)
 }
 
-func (r *Runner) prepare(ctx context.Context, cmd *exec.Cmd, slave *os.File) (*os.File, *term.State, error) {
+func (r *Runner) prepare(ctx context.Context, cmd *exec.Cmd, slave *os.File) (*os.File, *unix.Termios, error) {
 	if f, ok := r.Input.(*os.File); ok {
-		state, err := term.GetState(int(f.Fd()))
+		state, err := unix.IoctlGetTermios(int(f.Fd()), getMode)
 		if err == nil {
 			cmd.Stdin = slave
 			return enterRaw(f, slave, state)
@@ -103,10 +105,10 @@ func (r *Runner) prepare(ctx context.Context, cmd *exec.Cmd, slave *os.File) (*o
 	return nil, nil, err
 }
 
-func enterRaw(input, slave *os.File, state *term.State) (*os.File, *term.State, error) {
-	if err := term.Restore(int(slave.Fd()), state); err != nil {
+func enterRaw(input, slave *os.File, state *unix.Termios) (*os.File, *unix.Termios, error) {
+	if err := unix.IoctlSetTermios(int(slave.Fd()), setMode, state); err != nil {
 		return nil, nil, err
 	}
-	original, err := term.MakeRaw(int(input.Fd()))
-	return input, original, err
+	_, err := term.MakeRaw(int(input.Fd()))
+	return input, state, err
 }

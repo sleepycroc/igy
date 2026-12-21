@@ -22,9 +22,15 @@ func TestPositionalAndUnclassifiedArguments(t *testing.T) {
 		path string
 		args []string
 	}{
-		{claude, nil}, {claude, []string{"--model", "haiku"}}, {claude, []string{"--"}},
-		{claude, []string{"-p"}}, {claude, []string{"--print"}}, {codex, nil},
-		{codex, []string{"exec"}}, {codex, []string{"e"}}, {codex, []string{"--future-option"}},
+		{claude, nil},
+		{claude, []string{"--model", "haiku"}},
+		{claude, []string{"--"}},
+		{claude, []string{"-p"}},
+		{claude, []string{"--print"}},
+		{codex, nil},
+		{codex, []string{"exec"}},
+		{codex, []string{"e"}},
+		{codex, []string{"--future-option"}},
 	} {
 		t.Run(filepath.Base(tc.path)+strings.Join(tc.args, "_"), func(t *testing.T) {
 			r.Input = strings.NewReader("")

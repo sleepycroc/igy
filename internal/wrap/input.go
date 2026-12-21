@@ -32,6 +32,8 @@ type Runner struct {
 	Hook    AfterExit
 	Engine  *engine.Engine
 	Session engine.Session
+	// MaxPasteBytes bounds a single paste payload. Zero uses 16 MiB.
+	MaxPasteBytes int
 }
 
 func (r *Runner) mask(ctx context.Context, text string) (string, error) {
@@ -63,17 +65,18 @@ func (r *Runner) args(ctx context.Context, args []string) ([]string, error) {
 }
 
 type inputStream struct {
-	runner *Runner
-	dest   io.Writer
-	paste  []byte
-	line   []byte
-	prefix int
-	inside bool
+	runner    *Runner
+	dest      io.Writer
+	paste     []byte
+	line      []byte
+	prefix    int
+	phase     pastePhase
+	endPrefix int
 }
 
 func (s *inputStream) write(ctx context.Context, data []byte) error {
 	for _, b := range data {
-		if s.inside {
+		if s.phase != typing {
 			if err := s.pasted(ctx, b); err != nil {
 				return err
 			}
@@ -87,7 +90,7 @@ func (s *inputStream) write(ctx context.Context, data []byte) error {
 		if b == pasteStart[s.prefix] {
 			s.prefix++
 			if s.prefix == len(pasteStart) {
-				s.inside, s.prefix = true, 0
+				s.phase, s.prefix = collecting, 0
 			}
 			continue
 		}
@@ -101,24 +104,6 @@ func (s *inputStream) write(ctx context.Context, data []byte) error {
 		}
 	}
 	return nil
-}
-
-func (s *inputStream) pasted(ctx context.Context, b byte) error {
-	s.paste = append(s.paste, b)
-	if len(s.paste) > maxInput {
-		return errInputLimit
-	}
-	if !slices.Equal(s.paste[max(0, len(s.paste)-len(pasteEnd)):], []byte(pasteEnd)) {
-		return nil
-	}
-	text, err := s.runner.mask(ctx, string(s.paste[:len(s.paste)-len(pasteEnd)]))
-	clear(s.paste)
-	s.paste, s.inside = nil, false
-	if err != nil {
-		return err
-	}
-	_, err = io.WriteString(s.dest, text+pasteEnd)
-	return err
 }
 
 func (s *inputStream) typed(ctx context.Context, b byte) error {
