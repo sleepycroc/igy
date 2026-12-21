@@ -185,13 +185,7 @@ func (o Options) Open(ctx context.Context, path string, key keystore.WrappingKey
 		if e = v.unlock(data); e != nil {
 			return e
 		}
-		if e = migrate(ctx, tx, h.Version); e != nil {
-			return e
-		}
-		if h.Version == 1 {
-			return v.indexOriginals(ctx, tx)
-		}
-		return nil
+		return migrate(ctx, tx, h.Version)
 	})
 	if err != nil {
 		return nil, errors.Join(err, db.Close())

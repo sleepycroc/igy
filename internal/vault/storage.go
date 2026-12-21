@@ -24,7 +24,7 @@ CREATE TABLE header (
  version INTEGER NOT NULL, master BLOB NOT NULL, recovery BLOB NOT NULL, params BLOB
 ) STRICT;
 CREATE TABLE entries (
- token TEXT PRIMARY KEY, kind TEXT NOT NULL, lookup BLOB UNIQUE NOT NULL,
+ token TEXT PRIMARY KEY, kind TEXT NOT NULL, lookup BLOB UNIQUE NOT NULL, exact BLOB UNIQUE NOT NULL,
  sealed BLOB, provider TEXT NOT NULL, evidence TEXT NOT NULL, label TEXT NOT NULL,
  created INTEGER NOT NULL, user_input INTEGER, ai_output INTEGER, deleted INTEGER,
  CHECK ((sealed IS NULL) = (deleted IS NOT NULL))
@@ -35,9 +35,7 @@ CREATE TABLE deny (
 CREATE TABLE ignored (digest BLOB PRIMARY KEY) STRICT;
 CREATE TABLE notices (
  session TEXT NOT NULL, token TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(session,token,kind)
-) STRICT;`, `
-ALTER TABLE entries ADD COLUMN exact BLOB;
-CREATE UNIQUE INDEX entries_exact ON entries(exact);`}
+) STRICT;`}
 
 // SQLite derives sidecar permissions from the database even for read-only
 // header inspection. Tighten it first, then cover files created on first

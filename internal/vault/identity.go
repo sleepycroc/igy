@@ -43,8 +43,8 @@ type rowQuerier interface {
 }
 
 // One SQLite statement gives readers and the immediate writer the same
-// decision. An explicit denial always wins. Prefer the original over a
-// typed match, which may be a retired duplicate from a v1 database.
+// decision. Explicit denial takes precedence over an exact match, which
+// takes precedence over a type-specific normalized match.
 func (id identity) lookup(ctx context.Context, q rowQuerier) (string, error) {
 	var handle string
 	var deleted bool
@@ -75,57 +75,4 @@ func (v *Vault) Lookup(ctx context.Context, kind token.Type, value string) (stri
 		return "", err
 	}
 	return id.lookup(ctx, v.db)
-}
-
-// v1 has no recoverable plaintext for tombstones. Their deny digests and
-// typed reservations remain in place. Authenticate each live value once
-// inside the schema transaction; never put plaintext in a staging table.
-func (v *Vault) indexOriginals(ctx context.Context, tx *sql.Tx) error {
-	handles, err := liveHandles(ctx, tx)
-	if err != nil {
-		return err
-	}
-	for _, handle := range handles {
-		r, e := v.resolve(tx.QueryRowContext(ctx, selectCiphertext, handle), handle)
-		if e != nil {
-			return e
-		}
-		t, e := token.Parse(handle)
-		if e != nil {
-			return e
-		}
-		id, e := v.identify(t.Type(), r.Value)
-		if e != nil {
-			return e
-		}
-		found, e := id.lookup(ctx, tx)
-		switch {
-		case errors.Is(e, ErrDenied), e == nil && found != handle:
-			// A v1 duplicate must not survive an earlier deletion. Otherwise
-			// retain the earliest handle and retire only the redundant copy.
-			_, e = tx.ExecContext(ctx, "UPDATE entries SET sealed=NULL, deleted=? WHERE token=?", v.now(), handle)
-		case e == nil:
-			_, e = tx.ExecContext(ctx, "UPDATE entries SET exact=? WHERE token=?", id.exact, handle)
-		}
-		if e != nil {
-			return e
-		}
-	}
-	return nil
-}
-
-func liveHandles(ctx context.Context, tx *sql.Tx) (handles []string, err error) {
-	rows, err := tx.QueryContext(ctx, "SELECT token FROM entries WHERE deleted IS NULL ORDER BY created,rowid")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
-	for rows.Next() {
-		var h string
-		if err = rows.Scan(&h); err != nil {
-			return nil, err
-		}
-		handles = append(handles, h)
-	}
-	return handles, rows.Err()
 }
