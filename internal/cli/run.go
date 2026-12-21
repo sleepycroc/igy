@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -51,6 +52,13 @@ func runHarness(cmd *cobra.Command, args []string) (code int, err error) {
 		return 0, err
 	}
 	r.Session = engine.Session(rand.Text())
+	if scrubsAfterExit(args[0]) {
+		hook, hookErr := newExitScrub(r.Engine, cmd.ErrOrStderr(), time.Now())
+		if hookErr != nil {
+			return 0, hookErr
+		}
+		r.Hook = hook
+	}
 	return r.Run(cmd.Context(), args[0], args[1:])
 }
 
