@@ -11,10 +11,14 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
-// Denied checks exact bytes regardless of type, and equivalent spellings
-// under the specified type's normalization rule.
+// Denied checks every candidate without reserving aliases. Password inputs
+// are compared byte-for-byte, never normalized as another type.
 func (v *Vault) Denied(ctx context.Context, kind token.Type, value string) (bool, error) {
-	_, err := v.Lookup(ctx, kind, value)
+	id, err := v.identify(kind, value)
+	if err != nil {
+		return false, err
+	}
+	_, err = id.lookup(ctx, v.db)
 	switch {
 	case errors.Is(err, ErrDenied):
 		return true, nil
@@ -39,21 +43,13 @@ func (v *Vault) Delete(ctx context.Context, handle string) error {
 		case Deleted:
 			return nil
 		case Live:
-			t, e := token.Parse(handle)
-			if e != nil {
-				return e
+			_, err = tx.ExecContext(ctx, `INSERT INTO deny(digest,size,fingerprint,scan)
+				SELECT digest,size,fingerprint,scan FROM aliases WHERE token=?`, handle)
+			if err != nil {
+				return err
 			}
-			norm, e := token.Normalize(t.Type(), r.Value)
-			if e != nil {
-				return e
-			}
-			for _, value := range []string{r.Value, norm} {
-				fp := binary.LittleEndian.AppendUint64(nil, v.fingerprint(value))
-				_, e = tx.ExecContext(ctx, `INSERT INTO deny VALUES(?,?,?) ON CONFLICT(digest) DO NOTHING`,
-					len(value), fp, v.digest("deny", value))
-				if e != nil {
-					return e
-				}
+			if _, err = tx.ExecContext(ctx, `DELETE FROM aliases WHERE token=?`, handle); err != nil {
+				return err
 			}
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE entries SET sealed=NULL,deleted=? WHERE token=?`, v.now(), handle)
@@ -79,7 +75,7 @@ type Span struct{ Start, End int }
 type candidates map[uint64]map[string]bool
 
 func (v *Vault) filters(ctx context.Context) (result map[int]candidates, err error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,digest FROM deny`)
+	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,scan FROM deny`)
 	if err != nil {
 		return nil, err
 	}

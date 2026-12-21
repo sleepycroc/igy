@@ -53,6 +53,16 @@ func (v *Vault) digest(domain, value string) []byte {
 // GetOrCreate serializes the deny check, lookup and insert across processes.
 // Existing entries retain the first spelling, label and provider.
 func (v *Vault) GetOrCreate(ctx context.Context, in Entry) (string, error) {
+	return v.claim(ctx, in, true)
+}
+
+// Lookup reserves both accepted spellings on a hit, but never creates an
+// entry. Like GetOrCreate it needs an immediate write transaction.
+func (v *Vault) Lookup(ctx context.Context, kind token.Type, value string) (string, error) {
+	return v.claim(ctx, Entry{Type: kind, Value: value}, false)
+}
+
+func (v *Vault) claim(ctx context.Context, in Entry, create bool) (string, error) {
 	id, err := v.identify(in.Type, in.Value)
 	if err != nil {
 		return "", err
@@ -60,12 +70,14 @@ func (v *Vault) GetOrCreate(ctx context.Context, in Entry) (string, error) {
 	var handle string
 	err = transaction(ctx, v.db, func(tx *sql.Tx) error {
 		found, e := id.lookup(ctx, tx)
-		if !errors.Is(e, ErrUnknown) {
-			handle = found
+		if create && errors.Is(e, ErrUnknown) {
+			found, e = v.insert(ctx, tx, pending{Entry: in, identity: id})
+		}
+		if e != nil {
 			return e
 		}
-		handle, e = v.insert(ctx, tx, pending{Entry: in, identity: id})
-		return e
+		handle = found
+		return id.reserve(ctx, tx, handle)
 	})
 	if err != nil {
 		return "", err
@@ -107,7 +119,8 @@ func (v *Vault) insert(ctx context.Context, tx *sql.Tx, in pending) (string, err
 		err = tx.QueryRowContext(ctx, `INSERT INTO entries
 			(token,kind,lookup,exact,sealed,provider,evidence,label,created)
 			VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
-			handle, in.Type, in.typed, in.exact, sealed, in.Provider, in.Evidence, in.Label, v.now()).Scan(&stored)
+			handle, in.Type, in.typed.digest, in.exact.digest, sealed,
+			in.Provider, in.Evidence, in.Label, v.now()).Scan(&stored)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return stored, err
 		}

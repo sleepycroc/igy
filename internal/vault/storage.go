@@ -29,9 +29,15 @@ CREATE TABLE entries (
  created INTEGER NOT NULL, user_input INTEGER, ai_output INTEGER, deleted INTEGER,
  CHECK ((sealed IS NULL) = (deleted IS NOT NULL))
 ) STRICT;
-CREATE TABLE deny (
- size INTEGER NOT NULL CHECK(size>0), fingerprint BLOB NOT NULL, digest BLOB PRIMARY KEY
+CREATE TABLE aliases (
+ digest BLOB PRIMARY KEY, token TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>0),
+ fingerprint BLOB NOT NULL, scan BLOB NOT NULL
 ) STRICT;
+CREATE INDEX aliases_by_token ON aliases(token);
+CREATE TABLE deny (
+ digest BLOB PRIMARY KEY, size INTEGER NOT NULL CHECK(size>0), fingerprint BLOB NOT NULL, scan BLOB NOT NULL
+) STRICT;
+CREATE INDEX deny_by_scan ON deny(scan);
 CREATE TABLE ignored (digest BLOB PRIMARY KEY) STRICT;
 CREATE TABLE notices (
  session TEXT NOT NULL, token TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(session,token,kind)
