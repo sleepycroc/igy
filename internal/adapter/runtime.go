@@ -50,15 +50,8 @@ func (r *Runtime) restore(ctx context.Context, event Event, req Request) ([]byte
 	if r.Profile.Restore != Hook || req.Destination == nil || event.Block == nil {
 		return nil, errInvalidEvent
 	}
-	if req.Operation != "" {
-		// Credential context elsewhere in the call applies to Text too.
-		whole, err := r.Engine.Restore(ctx, req.Session, req.Destination, req.Operation)
-		if err != nil {
-			return nil, err
-		}
-		if whole.Block != nil {
-			return event.Block(strings.Join(whole.Notices, "\n")), nil
-		}
+	if denial, err := r.checkOperation(ctx, event, req); denial != nil || err != nil {
+		return denial, err
 	}
 	result, err := r.Engine.Restore(ctx, req.Session, req.Destination, req.Text)
 	if err != nil {
@@ -90,6 +83,19 @@ func (r *Runtime) restore(ctx context.Context, event Event, req Request) ([]byte
 		r.reservation = path
 	}
 	return wire, nil
+}
+
+// checkOperation applies credential context elsewhere in the call to Text
+// too. It returns a denial, or nil when the whole operation may proceed.
+func (r *Runtime) checkOperation(ctx context.Context, event Event, req Request) ([]byte, error) {
+	if req.Operation == "" {
+		return nil, nil
+	}
+	whole, err := r.Engine.Restore(ctx, req.Session, req.Destination, req.Operation)
+	if err != nil || whole.Block == nil {
+		return nil, err
+	}
+	return event.Block(strings.Join(whole.Notices, "\n")), nil
 }
 
 // Finish consumes a result receipt only after a complete normal response.
