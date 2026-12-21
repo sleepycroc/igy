@@ -42,7 +42,12 @@ func (r relay) readInput(ctx context.Context, wake *os.File) (err error) {
 		return nil
 	}
 	defer func() { err = errors.Join(err, r.stream.finish()) }()
-	return r.pump(wake, false, func(data []byte) error { return r.stream.write(ctx, data) })
+	return r.pump(wake, false, func(data []byte) error {
+		if len(data) == 0 {
+			return r.stream.flushText(ctx)
+		}
+		return r.stream.write(ctx, data)
+	})
 }
 
 func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal) (code int, err error) {
@@ -127,7 +132,7 @@ func (r relay) pump(wake *os.File, drain bool, consume func([]byte) error) error
 	var buf [8192]byte
 	defer clear(buf[:])
 	for {
-		err := r.poll(fds, drain)
+		err := r.poll(fds, drain, consume)
 		switch {
 		case errors.Is(err, unix.EINTR):
 			continue
@@ -151,9 +156,19 @@ func (r relay) pump(wake *os.File, drain bool, consume func([]byte) error) error
 // Any partial opener may be a shortcut (e.g. Alt+[). After an idle gap
 // release only new bytes, retaining the match for a delayed paste. Even
 // an unframed child keeps keys already delivered; they cannot be retracted.
-func (r relay) poll(fds []unix.PollFd, drain bool) error {
+func (r relay) poll(fds []unix.PollFd, drain bool, consume func([]byte) error) error {
 	s := r.stream
-	if !drain && s.prefix > s.sent {
+	switch {
+	case !drain && (len(s.burst) != 0 || s.overflow):
+		n, err := unix.Poll(fds, burstIdleMillis)
+		if n != 0 || err != nil {
+			return err
+		}
+		// No input and no shutdown wake: finish the pending text only.
+		if err = consume(nil); err != nil {
+			return err
+		}
+	case !drain && s.prefix > s.sent:
 		n, err := unix.Poll(fds, 50)
 		if n != 0 || err != nil {
 			return err

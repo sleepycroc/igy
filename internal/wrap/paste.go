@@ -50,15 +50,18 @@ func (s *inputStream) pasted(ctx context.Context, b byte) error {
 	return s.payload(b)
 }
 
+func (r *Runner) pasteLimit() int {
+	if r.MaxPasteBytes > 0 {
+		return r.MaxPasteBytes
+	}
+	return maxInput
+}
+
 func (s *inputStream) payload(b byte) error {
 	if s.phase != collecting {
 		return nil
 	}
-	limit := s.runner.MaxPasteBytes
-	if limit <= 0 {
-		limit = maxInput
-	}
-	if len(s.paste) < limit {
+	if len(s.paste) < s.runner.pasteLimit() {
 		s.paste = append(s.paste, b)
 		return nil
 	}
@@ -118,6 +121,7 @@ func (s *inputStream) interrupt(b byte) error {
 }
 
 func (s *inputStream) finish() error {
+	s.clearText()
 	clear(s.line[:cap(s.line)])
 	if s.phase == collecting {
 		return s.discard("incomplete paste discarded; waiting for paste end (Ctrl-C twice to exit)")

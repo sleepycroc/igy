@@ -71,12 +71,14 @@ type inputStream struct {
 	closer    string
 	paste     []byte
 	line      []byte
+	burst     []byte
 	prefix    int
 	sent      int
 	endPrefix int
 	requested atomic.Bool
 	phase     pastePhase
 	aborted   bool
+	overflow  bool
 }
 
 func (s *inputStream) write(ctx context.Context, data []byte) error {
@@ -91,6 +93,18 @@ func (s *inputStream) write(ctx context.Context, data []byte) error {
 				return err
 			}
 			continue
+		}
+		// Once the complete shortcut was delivered, a nonmatching byte
+		// belongs to a fresh input run, not to the old escape sequence.
+		if s.sent > 0 && s.sent == s.prefix && b != pasteStart[s.prefix] {
+			s.sent, s.prefix = 0, 0
+		}
+		if s.prefix == 0 && b >= ' ' && b != 127 {
+			s.bufferText(b)
+			continue
+		}
+		if err := s.flushText(ctx); err != nil {
+			return err
 		}
 		if err := s.key(ctx, b); err != nil {
 			return err
