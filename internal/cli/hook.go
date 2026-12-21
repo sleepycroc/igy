@@ -28,11 +28,11 @@ func newHookCommand(registry adapter.Registry) *cobra.Command {
 			if !ok {
 				return errors.New("unsupported hook event or harness not connected")
 			}
-			r := adapter.Runtime{Profile: profile, Lock: lockSetup}
+			r := adapter.Runtime{Profile: profile}
 			delivered := false
 			defer func() {
-				if finishErr := r.Finish(delivered); finishErr != nil {
-					err = errors.Join(err, errors.New("cannot finalize hook notices"))
+				if !delivered && r.Abort() != nil {
+					err = errors.Join(err, errors.New("cannot release tool reservation"))
 				}
 			}()
 			wire, handleErr := handleHook(cmd, &r, event)

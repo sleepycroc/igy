@@ -1,4 +1,14 @@
 // Package adapter connects harness-specific wire formats to the igy engine.
+//
+// First-time notices are at most once per nonempty harness session. The
+// engine claims masked and token-info notices in the vault when computed;
+// the adapter claims the token-independent protocol line on the first prompt.
+// Encoding or writing the response can fail after a claim, so the notice may
+// be lost. We do not save prompts or queue notices for replay. Masking and
+// destination checks still run on every event, including retries.
+//
+// Blocked and restored notices are per call. A restored notice can cross
+// processes in a one-shot receipt for the matching session and tool result.
 package adapter
 
 import (

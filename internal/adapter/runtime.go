@@ -12,18 +12,17 @@ import (
 
 // Runtime borrows the unlocked engine for one hook invocation.
 type Runtime struct {
-	Engine   *engine.Engine
-	Lock     func(*os.File) error
-	Home     string
-	Profile  Profile
-	delivery delivery
+	Engine      *engine.Engine
+	Home        string
+	Profile     Profile
+	reservation string
 }
 
 // Handle only returns a complete wire response. The caller must discard the
 // bytes and use Event.Block on any error, including vault unlock/close errors.
-// Always call Finish after attempting delivery, including on error.
+// Call Abort if the response cannot be delivered.
 func (r *Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte, error) {
-	if req.Encode == nil || r.Engine == nil || (req.Session != "" && r.Lock == nil) {
+	if req.Encode == nil || r.Engine == nil {
 		return nil, errInvalidEvent
 	}
 	// Native IDs are local to each assistant. An empty session deliberately
@@ -32,9 +31,6 @@ func (r *Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte,
 		// Either component may contain colons. Frame the name by byte length.
 		name := r.Profile.Name
 		req.Session = engine.Session(strconv.Itoa(len(name)) + ":" + name + ":" + string(req.Session))
-		if err := r.begin(req, event.Flow); err != nil {
-			return nil, err
-		}
 	}
 	switch event.Flow {
 	case PreTool:
@@ -82,9 +78,18 @@ func (r *Runtime) restore(ctx context.Context, event Event, req Request) ([]byte
 		if err = publish(path, []byte(notice), false); err != nil {
 			return nil, err
 		}
-		r.delivery.prepared = path
+		r.reservation = path
 	}
 	return wire, nil
+}
+
+// Abort releases only this invocation's pre-tool reservation. Leaving it
+// behind would block a new attempt to execute the same call.
+func (r *Runtime) Abort() error {
+	if r.reservation == "" {
+		return nil
+	}
+	return os.Remove(r.reservation)
 }
 
 func (r *Runtime) hasPostTool() bool {
@@ -109,11 +114,7 @@ func (r *Runtime) mask(ctx context.Context, flow Flow, req Request) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	result.Notices = append(result.Notices, info...)
-	lines, err := r.pending(req, flow, result)
-	if err != nil {
-		return nil, err
-	}
+	lines := append(result.Notices, info...)
 	resp := Response{}
 	if flow != ObservePrompt {
 		resp.Replacement = &result.Text
