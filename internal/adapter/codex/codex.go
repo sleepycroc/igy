@@ -27,7 +27,8 @@ func New() adapter.Harness {
 				"provider overrides can bypass masking; " +
 				"only Bash commands are restored; hook crashes and timeouts can fail open; " +
 				"igy run masks pasted and argv prompts; typed input, commands and results remain until scrubbed; " +
-				"growing lines need offline scrub; stderr and SQLite/WAL can retain values; " +
+				"restored commands and raw tool output can appear on stdout under igy run " +
+				"or stderr in direct exec; SQLite/WAL can retain values; " +
 				"exec user notices via proxy (mask/token info); restored context via PostToolUse",
 		},
 	}}
