@@ -129,6 +129,35 @@ func TestRepeatedEscapedRecordsWithLargeStore(t *testing.T) {
 	require.Less(t, elapsed(3000), 2*one+time.Second)
 }
 
+// Clients send deeply nested tool schemas and tool output that was JSON
+// encoded several times; neither may be refused or leak a saved value.
+func TestDeeplyNestedJSONIsMasked(t *testing.T) {
+	schema := fmt.Sprintf(`{"type":"string","description":%q}`, quoted)
+	for i := range 40 {
+		schema = fmt.Sprintf(`{"type":"object","properties":{"p%d":%s}}`, i, schema)
+	}
+	record := fmt.Sprintf(`{"stdout":%q}`, quoted)
+	for range 8 {
+		encoded, err := json.Marshal(record)
+		require.NoError(t, err)
+		record = string(encoded)
+	}
+	result := strings.Repeat("INFO "+record+"\n", 40)
+	for path, body := range map[string]string{
+		anth: `{"tools":[{"name":"t","input_schema":%s}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"t","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":%q}]}]}`,
+		chat: `{"tools":[{"type":"function","function":{"name":"t","parameters":%s}}],"messages":[{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"t","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":%q}]}`,
+		resp: `{"tools":[{"type":"function","name":"t","parameters":%s}],"input":[{"type":"function_call","call_id":"c1","name":"t","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":%q}]}`,
+	} {
+		t.Run(path, func(t *testing.T) {
+			f := setup(t)
+			h := quotedPassword(t, f)
+			sent, _ := f.post(exchange{path: path, body: fmt.Sprintf(body, schema, result), reply: `{}`})
+			require.NotContains(t, sent, "quoted-pass")
+			require.GreaterOrEqual(t, strings.Count(sent, h), 41)
+		})
+	}
+}
+
 func TestEscapedRegistrationOutsideJSON(t *testing.T) {
 	f := setup(t)
 	h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "fake\"\\/\n\t<&>é🚀"})
