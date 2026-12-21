@@ -1,0 +1,125 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+  modules-download-mode: readonly
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - copyloopvar
+    - dupl
+    - dupword
+    - errcheck
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - funlen
+    - gocognit
+    - gocyclo
+    - gosec
+    - govet
+    - ineffassign
+    - intrange
+    - lll
+    - makezero
+    - misspell
+    - nestif
+    - nilerr
+    - nilnil
+    - perfsprint
+    - prealloc
+    - revive
+    - rowserrcheck
+    - sloglint
+    - sqlclosecheck
+    - staticcheck
+    - testifylint
+    - unconvert
+    - unparam
+    - unused
+    - usetesting
+    - whitespace
+
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+    govet:
+      enable-all: true
+      settings:
+        shadow:
+          strict: true
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+    gocognit:
+      min-complexity: 25
+    gocyclo:
+      min-complexity: 15
+    funlen:
+      lines: 90
+      statements: 60
+      ignore-comments: true
+    lll:
+      line-length: 120
+      tab-width: 4
+    nestif:
+      min-complexity: 4
+    exhaustive:
+      default-signifies-exhaustive: false
+      check: [switch, mapliteral, typeswitch]
+    gosec:
+      excludes:
+        - G104 # Covered by errcheck.
+        - G304 # CLI commands accept user-supplied paths.
+    sloglint:
+      attr-only: true
+      no-global: all
+      context: scope
+      static-msg: true
+      no-raw-keys: true
+      key-naming-case: snake
+    testifylint:
+      enable-all: true
+      disable: [require-error]
+    revive:
+      rules:
+        - name: var-naming
+        - name: package-comments
+        - name: exported
+        - name: error-return
+        - name: error-naming
+        - name: errorf
+        - name: if-return
+        - name: indent-error-flow
+        - name: range-val-in-closure
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: unhandled-error
+          arguments: ["fmt.Print.*", "fmt.Fprint.*"]
+    perfsprint:
+      integer-format: true
+      error-format: true
+      bool-format: true
+      string-format: true
+
+  exclusions:
+    generated: strict
+    rules:
+      - path: _test\.go$
+        linters: [funlen, lll, dupl, gosec]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable: [gofumpt, goimports]
+  settings:
+    goimports:
+      local-prefixes: [github.com/sleepycroc/igy]
