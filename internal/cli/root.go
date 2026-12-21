@@ -12,6 +12,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(
 		newVersionCommand(), newInitCommand(), newAddCommand(), newListCommand(),
 		newDeleteCommand(), newImportCommand(), newIgnoreCommand(), newVaultCommand(), newRecoverCommand(),
+		newScrubCommand(),
 	)
 	return root
 }
