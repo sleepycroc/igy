@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/engine"
@@ -28,7 +29,9 @@ func (r *Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte,
 	// Native IDs are local to each assistant. An empty session deliberately
 	// disables deduplication, including the protocol marker.
 	if req.Session != "" {
-		req.Session = engine.Session(r.Profile.Name + ":" + string(req.Session))
+		// Either component may contain colons. Frame the name by byte length.
+		name := r.Profile.Name
+		req.Session = engine.Session(strconv.Itoa(len(name)) + ":" + name + ":" + string(req.Session))
 		if err := r.begin(req, event.Flow); err != nil {
 			return nil, err
 		}
