@@ -13,7 +13,7 @@ import (
 // Hook commands are separate processes. Never use payload identifiers as
 // path components or persist either the original or the restored tool input.
 func (r Runtime) sessionDir(session engine.Session) string {
-	key := sha256.Sum256([]byte(r.Profile.Name + "\x00" + string(session)))
+	key := sha256.Sum256([]byte(session))
 	return filepath.Join(r.Home, "hooks", hex.EncodeToString(key[:]))
 }
 

@@ -21,6 +21,11 @@ func (r Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte, 
 	if req.Encode == nil {
 		return nil, errInvalidEvent
 	}
+	// Native IDs are local to each assistant. An empty session deliberately
+	// disables deduplication, including the protocol marker.
+	if req.Session != "" {
+		req.Session = engine.Session(r.Profile.Name + ":" + string(req.Session))
+	}
 	switch event.Flow {
 	case PreTool:
 		return r.restore(ctx, event, req)
