@@ -14,6 +14,7 @@ type stream struct {
 	*exchange
 	w        http.ResponseWriter
 	text     map[string]string
+	prose    map[string]bool
 	blocks   map[string]object
 	chats    map[string]map[int]object
 	done     map[string]object
@@ -25,6 +26,7 @@ type stream struct {
 func (x *exchange) stream(ctx context.Context, w http.ResponseWriter, r io.Reader) error {
 	s := stream{
 		exchange: x, w: w, text: make(map[string]string), blocks: make(map[string]object),
+		prose: make(map[string]bool),
 		chats: make(map[string]map[int]object), done: make(map[string]object),
 	}
 	scan := bufio.NewScanner(io.LimitReader(r, maxBody))

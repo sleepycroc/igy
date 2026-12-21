@@ -3,10 +3,10 @@ package proxy
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 
+	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
 )
 
@@ -23,6 +23,11 @@ func appendLines(s string, lines []string) string {
 }
 
 func (h *history) messages(ctx context.Context, input []any) ([]any, error) {
+	if h.mode == Restore {
+		if err := h.indexCalls(ctx, input); err != nil {
+			return nil, err
+		}
+	}
 	out := input[:0]
 	for _, entry := range input {
 		m := obj(entry)
@@ -74,14 +79,10 @@ func (h *history) message(ctx context.Context, m object) error {
 	if err := h.mask(ctx, m); err != nil {
 		return err
 	}
-	for _, call := range list(m["tool_calls"]) {
-		h.record(obj(call))
-	}
-	switch m["type"] {
-	case "function_call", "custom_tool_call":
-		h.record(m)
+	switch {
+	case isCall(m):
 		return nil
-	case "function_call_output", "custom_tool_call_output":
+	case strings.HasSuffix(str(m["type"]), "_call_output"):
 		h.attach(m, "output")
 		return nil
 	}
@@ -98,8 +99,6 @@ func (h *history) message(ctx context.Context, m object) error {
 			return err
 		}
 		switch block["type"] {
-		case "tool_use":
-			h.record(block)
 		case "tool_result":
 			h.attach(block, "content")
 		case "text", "input_text", "output_text":
@@ -111,35 +110,71 @@ func (h *history) message(ctx context.Context, m object) error {
 	return nil
 }
 
-// Reconstruct the association from the supplied history, not a global cache
-// keyed by provider call IDs (which may repeat across sessions).
-func (h *history) record(call object) {
-	if h.mode != Restore {
-		return
-	}
-	id := cmp.Or(str(call["call_id"]), str(call["id"]))
-	if id == "" {
-		return
-	}
-	input := call["input"]
-	if input == nil {
-		input = cmp.Or(str(call["arguments"]), str(obj(call["function"])["arguments"]))
-	}
-	data, err := json.Marshal(input)
-	if err != nil {
-		return
-	}
-	for _, span := range token.Scan(string(data)) {
-		if span.Err == nil {
-			line := "[igy] restored: " + token.Format(span.Token) + " was replaced with the real value for this run"
-			h.calls[id] = append(h.calls[id], line)
+// A harness may put the notice before the tool block or in a separate
+// assistant turn. Index calls before stripping exact echoes, without making
+// session claims or moving the first masked/info notice out of history order.
+func (h *history) indexCalls(ctx context.Context, input []any) error {
+	for _, v := range input {
+		m := obj(v)
+		var calls []object
+		switch h.path {
+		case messages:
+			for _, part := range list(m["content"]) {
+				if b := obj(part); b["type"] == "tool_use" {
+					calls = append(calls, b)
+				}
+			}
+		case chat:
+			for _, call := range list(m["tool_calls"]) {
+				calls = append(calls, obj(call))
+			}
+		case responses:
+			if isCall(m) {
+				calls = append(calls, m)
+			}
+		}
+		for _, call := range calls {
+			if err := h.record(ctx, call); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
+}
+
+func (h *history) record(ctx context.Context, call object) error {
+	id := cmp.Or(str(call["call_id"]), str(call["id"]))
+	if id == "" {
+		return nil
+	}
+	_, err := walk(h.arguments(call).value, func(s string) (string, error) {
+		m, maskErr := h.engine.Mask(ctx, "", engine.ModelBound, s)
+		if maskErr != nil {
+			return "", maskErr
+		}
+		for _, span := range token.Scan(m.Text) {
+			if span.Err != nil {
+				continue
+			}
+			line := "[igy] restored: " + token.Format(span.Token) + " was replaced with the real value for this run"
+			h.injected[line] = true
+			if !slices.Contains(h.calls[id], line) {
+				h.calls[id] = append(h.calls[id], line)
+			}
+		}
+		return s, nil
+	})
+	return err
 }
 
 func (h *history) attach(m object, key string) {
 	id := cmp.Or(str(m["tool_use_id"]), str(m["tool_call_id"]), str(m["call_id"]))
-	lines := append(h.lines, h.calls[id]...)
+	lines := h.lines
+	for _, line := range h.calls[id] {
+		if !strings.Contains(str(m[key]), line) {
+			lines = append(lines, line)
+		}
+	}
 	if len(lines) == 0 {
 		return
 	}

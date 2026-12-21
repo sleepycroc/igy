@@ -29,17 +29,12 @@ func (s *stream) chatChunk(ctx context.Context, m object) error {
 			}
 		}
 		if c["finish_reason"] == nil {
+			if str(d["content"]) != "" {
+				s.prose[key] = true
+			}
 			continue
 		}
-		if tail := s.tail(ctx, key); tail != "" {
-			d["content"] = str(d["content"]) + tail
-		}
-		if s.mode == Restore {
-			s.finishChat(ctx, c, key)
-		} else if len(s.visible) > 0 {
-			d["content"] = appendLines(str(d["content"]), s.visible)
-			s.visible = nil
-		}
+		s.finishChat(ctx, c, key)
 		if len(d) > 0 {
 			chunk := maps.Clone(m)
 			chunk["choices"] = []any{object{"index": c["index"], "delta": d, "finish_reason": nil}}
@@ -102,6 +97,28 @@ func (s *stream) merge(key string, i int, part object) {
 
 func (s *stream) finishChat(ctx context.Context, c object, key string) {
 	d := obj(c["delta"])
+	text := str(d["content"]) + s.tail(ctx, key)
+	delete(d, "content")
+	if s.mode == Restore {
+		s.finishCalls(ctx, c, key)
+	} else if len(s.visible) > 0 {
+		d["content"] = appendLines("", s.visible)
+		s.visible = nil
+	}
+	// Clients concatenate delta.content without delimiters. Keep the notice
+	// on its own line even when the finish delta itself contains no prose.
+	notices := str(d["content"])
+	if notices != "" && (text != "" || s.prose[key]) {
+		notices = "\n" + notices
+	}
+	if text != "" || notices != "" {
+		d["content"] = text + notices
+	}
+	delete(s.prose, key)
+}
+
+func (s *stream) finishCalls(ctx context.Context, c object, key string) {
+	d := obj(c["delta"])
 	calls := s.chats[key]
 	delete(s.chats, key)
 	var complete []any
@@ -115,13 +132,7 @@ func (s *stream) finishChat(ctx context.Context, c object, key string) {
 	if len(complete) > 0 {
 		d["tool_calls"] = complete
 	}
-	// Any text in the last delta was already restored as streaming text.
-	text := str(d["content"])
-	delete(d, "content")
 	s.chatMessage(ctx, c, d)
-	if text != "" {
-		d["content"] = prefix(text, str(d["content"]))
-	}
 	for i, v := range list(d["tool_calls"]) {
 		obj(v)["index"] = i
 	}
