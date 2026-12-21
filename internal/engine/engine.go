@@ -7,9 +7,8 @@
 // Replace the entire union once, selecting deleted > KEY > PW > personal.
 // Each deleted window produces a notice. An ignore must cover the whole
 // component and cannot exempt a distinct, unignored credential inside it.
-// A credential indicator raises the whole operation to credential policy,
-// except for proven ordinary arguments after an assignment prefix. This
-// applies to detected values and existing handles regardless of wire type.
+// A credential substring raises the entire operation to credential policy,
+// including detected values and existing handles regardless of wire type.
 //
 // Existing vault handles are immutable. Accepted KEY and PW aliases raise
 // the class of the stored bytes without changing the handle or recording

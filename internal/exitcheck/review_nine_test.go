@@ -18,8 +18,8 @@ func TestCredentialPositionNine(t *testing.T) {
 		{"headerLong", `curl --header='Authorization: Bearer {value}' https://example.invalid`, token.KEY, nil},
 		{"shellScript", `sh -c 'client --password {value}'`, token.PW, nil},
 		{"flagQuote", `client "--password"={value}`, token.PW, nil},
-		{"ordinaryRef", "TOKEN=$TOKEN cp -p {value} backup", "", nil},
-		{"ordinaryRefStop", "TOKEN=$TOKEN client -- --password {value}", "", nil},
+		{"ordinaryRef", "TOKEN=$TOKEN cp -p {value} backup", token.KEY, nil},
+		{"ordinaryRefStop", "TOKEN=$TOKEN client -- --password {value}", token.PW, nil},
 	})
 }
 
@@ -38,6 +38,6 @@ func TestConservativeFallback(t *testing.T) {
 		{"preciseWins", "TOKEN=$TOKEN client --password xxx", "", block},
 		{"nextLine", "API_KEY=safe\nmkdir -p xxx", "", block},
 		{"nextCommand", "TOKEN=value; mkdir -p xxx", "", block},
-		{"ordinary", "TOKEN=$TOKEN mkdir -p xxx", "", nil},
+		{"ordinary", "TOKEN=$TOKEN mkdir -p xxx", "", block},
 	})
 }

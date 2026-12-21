@@ -58,7 +58,7 @@ func TestMixedRefusalsPreserveFieldContextAndOrder(t *testing.T) {
 	}{
 		{"GITHUB_TOKEN=xxx [KEY:typo]", []exitcheck.Reason{exitcheck.Placeholder, exitcheck.NearMiss}},
 		{"[KEY:typo] GITHUB_TOKEN=xxx", []exitcheck.Reason{exitcheck.NearMiss, exitcheck.Placeholder}},
-		{"[KEY:typo] xxx", []exitcheck.Reason{exitcheck.NearMiss}},
+		{"[KEY:typo] xxx", []exitcheck.Reason{exitcheck.NearMiss, exitcheck.Placeholder}},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			r, restoreErr := f.e.Restore(ctx, "", exitcheck.Command{}, live+" "+tc.text)

@@ -8,10 +8,8 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
-// Generic fillers need a credential position (or an entire field of x's).
-// Explicit credential templates and masked key prefixes supply their own
-// context. Empty assignments, variable references and prose containing xxx
-// are not credentials.
+// Generic fillers use operation-wide evidence. Explicit templates and
+// masked provider prefixes also block on their own.
 const (
 	passwordPart = `(?:password|passwd|pw)`
 	field        = `(?:[a-z0-9]+[_-])*(?:api[_-]?key|` + passwordPart + `|token|secret|access[_-]?key)(?:[_-]\w+)?`
@@ -24,7 +22,7 @@ var (
 	standalone   = regexp.MustCompile(`(?i)^\s*(x{3,})\s*$`)
 	reference    = regexp.MustCompile(`\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`)
 	credential   = regexp.MustCompile(`(?i)(` + template + `)|` + filler)
-	password     = regexp.MustCompile(`(?:^|[^a-z0-9])` + passwordPart + `(?:[_-]|\b)`)
+	password     = regexp.MustCompile(`pass|pw`)
 	providerName = regexp.MustCompile(`(?:^|[^a-z0-9])(openai|anthropic|github|stripe|google|aws|slack|gitlab|npm)[_-]`)
 )
 
@@ -36,6 +34,19 @@ func credentialKind(hint string) token.Type {
 }
 
 func (c inspection) placeholders(ctx context.Context, text string, offset int) []Block {
+	var blocks []Block
+	for view := (sourceText{text: text}); ; {
+		blocks = append(blocks, c.viewBlocks(ctx, view, offset)...)
+		next, ok := view.unescape()
+		if !ok {
+			return blocks
+		}
+		view = next
+	}
+}
+
+func (c inspection) viewBlocks(ctx context.Context, view sourceText, offset int) []Block {
+	text := view.text
 	// Hide variable names without shifting the byte offsets of later matches.
 	if strings.Contains(text, "$") {
 		text = reference.ReplaceAllStringFunc(text, func(ref string) string {
@@ -45,17 +56,15 @@ func (c inspection) placeholders(ctx context.Context, text string, offset int) [
 	matches := credential.FindAllStringSubmatchIndex(text, -1)
 	blocks := make([]Block, 0, len(matches))
 	for _, m := range matches {
-		start, end := m[0], m[1]
+		start, end := view.raw(m[0]), view.raw(m[1])
 		hint := c.fields.at(offset + start)
 		contextual := hint.kind != ""
 		if !contextual && m[2] < 0 {
 			continue
 		}
 		if m[2] >= 0 {
-			explicit := hintFor(text[start:end])
-			if c.fields.index[offset+start].kind == "" || explicit.kind == token.PW {
-				hint.kind = explicit.kind
-			}
+			explicit := hintFor(text[m[0]:m[1]])
+			hint.kind = explicit.kind
 			if explicit.service != "" {
 				hint.service = explicit.service
 			}

@@ -65,14 +65,25 @@ func TestOrdinaryArgumentsAndReferencesRemainLiteral(t *testing.T) {
 	for _, text := range []string{
 		"echo ⟦EMAIL:a4c2T⟧ xxx", "echo xxx ⟦EMAIL:a4c2T⟧", "xxx ⟦EMAIL:a4c2T⟧",
 		"echo ${YOUR_API_KEY}", "echo $YOUR_API_KEY", "API_KEY=$YOUR_API_KEY",
-		"echo password xxx", "echo api_key xxx", "client --token ${YOUR_API_KEY}",
+		"client --token ${YOUR_API_KEY}",
 		"client -p 'xxx' --user ⟦EMAIL:a4c2T⟧",
-		"client --pw xxx", "client --pw=xxx", "client --cache-token=xxx", "client --api_key xxx",
 	} {
 		t.Run(text, func(t *testing.T) {
 			got, b := c.Check(t.Context(), exitcheck.Command{}, text)
 			require.Nil(t, b)
 			require.Equal(t, strings.ReplaceAll(text, token.Format(email), "fake@example.invalid"), got.Text)
+		})
+	}
+	for _, text := range []string{
+		"echo password xxx", "echo api_key xxx",
+		"client --pw xxx", "client --pw=xxx", "client --cache-token=xxx", "client --api_key xxx",
+	} {
+		t.Run(text, func(t *testing.T) {
+			got, b := c.Check(t.Context(), exitcheck.Command{}, text)
+			require.Zero(t, got)
+			require.NotNil(t, b)
+			require.Equal(t, exitcheck.Placeholder, b.Reason)
+			require.Equal(t, "xxx", text[b.Start:b.End])
 		})
 	}
 }
@@ -99,15 +110,19 @@ func TestCredentialPositionRestrictsOnlyTheRelevantOccurrence(t *testing.T) {
 	h := token.Format(email)
 	dst := exitcheck.ExternalSend("mail")
 	control := "client --user " + h + " --cache-token=" + h
-	plain, block := c.Check(t.Context(), dst, control)
+	plain, block := c.Check(t.Context(), exitcheck.Command{}, control)
 	require.Nil(t, block)
 	require.Equal(t, "client --user fake@example.invalid --cache-token=fake@example.invalid", plain.Text)
+	denied, block := c.Check(t.Context(), dst, control)
+	require.Zero(t, denied)
+	require.NotNil(t, block)
+	require.Equal(t, exitcheck.Denied, block.Reason)
 
 	input := control + ` --password "` + h + `" --user ` + h + "\nAuthorization: Bearer " + h
 	result, blocks := c.CheckAll(t.Context(), dst, input)
 	require.Zero(t, result)
-	require.Len(t, blocks, 2)
-	for i, start := range []int{len(control + ` --password "`), len(input) - len(h)} {
+	require.Len(t, blocks, 3)
+	for i, start := range []int{len(control) - len(h), len(control + ` --password "`), len(input) - len(h)} {
 		require.Equal(t, exitcheck.Denied, blocks[i].Reason)
 		require.Equal(t, start, blocks[i].Start)
 		require.Equal(t, h, input[start:blocks[i].End])

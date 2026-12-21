@@ -26,12 +26,12 @@ func TestCredentialPositionMatrix(t *testing.T) {
 		{"separate", "client --password {value}", token.PW, nil},
 		{"quotedFlag", `client --password " {value}"`, token.PW, nil},
 		{"tab", "client --api-key\t{value}", token.KEY, nil},
-		{"ordinaryEnv", "TOKEN=$TOKEN mkdir -p {value}", "", nil},
-		{"ordinaryUser", `TOKEN="one two" client --user {value}`, "", nil},
-		{"ordinaryArg", `TOKEN=a client API_KEY={value}`, "", nil},
-		{"ordinaryQuoted", `client "note --password {value}"`, "", nil},
-		{"ordinaryEscape", `PASSWORD=one\ two cp -p {value}`, "", nil},
-		{"ordinaryEmpty", `PASSWORD="" client --user {value}`, "", nil},
+		{"ordinaryEnv", "TOKEN=$TOKEN mkdir -p {value}", token.KEY, nil},
+		{"ordinaryUser", `TOKEN="one two" client --user {value}`, token.KEY, nil},
+		{"ordinaryArg", `TOKEN=a client API_KEY={value}`, token.KEY, nil},
+		{"ordinaryQuoted", `client "note --password {value}"`, token.PW, nil},
+		{"ordinaryEscape", `PASSWORD=one\ two cp -p {value}`, token.PW, nil},
+		{"ordinaryEmpty", `PASSWORD="" client --user {value}`, token.PW, nil},
 	} {
 		for _, n := range []fieldNeighbour{
 			{"alone", "", ""},
@@ -43,18 +43,12 @@ func TestCredentialPositionMatrix(t *testing.T) {
 			line := n.before + form.text + n.after
 			encoded, err := json.Marshal(line)
 			require.NoError(t, err)
-			kind := form.kind
-			// A flag inside a quoted argument is still an indicator. Only
-			// rows with an actual assignment prefix prove it is ordinary.
-			if form.name == "ordinaryQuoted" && n.before == "" {
-				kind = token.PW
-			}
 			for name, text := range map[string]string{
 				"raw": line, "indent": "   " + line, "sequence": "steps:\n  - " + line,
 				"command": `{"command":` + string(encoded) + `}`,
 				"argv":    `{"cmd":["sh","-c",` + string(encoded) + `]}`,
 			} {
-				cases = append(cases, credentialCase{name + "/" + form.name + "/" + n.name, text, kind, nil})
+				cases = append(cases, credentialCase{name + "/" + form.name + "/" + n.name, text, form.kind, nil})
 			}
 		}
 	}
@@ -111,12 +105,12 @@ type fieldNeighbour struct{ name, before, after string }
 func TestOrdinaryCommandBoundaries(t *testing.T) {
 	t.Parallel()
 	runCases(t, []credentialCase{
-		{"quotedMapping", `TOKEN=$TOKEN echo "password: {value}"`, "", nil},
-		{"endOfOptions", `TOKEN=$TOKEN echo -- --password {value}`, "", nil},
+		{"quotedMapping", `TOKEN=$TOKEN echo "password: {value}"`, token.PW, nil},
+		{"endOfOptions", `TOKEN=$TOKEN echo -- --password {value}`, token.PW, nil},
 		{"argvEnd", `["echo","--","--token","{value}"]`, token.KEY, nil},
 		{"notScript", `["echo","-c","API_KEY={value} client"]`, token.KEY, nil},
-		{"argumentBearer", `TOKEN=$TOKEN client --user Bearer {value}`, "", nil},
-		{"emptyPrefix", `TOKEN= client API_KEY={value}`, "", nil},
+		{"argumentBearer", `TOKEN=$TOKEN client --user Bearer {value}`, token.KEY, nil},
+		{"emptyPrefix", `TOKEN= client API_KEY={value}`, token.KEY, nil},
 		{"afterEscapedQuote", `MODE='a\' PASSWORD={value} client`, token.PW, nil},
 	})
 }

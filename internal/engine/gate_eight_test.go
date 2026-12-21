@@ -31,11 +31,11 @@ func TestGateEight(t *testing.T) {
 		{"flagInline", "cli --passwd=", " --quiet", true},
 		{"headerQuoted", "curl -H 'Authorization: Bearer   ", "' https://example.invalid", true},
 		{"headerTab", "Authorization:\tBearer\t", "\r\n", true},
-		{"prose", "Reset the password for ", ".", false},
+		{"prose", "Reset the password for ", ".", true},
 		{"ordinaryCmd", "mkdir -p\t", "", false},
 		{"ordinaryArgv", "[\"cp\",\"-p\",\"", "\",\"backup\"]", false},
-		{"ordinaryEnv", "TOKEN=$TOKEN mkdir -p ", "", false},
-		{"ordinaryUser", "client --user ", " --cache-token=local", false},
+		{"ordinaryEnv", "TOKEN=$TOKEN mkdir -p ", "", true},
+		{"ordinaryUser", "client --user ", " --cache-token=local", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)

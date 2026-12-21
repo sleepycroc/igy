@@ -25,9 +25,9 @@ func TestFirstRefusalUsesSourceOrder(t *testing.T) {
 	input := text + " ⟦EMAIL:a4c2T⟧ YOUR_API_KEY [PW:typo] xxx"
 	got, blocks := c.CheckAll(t.Context(), exitcheck.Command{}, input)
 	require.Zero(t, got)
-	require.Len(t, blocks, 5)
+	require.Len(t, blocks, 6)
 	require.Equal(t, *first, blocks[0])
-	for i, want := range []string{"xxx", "[KEY:typo]", "⟦EMAIL:a4c2T⟧", "YOUR_API_KEY", "[PW:typo]"} {
+	for i, want := range []string{"xxx", "[KEY:typo]", "⟦EMAIL:a4c2T⟧", "YOUR_API_KEY", "[PW:typo]", "xxx"} {
 		require.Equal(t, want, input[blocks[i].Start:blocks[i].End])
 	}
 }

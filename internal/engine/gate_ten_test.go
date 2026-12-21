@@ -29,8 +29,8 @@ func TestTen(t *testing.T) {
 		{"yamlFlow", `{user: dev, password: "`, "\"}\n", true},
 		{"yamlSeq", "items:\n  - password: |\n      ", "\n", true},
 		{"ordinary", "MODE=test cp -p ", " dest", false},
-		{"ordinaryProse", "Reset the password for ", ".", false},
-		{"ordinaryScript", "sh -c 'TOKEN=$TOKEN mkdir -p ", "'", false},
+		{"ordinaryProse", "Reset the password for ", ".", true},
+		{"ordinaryScript", "sh -c 'TOKEN=$TOKEN mkdir -p ", "'", true},
 	})
 }
 
@@ -72,7 +72,7 @@ func TestOperationPolicy(t *testing.T) {
 		{"afterLine", "password: saved\ncontact: ", "", true},
 		{"toolSet", `{"headers":{"Authorization":"Bearer saved"},"to":"`, `"}`, true},
 		{"arraySibling", `{"to":"`, `","cmd":["client","--token","saved"]}`, true},
-		{"ordinaryPrefix", "TOKEN=$TOKEN client --user ", " --token saved", false},
+		{"ordinaryPrefix", "TOKEN=$TOKEN client --user ", " --token saved", true},
 		{"ordinaryHeader", "curl -H 'Accept: text/plain' --user ", "", false},
 		{"prefixScript", "MODE=test sh -ec 'client --password ", "'", true},
 		{"prefixHeader", "MODE=test curl -H'Authorization: Bearer ", "'", true},

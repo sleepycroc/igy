@@ -35,8 +35,8 @@ func TestNine(t *testing.T) {
 		{"headerLong", "curl --header='Authorization: Bearer ", "' https://example.invalid", true},
 		{"headerTab", "curl -H \"Authorization:\tBearer  ", "\" https://example.invalid", true},
 		{"headerLine", "Authorization: bearer\t", "\n", true},
-		{"ordinaryCopy", `TOKEN="x y" cp -p `, " backup", false},
-		{"ordinaryStop", "TOKEN=ok client -- --password ", "", false},
+		{"ordinaryCopy", `TOKEN="x y" cp -p `, " backup", true},
+		{"ordinaryStop", "TOKEN=ok client -- --password ", "", true},
 		{"ordinaryNote", `{"note":"client --password `, `"}`, true},
 	})
 }
@@ -45,8 +45,8 @@ func TestControl9(t *testing.T) {
 	checkOccurrences(t, []occurrence{
 		{"envTight", "DB_PASSWORD =", "\n", true},
 		{"envTrailing", "API_KEY = ", " # config\n", true},
-		{"ordinaryRef", "TOKEN=$TOKEN cp -p ", " backup", false},
-		{"ordinaryRefStop", "TOKEN=$TOKEN client -- --password ", "", false},
+		{"ordinaryRef", "TOKEN=$TOKEN cp -p ", " backup", true},
+		{"ordinaryRefStop", "TOKEN=$TOKEN client -- --password ", "", true},
 	})
 }
 
@@ -113,16 +113,16 @@ func checkOccurrences(t *testing.T, cases []occurrence) {
 			require.NoError(t, f.v.Ignore(ctx, token.EMAIL, address))
 			m, err := f.e.Mask(ctx, "", engine.ModelBound, raw)
 			require.NoError(t, err)
-			switch {
-			case tc.secret:
+			if tc.secret {
 				require.NotContains(t, m.Text, address)
-				require.Len(t, m.Notices, 1)
-			case strings.HasPrefix(raw, "TOKEN=ok "), strings.HasPrefix(raw, `TOKEN="x y"`):
-				// The independent generic key detector protects the prefix
-				// and may include its suffix. Do not require it to be visible.
-				require.NotContains(t, m.Text, strings.Fields(raw)[0])
-				require.NotEmpty(t, m.Notices)
-			default:
+				expected := 1
+				if strings.HasPrefix(raw, `TOKEN="x y"`) {
+					require.NotContains(t, m.Text, "x y")
+					expected = 2
+				}
+				require.NotContains(t, m.Text, "TOKEN=ok ")
+				require.Len(t, m.Notices, expected)
+			} else {
 				require.Equal(t, raw, m.Text)
 				require.Empty(t, m.Notices)
 			}

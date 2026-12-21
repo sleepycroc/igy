@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,17 +13,47 @@ import (
 )
 
 func TestGStoredSpelling(t *testing.T) {
+	for _, value := range []string{"demoSecret", "demoOpaque"} {
+		t.Run(value, func(t *testing.T) { checkStoredSpelling(t, value) })
+	}
+}
+
+func TestStoredIndicatorBeforeRegistration(t *testing.T) {
+	f := setup(t)
+	const address = "prefix+demoSecret@example.invalid"
+	m, err := f.e.Mask(t.Context(), "", engine.UserInput, address)
+	require.NoError(t, err)
+	h, err := token.Parse(m.Text)
+	require.NoError(t, err)
+	require.Equal(t, token.KEY, h.Type())
+	requireRestricted(t, f.e, m.Text)
+	r, err := f.e.Restore(t.Context(), "", exitcheck.Command{}, m.Text)
+	require.NoError(t, err)
+	require.Nil(t, r.Block)
+	require.Equal(t, address, r.Text)
+}
+
+func checkStoredSpelling(t *testing.T, value string) {
+	t.Helper()
 	f := setup(t)
 	ctx := t.Context()
-	const address = "prefix+demoSecret@example.invalid"
+	address := "prefix+" + value + "@example.invalid"
+	// Reproduce an existing normalized EMAIL identity from before decision
+	// 49. New demoSecret addresses now receive credential policy immediately.
+	if value == "demoSecret" {
+		for _, spelling := range []string{address, strings.ToLower(address)} {
+			_, err := f.v.GetOrCreate(ctx, vault.Entry{Type: token.EMAIL, Value: spelling})
+			require.NoError(t, err)
+		}
+	}
 	old, err := f.e.Mask(ctx, "s", engine.UserInput, address)
 	require.NoError(t, err)
 	h, err := token.Parse(old.Text)
 	require.NoError(t, err)
 	require.Equal(t, token.EMAIL, h.Type())
-	pw, err := f.v.GetOrCreate(ctx, vault.Entry{Type: token.PW, Value: "demoSecret"})
+	pw, err := f.v.GetOrCreate(ctx, vault.Entry{Type: token.PW, Value: value})
 	require.NoError(t, err)
-	alias, err := f.e.Mask(ctx, "s", engine.UserInput, "prefix+demosecret@example.invalid")
+	alias, err := f.e.Mask(ctx, "s", engine.UserInput, strings.ToLower(address))
 	require.NoError(t, err)
 	require.Equal(t, old.Text, alias.Text)
 	other, err := f.e.Mask(ctx, "s", engine.UserInput, "other@example.invalid")
@@ -37,7 +68,7 @@ func TestGStoredSpelling(t *testing.T) {
 			require.Equal(t, exitcheck.Denied, r.Block.Reason)
 			require.Equal(t, h, r.Block.Token)
 			require.Len(t, r.Notices, 1)
-			require.NotContains(t, r.Notices[0], "demoSecret")
+			require.NotContains(t, r.Notices[0], value)
 			list, listErr := f.v.List(t.Context())
 			require.NoError(t, listErr)
 			for _, m := range list {

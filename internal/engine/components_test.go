@@ -22,7 +22,8 @@ func TestGOverlap(t *testing.T) {
 		want        token.Type
 	}{
 		{"registered-neighbor", key + "+" + pw + "@example.invalid", token.KEY},
-		{"registered-neighbor-card", card + "+" + pw + "@example.invalid", token.PW},
+		{"registered-neighbor-card", card + "+" + pw + "@example.invalid", token.KEY},
+		{"neutral-neighbor-card", card + "+demoOpaque@example.invalid", token.PW},
 		{"first-seen", key + "@example.invalid", token.KEY},
 		{"first-seen-ignored-outer", key + "@example.invalid", token.KEY},
 		{"prefix-in-email", key + "@example.invalid", token.KEY},
@@ -34,6 +35,9 @@ func TestGOverlap(t *testing.T) {
 			case "registered-neighbor", "registered-neighbor-card":
 				_, err := f.v.GetOrCreate(ctx, vault.Entry{Type: token.PW, Value: pw})
 				require.NoError(t, err)
+			case "neutral-neighbor-card":
+				_, err := f.v.GetOrCreate(ctx, vault.Entry{Type: token.PW, Value: "demoOpaque"})
+				require.NoError(t, err)
 			case "first-seen-ignored-outer":
 				require.NoError(t, f.v.Ignore(ctx, token.EMAIL, tc.input))
 			case "prefix-in-email":
@@ -43,7 +47,7 @@ func TestGOverlap(t *testing.T) {
 			}
 			m, err := f.e.Mask(ctx, "s", engine.UserInput, tc.input)
 			require.NoError(t, err)
-			for _, value := range []string{key, pw, card} {
+			for _, value := range []string{key, pw, card, "demoOpaque"} {
 				require.NotContains(t, m.Text, value)
 				for _, n := range m.Notices {
 					require.NotContains(t, n, value)
