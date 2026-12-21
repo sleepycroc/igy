@@ -15,9 +15,12 @@ import (
 const (
 	passwordPart = `(?:password|passwd|pw)`
 	field        = `(?:[a-z0-9]+[_-])*(?:api[_-]?key|` + passwordPart + `|token|secret|access[_-]?key)(?:[_-]\w+)?`
-	flag         = `(?:^|\s)(?:--` + field + `|(?-i:-p))[ \t]+`
-	position     = `(?:` + flag + `|\bbearer[ \t]+|\b` + field + `["']?\s*[:=]\s*)["']?`
-	template     = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
+	// Short options are command-specific. Do not let the field matcher
+	// restart after a hyphen and reinterpret an unlisted flag as an assignment.
+	flag       = `--(?:password|passwd|api-?key|token|secret|client-secret|access-key)(?:[ \t]+|=)`
+	assignment = field + `["']?\s*[:=]\s*`
+	position   = `(?:^|[^\w-])(?:` + flag + `|bearer[ \t]+|` + assignment + `)["']?`
+	template   = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
 		`\b(?:sk-|ghp_|sk_live_|sk_test_)[a-z0-9_.-]*x{3,}\b)`
 	filler = `(?:x{3,}|changeme|placeholder|replace[_-]?me)\b`
 )
@@ -26,8 +29,8 @@ var (
 	standalone   = regexp.MustCompile(`(?i)^\s*(x{3,})\s*$`)
 	reference    = regexp.MustCompile(`\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`)
 	credential   = regexp.MustCompile(`(?i)` + position + `(` + filler + `|` + template + `)|(` + template + `)`)
-	password     = regexp.MustCompile(`(?:^|[_<-])` + passwordPart + `(?:[_-]|\b)`)
-	providerName = regexp.MustCompile(`(?i)(?:^|[_-])(openai|anthropic|github|stripe|google|aws|slack|gitlab|npm)[_-]`)
+	password     = regexp.MustCompile(`(?:^|[^a-z0-9])` + passwordPart + `(?:[_-]|\b)`)
+	providerName = regexp.MustCompile(`(?:^|[^a-z0-9])(openai|anthropic|github|stripe|google|aws|slack|gitlab|npm)[_-]`)
 )
 
 func (c Checker) placeholder(ctx context.Context, text string) *Block {
@@ -50,7 +53,7 @@ func (c Checker) placeholder(ctx context.Context, text string) *Block {
 	}
 	hint := strings.ToLower(text[m[0]:end])
 	kind := token.KEY
-	if strings.HasPrefix(strings.TrimSpace(hint), "-p") || password.MatchString(hint) {
+	if password.MatchString(hint) {
 		kind = token.PW
 	}
 	b := c.suggest(ctx, kind, provider(hint))
@@ -84,7 +87,7 @@ func provider(hint string) string {
 	case strings.Contains(hint, "sk-"):
 		return "openai"
 	}
-	if m := providerName.FindStringSubmatch(strings.TrimLeft(hint, "<")); m != nil {
+	if m := providerName.FindStringSubmatch(hint); m != nil {
 		return m[1]
 	}
 	return ""

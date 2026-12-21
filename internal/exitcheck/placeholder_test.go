@@ -24,9 +24,21 @@ func TestCredentialPositionsBlockWholeCommand(t *testing.T) {
 		want token.Token
 	}{
 		{"client --password xxx --user ⟦EMAIL:a4c2T⟧", pw},
-		{"client -p 'xxx' --user ⟦EMAIL:a4c2T⟧", pw},
+		{"client --password=xxx", pw},
+		{"client --passwd 'xxx'", pw},
+		{"client --passwd=xxx", pw},
 		{"client --api-key xxx --user ⟦EMAIL:a4c2T⟧", key},
+		{"client --api-key=xxx", key},
+		{"client --apikey xxx", key},
+		{"client --apikey=xxx", key},
 		{"client --user ⟦EMAIL:a4c2T⟧ --token xxx", key},
+		{"client --token=xxx", key},
+		{"client --secret xxx", key},
+		{"client --secret=xxx", key},
+		{"client --client-secret xxx", key},
+		{"client --client-secret=xxx", key},
+		{"client --access-key xxx", key},
+		{"client --access-key=xxx", key},
 		{"{\"api_key\":\n  \"xxx\",\"user\":\"⟦EMAIL:a4c2T⟧\"}", key},
 		{"DB_PASSWORD_PROD=xxx", pw},
 		{"DB_PASSWD_TEST=xxx", pw},
@@ -54,11 +66,28 @@ func TestOrdinaryArgumentsAndReferencesRemainLiteral(t *testing.T) {
 		"echo ⟦EMAIL:a4c2T⟧ xxx", "echo xxx ⟦EMAIL:a4c2T⟧", "xxx ⟦EMAIL:a4c2T⟧",
 		"echo ${YOUR_API_KEY}", "echo $YOUR_API_KEY", "API_KEY=$YOUR_API_KEY",
 		"echo password xxx", "echo api_key xxx", "client --token ${YOUR_API_KEY}",
+		"client -p 'xxx' --user ⟦EMAIL:a4c2T⟧",
+		"client --pw xxx", "client --pw=xxx", "client --cache-token=xxx", "client --api_key xxx",
 	} {
 		t.Run(text, func(t *testing.T) {
 			got, b := c.Check(t.Context(), exitcheck.Command{}, text)
 			require.Nil(t, b)
 			require.Equal(t, strings.ReplaceAll(text, token.Format(email), "fake@example.invalid"), got.Text)
+		})
+	}
+}
+
+func TestShortOptionsDoNotImplyPasswords(t *testing.T) {
+	t.Parallel()
+	pw := handle(t, token.PW, "")
+	c := exitcheck.Checker{Resolver: vault{pw: exitcheck.Value("fake-pw")}}
+	for _, text := range []string{
+		"mkdir -p xxx", "echo -p xxx", "cp -p placeholder backup", `git commit -m "support -p xxx"`,
+	} {
+		t.Run(text, func(t *testing.T) {
+			got, b := c.Check(t.Context(), exitcheck.Command{}, text)
+			require.Nil(t, b)
+			require.Equal(t, exitcheck.Result{Text: text}, got)
 		})
 	}
 }
