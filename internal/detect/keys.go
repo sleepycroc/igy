@@ -31,8 +31,22 @@ var (
 	assignment  = regexp.MustCompile(`^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=`)
 	secretName  = regexp.MustCompile(`(?i)(^|_)(?:api_?key|key|token|secret|password|passwd)(?:_|$)`)
 	placeholder = regexp.MustCompile(`(?i)^(?:your[_-].*|x+|<[^>]*>|change_?me|example|placeholder|replace_?me|\*+)$`)
-	reference   = regexp.MustCompile(`\$\{\w+\}|\B\$\w+|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
+	reference   = regexp.MustCompile(`\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
 )
+
+func (s *scan) referenceCandidate(m candidate) bool {
+	if m.rank != generic {
+		return m.Type == Key
+	}
+	// Single-quoted assignments contain literal dollars. Keep whole
+	// placeholders visible, but don't drop a literal containing a substring
+	// that would expand in an unquoted assignment.
+	if m.Start > 0 && s.text[m.Start-1] == '\'' {
+		value := s.text[m.Start:m.End]
+		return reference.FindString(value) == value
+	}
+	return true
+}
 
 func (s *scan) keys() {
 	for _, m := range privateKey.FindAllStringSubmatchIndex(s.text, -1) {

@@ -77,15 +77,13 @@ func Detect(text string, opts Options) []Finding {
 	s.keys()
 	s.personal()
 	s.registered()
-	if strings.ContainsAny(text, "$<") || strings.Contains(text, "⟦") {
-		s.exclude(reference, func(m candidate) bool {
-			return m.Type == Key || m.Type == Password && m.rank == generic
-		})
+	if strings.ContainsAny(text, "$%<") || strings.Contains(text, "⟦") {
+		s.exclude(reference, s.referenceCandidate)
 	}
 	return s.resolve()
 }
 
-// Exclude only candidates intersecting a protected span. The regex returns
+// Heuristics must never suppress registered values. The regex returns
 // ordered, disjoint spans, so the first one ending after Start suffices.
 func (s *scan) exclude(pattern *regexp.Regexp, applies func(candidate) bool) {
 	if len(s.matches) == 0 {
@@ -96,13 +94,18 @@ func (s *scan) exclude(pattern *regexp.Regexp, applies func(candidate) bool) {
 		return
 	}
 	s.matches = slices.DeleteFunc(s.matches, func(m candidate) bool {
-		if !applies(m) {
+		if m.rank == registered || !applies(m) {
 			return false
 		}
 		i, _ := slices.BinarySearchFunc(spans, m.Start+1, func(bounds []int, start int) int {
 			return cmp.Compare(bounds[1], start)
 		})
-		return i < len(spans) && spans[i][0] < m.End
+		if i == len(spans) || spans[i][0] >= m.End {
+			return false
+		}
+		// A generic assignment can contain an expansion. A specific match
+		// must itself be inside the protected token, not merely touch it.
+		return m.rank == generic || spans[i][0] <= m.Start && m.End <= spans[i][1]
 	})
 }
 
