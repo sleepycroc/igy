@@ -12,8 +12,8 @@ import (
 	"github.com/sleepycroc/igy/internal/config"
 )
 
-// ErrChanged protects edits made outside igy since setup.
-var ErrChanged = errors.New("harness config changed; reconcile it with the igy backup before retrying")
+// ErrChanged protects edits and redirected targets since setup.
+var ErrChanged = errors.New("harness config or target identity changed; restore the original target and retry")
 
 // Routing binds setup and status to the same D39 decision.
 func Routing(cfg config.Config, p Profile) (Route, error) {
@@ -38,9 +38,13 @@ type Setup struct {
 }
 
 type backup struct {
-	Original  File
-	Installed [sha256.Size]byte
-	Mode      os.FileMode
+	Restoring  *fileID
+	Path       string
+	Target     binding
+	Installed  fileID
+	Original   image
+	Digest     [sha256.Size]byte
+	Installing bool
 }
 
 func (s Setup) journal() string {
@@ -62,27 +66,42 @@ func (s Setup) load() ([]backup, error) {
 	return saved, nil
 }
 
-func snapshot(path string) (backup, error) {
-	b := backup{Original: File{Path: path}}
-	if !filepath.IsAbs(path) {
-		return b, os.ErrInvalid
-	}
-	stat, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return b, nil
-	}
+func (s Setup) save(saved []backup, replace bool) error {
+	raw, err := json.Marshal(saved)
 	if err != nil {
-		return b, err
+		return err
 	}
-	if !stat.Mode().IsRegular() {
-		return b, os.ErrInvalid
-	}
-	b.Mode = stat.Mode().Perm()
-	b.Original.Data, err = os.ReadFile(path)
-	return b, err
+	return publish(s.journal(), raw, replace)
 }
 
-// Connected checks the actual files, not merely the existence of a backup.
+func (a image) matches(b image) bool {
+	return a.ID == b.ID && bytes.Equal(a.Data, b.Data)
+}
+
+func (b backup) installed(current image) bool {
+	return current.Data != nil && current.ID == b.Installed && sha256.Sum256(current.Data) == b.Digest
+}
+
+func (b backup) original(current image) bool {
+	if b.Original.matches(current) {
+		return true
+	}
+	return b.Restoring != nil && *b.Restoring == current.ID && bytes.Equal(b.Original.Data, current.Data)
+}
+
+func (s Setup) render(b backup) ([]byte, error) {
+	file := File{Path: b.Path, Data: bytes.Clone(b.Original.Data)}
+	data, err := s.Harness.Configure(file, s.Route)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return nil, ErrDisconnected
+	}
+	return data, nil
+}
+
+// Connected verifies both physical identity and the current routing configuration.
 func (s Setup) Connected() (bool, error) {
 	saved, err := s.load()
 	if err != nil || saved == nil {
@@ -92,25 +111,29 @@ func (s Setup) Connected() (bool, error) {
 	if err != nil || len(paths) != len(saved) {
 		return false, err
 	}
-	for i, path := range paths {
-		current, readErr := snapshot(path)
-		if readErr != nil {
-			return false, readErr
-		}
-		data := current.Original.Data
-		if path != saved[i].Original.Path || data == nil || sha256.Sum256(data) != saved[i].Installed {
+	for i, b := range saved {
+		t, openErr := openTarget(paths[i], false, false)
+		if errors.Is(openErr, ErrChanged) {
 			return false, nil
 		}
-		want, renderErr := s.Harness.Configure(saved[i].Original, s.Route)
-		if renderErr != nil || !bytes.Equal(data, want) {
+		if openErr != nil {
+			return false, openErr
+		}
+		if err = t.close(); err != nil {
+			return false, err
+		}
+		if b.Path != paths[i] || b.Target != t.binding || !b.installed(t.current) {
+			return false, nil
+		}
+		want, renderErr := s.render(b)
+		if renderErr != nil || !bytes.Equal(t.current.Data, want) {
 			return false, renderErr
 		}
 	}
 	return true, nil
 }
 
-// Apply prepares every file before publishing any. Removal only restores a
-// known installed image, never arbitrary paths or edits from the journal.
+// Apply pins and validates every target before staging any private data.
 func (s Setup) Apply(ctx context.Context, remove, dryRun bool) error {
 	p := s.Harness.Profile()
 	if !remove && p.Restore == Hook && !p.canBlockTools() {
@@ -120,112 +143,70 @@ func (s Setup) Apply(ctx context.Context, remove, dryRun bool) error {
 	if err != nil || (remove && saved == nil) {
 		return err
 	}
-	changes, err := s.prepare(saved, remove, dryRun)
-	if err != nil || dryRun {
-		return err
-	}
-	return s.commit(ctx, changes, remove)
+	plan := installation{saved: saved, fresh: saved == nil, remove: remove}
+	return plan.run(ctx, s, dryRun)
 }
 
-func (s Setup) prepare(saved []backup, remove, dryRun bool) ([]backup, error) {
+func (plan installation) run(ctx context.Context, s Setup, dryRun bool) (err error) {
 	paths, err := s.Harness.ConfigPaths()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	fresh := saved == nil
-	if fresh {
-		saved = make([]backup, len(paths))
+	if plan.fresh {
+		plan.saved = make([]backup, len(paths))
 	}
-	if len(paths) == 0 || len(saved) != len(paths) {
-		return nil, ErrChanged
+	if len(paths) == 0 || len(plan.saved) != len(paths) {
+		return ErrChanged
 	}
-	changes := make([]backup, 0, len(paths))
+	plan.changes = make([]change, 0, len(paths))
 	for i, path := range paths {
-		current, readErr := snapshot(path)
-		if readErr != nil {
-			return nil, readErr
+		t, openErr := openTarget(path, plan.fresh, dryRun)
+		if openErr != nil {
+			return openErr
 		}
-		if fresh {
-			saved[i] = current
+		defer func() { err = errors.Join(err, t.close()) }()
+		if plan.fresh {
+			plan.saved[i] = backup{
+				Path: path, Target: t.binding, Original: t.current, Installing: true,
+				Installed: t.current.ID, Digest: sha256.Sum256(t.current.Data),
+			}
 		}
-		next, planErr := s.plan(&saved[i], current, remove)
+		b := &plan.saved[i]
+		if b.Path != path || b.Target != t.binding {
+			return ErrChanged
+		}
+		next, planErr := s.plan(*b, t.current, plan.remove)
 		if planErr != nil {
-			return nil, planErr
+			return planErr
 		}
-		if !same(current, next) {
-			changes = append(changes, next)
+		if (next.Data == nil) != (t.current.Data == nil) || !bytes.Equal(next.Data, t.current.Data) {
+			plan.changes = append(plan.changes, change{t, b, next})
 		}
 	}
-	if fresh && !dryRun {
-		return changes, s.save(saved)
+	if dryRun {
+		return nil
 	}
-	return changes, nil
+	return plan.commit(ctx, s)
 }
 
-func (s Setup) save(saved []backup) error {
-	raw, err := json.Marshal(saved)
-	if err != nil {
-		return err
-	}
-	return publish(s.journal(), raw, false)
-}
-
-func (s Setup) commit(ctx context.Context, changes []backup, remove bool) error {
-	for _, change := range changes {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := change.write(); err != nil {
-			return err
-		}
+func (s Setup) plan(b backup, current image, remove bool) (image, error) {
+	installed := b.installed(current)
+	pending := b.Installing || remove && b.Restoring != nil
+	if !installed && (!pending || !b.original(current)) {
+		return image{}, ErrChanged
 	}
 	if remove {
-		return os.Remove(s.journal())
+		return b.Original, nil
 	}
-	return nil
-}
-
-func same(a, b backup) bool {
-	x, y := a.Original.Data, b.Original.Data
-	return (x == nil) == (y == nil) && bytes.Equal(x, y)
-}
-
-func (s Setup) plan(saved *backup, current backup, remove bool) (backup, error) {
-	data := current.Original.Data
-	installed := data != nil && sha256.Sum256(data) == saved.Installed
-	if saved.Original.Path != current.Original.Path || (!installed && !same(current, *saved)) {
-		return backup{}, ErrChanged
+	if b.Restoring != nil {
+		return image{}, ErrChanged
 	}
-	if remove {
-		return *saved, nil
-	}
-	original := saved.Original
-	original.Data = bytes.Clone(original.Data)
-	rendered, err := s.Harness.Configure(original, s.Route)
+	rendered, err := s.render(b)
 	if err != nil {
-		return backup{}, err
+		return image{}, err
 	}
-	if rendered == nil {
-		return backup{}, ErrDisconnected
+	if !b.Installing && sha256.Sum256(rendered) != b.Digest {
+		return image{}, ErrChanged
 	}
-	digest := sha256.Sum256(rendered)
-	if saved.Installed != [sha256.Size]byte{} && saved.Installed != digest {
-		return backup{}, ErrChanged
-	}
-	saved.Installed = digest
-	return backup{Original: File{Path: original.Path, Data: rendered}, Mode: 0o600}, nil
-}
-
-func (b backup) write() error {
-	f := b.Original
-	if f.Data == nil {
-		return os.Remove(f.Path)
-	}
-	if err := publish(f.Path, f.Data, true); err != nil {
-		return err
-	}
-	if b.Mode != 0o600 {
-		return os.Chmod(f.Path, b.Mode.Perm())
-	}
-	return nil
+	return image{Data: rendered, Mode: 0o600}, nil
 }
