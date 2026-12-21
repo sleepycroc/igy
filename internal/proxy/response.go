@@ -61,6 +61,13 @@ func (x *exchange) chatMessage(ctx context.Context, choice, msg object) {
 	if s, ok := msg["content"].(string); ok {
 		msg["content"] = x.display(ctx, s)
 	}
+	// JSON and the assembled last SSE delta share this boundary. A parseable
+	// prefix does not make a filtered or truncated generation executable.
+	if x.mode == Restore && !normalFinish(choice) && (msg["tool_calls"] != nil || msg["function_call"] != nil) {
+		delete(msg, "tool_calls")
+		delete(msg, "function_call")
+		x.notice("[igy] blocked: unfinished tool call. Retry the complete call.")
+	}
 	calls := list(msg["tool_calls"])
 	kept := make([]any, 0, len(calls))
 	lines := x.visible
@@ -94,6 +101,15 @@ func (x *exchange) chatMessage(ctx context.Context, choice, msg object) {
 	}
 	if len(lines) > 0 {
 		msg["content"] = appendLines(str(msg["content"]), lines)
+	}
+}
+
+func normalFinish(choice object) bool {
+	switch choice["finish_reason"] {
+	case nil, "stop", "tool_calls", "function_call":
+		return true
+	default:
+		return false
 	}
 }
 
