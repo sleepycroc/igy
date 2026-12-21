@@ -66,8 +66,8 @@ func TestStructureNeverFormsSavedValues(t *testing.T) {
 		`[42]`, `{"v":42}`, `{"a":{},"n":[1, 2],"s":"x"}`, `[{"k":"v"},[3]]`, `[42,""]`, `{"":42}`,
 		`{"v":"[42,\"\"]"}`,
 	}
-	for _, saved := range []string{`["`, `:"`, `"`, `[`, `{}`, `,`, `]`, ` `, `":`, `""`} {
-		for _, path := range []string{anth, chat, resp} {
+	for i, saved := range []string{`["`, `:"`, `"`, `[`, `{}`, `,`, `]`, ` `, `":`, `""`} {
+		for _, path := range corpusPaths(i) {
 			t.Run(path+saved, func(t *testing.T) {
 				f := setup(t)
 				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: saved})
@@ -135,7 +135,7 @@ func TestEscapeSpelledSavedValueNeverForwarded(t *testing.T) {
 		for _, inner := range []string{`{"t":"%s","n":1}`, `{"t":"%s"}`, `[1,"%s"]`, `{"%s":1}`} {
 			doc := fmt.Sprintf(inner, saved)
 			for depth := 1; depth <= 4; depth++ {
-				for _, path := range []string{anth, chat, resp} {
+				for _, path := range corpusPaths(depth) {
 					t.Run(fmt.Sprint(path, saved, inner, depth), func(t *testing.T) {
 						f := setup(t)
 						_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: saved})
@@ -231,11 +231,11 @@ func TestSplitAndMergeRefused(t *testing.T) {
 		{`{"fakeBreeze":1,"\u0066akeBreeze":{"ok":true},"%66akeBreeze":3}`, []string{`"fakeBreeze"`, "fakeBreeze"}},
 		{`{"4\u0032":1,"42":{"ok":true},"\"42\"":3}`, []string{`"42"`}},
 	}
-	for _, c := range cases {
+	for i, c := range cases {
 		doc := c.doc
 		for depth := range 3 {
 			for _, repeat := range []int{1, 2} {
-				for _, path := range []string{anth, chat, resp} {
+				for _, path := range corpusPaths(i + depth + repeat) {
 					t.Run(fmt.Sprint(path, depth, repeat, c.doc), func(t *testing.T) {
 						f := setup(t)
 						for _, saved := range c.saved {

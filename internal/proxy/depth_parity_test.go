@@ -267,6 +267,11 @@ func TestDocumentDepthParity(t *testing.T) {
 	for i, group := range groups {
 		require.Equal(t, group.Inputs, stored[i].Inputs)
 		require.Equal(t, group.Twins, stored[i].Twins)
+		// Groups go value set by value set, six mode and API pairs each; the
+		// default run keeps one pair per value set, rotating.
+		if !fullCorpus && i%6 != i/6%6 {
+			continue
+		}
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			t.Parallel()
 			for j, got := range group.wire(group.Inputs).capture(t, cfg) {

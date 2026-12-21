@@ -110,7 +110,8 @@ func TestStringWireParity(t *testing.T) {
 	var groups []wireGroup
 	require.NoError(t, json.Unmarshal(data, &groups))
 	require.NotEmpty(t, groups)
-	for i, group := range groups {
+	for _, i := range wireSample(groups) {
+		group := groups[i]
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			t.Parallel()
 			for j, got := range group.capture(t, cfg) {
@@ -118,6 +119,45 @@ func TestStringWireParity(t *testing.T) {
 			}
 		})
 	}
+}
+
+// corpusSize is full under the golden tag and sample otherwise.
+func corpusSize(full, sample int) int {
+	if fullCorpus {
+		return full
+	}
+	return sample
+}
+
+// corpusPaths is every API under the golden tag, otherwise the one at turn
+// i, rotating.
+func corpusPaths(i int) []string {
+	paths := []string{anth, chat, resp}
+	if fullCorpus {
+		return paths
+	}
+	return paths[i%3 : i%3+1]
+}
+
+// wireSample lists the groups to run: all of them under the golden tag,
+// otherwise the smallest group of every distinct set of saved values.
+func wireSample(groups []wireGroup) []int {
+	picked := make([]int, 0, len(groups))
+	slot := make(map[string]int)
+	for i, group := range groups {
+		key := fmt.Sprint(group.Values)
+		at, seen := slot[key]
+		switch {
+		case fullCorpus:
+			picked = append(picked, i)
+		case !seen:
+			slot[key] = len(picked)
+			picked = append(picked, i)
+		case len(group.Rows) < len(groups[picked[at]].Rows):
+			picked[at] = i
+		}
+	}
+	return picked
 }
 
 // stringPropertyGroups generates string-only conversations from a fixed
@@ -161,7 +201,12 @@ func TestStringParityProperty(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &recorded))
 	groups := stringPropertyGroups()
 	require.Len(t, recorded, len(groups))
+	half := len(groups) / 2
 	for i, group := range groups {
+		// The default run keeps one mode per middle, alternating.
+		if !fullCorpus && i/half != i%half%2 {
+			continue
+		}
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, recorded[i].Values, group.Values)

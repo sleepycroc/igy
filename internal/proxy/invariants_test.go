@@ -89,7 +89,7 @@ func TestUnchangedRequestsProperty(t *testing.T) {
 	punctuation := []string{"", "[", `["`, "{}", ",", `"`, `":`, "]"}
 	for _, saved := range punctuation {
 		for _, path := range []string{anth, chat, resp} {
-			docs := g.documentsWithout(saved, 40)
+			docs := g.documentsWithout(saved, corpusSize(40, 4))
 			t.Run(path+saved, func(t *testing.T) {
 				f := setup(t)
 				if saved != "" {
@@ -179,7 +179,7 @@ func TestNumericTextProperty(t *testing.T) {
 	rng := rand.New(rand.NewPCG(49, 11))
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 		for _, path := range []string{anth, chat, resp} {
-			for range 4 {
+			for range corpusSize(4, 1) {
 				digits := strconv.Itoa(1000 + rng.IntN(9000))
 				var escaped strings.Builder
 				for _, c := range digits {

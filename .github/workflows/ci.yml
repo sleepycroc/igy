@@ -31,6 +31,19 @@ jobs:
       - run: make check
       - run: go test -tags e2e ./e2e/...
 
+  golden:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - run: make check-golden
+
   check-macos:
     # The self-hosted Mac runs only code from this repository's own branches, never from forks.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository

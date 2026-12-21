@@ -23,14 +23,18 @@ func TestNumericHistoryProperty(t *testing.T) {
 	rng := rand.New(rand.NewPCG(49, 52))
 	fillers := []string{`"x[]y"`, `"{}"`, `"%25%5B"`, `"a\"b"`, `"\u005b\\"`, `"\uD83D\uDE80"`}
 	spaces := []string{" ", "\t", "\n", "\r\n", "\r", ""}
-	for _, kind := range []token.Type{token.KEY, token.PW, token.PHONE, token.EMAIL, token.RRN, token.CARD, token.NAME} {
-		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
-			for _, path := range []string{anth, chat, resp} {
+	for k, kind := range []token.Type{token.KEY, token.PW, token.PHONE, token.EMAIL, token.RRN, token.CARD, token.NAME} {
+		for m, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+			for p, path := range []string{anth, chat, resp} {
 				digits := strconv.Itoa(10000000 + rng.IntN(90000000))
 				control := fmt.Sprintf("%d.00e-%d", 1701011000000+rng.IntN(99999), 1+rng.IntN(9))
 				space := spaces[rng.IntN(len(spaces))]
 				filler := fillers[rng.IntN(len(fillers))]
 				root := fieldName(rng)
+				// The default run keeps one mode and API pair per kind, rotating.
+				if !fullCorpus && m*3+p != k%6 {
+					continue
+				}
 				t.Run(string(kind)+"/"+string(mode)+path, func(t *testing.T) {
 					f := setup(t)
 					handle, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: kind, Value: digits})
