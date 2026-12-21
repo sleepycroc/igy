@@ -7,17 +7,25 @@ import (
 )
 
 const (
-	local = `[a-z0-9_%+-]+`
+	// Apostrophes inside atoms belong to the address, unlike surrounding
+	// quotes. Reserve '=' for assignments such as EMAIL=user@example.org.
+	atom  = "[a-z0-9!#$%&*+/?^_`{|}~-]+"
+	local = atom + `(?:'+` + atom + `)*`
 	host  = `[a-z0-9](?:[a-z0-9-]*[a-z0-9])?`
 )
 
 var (
-	emailPattern  = regexp.MustCompile(`(?i)` + local + `(?:\.` + local + `)*@(?:` + host + `\.)+[a-z]{2,}\b`)
-	koreanPhone   = regexp.MustCompile(`\b0(?:1[016789]|2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)[ .-]?\d{3,4}[ .-]?\d{4}\b`)
+	emailPattern = regexp.MustCompile(`(?i)` + local + `(?:\.` + local + `)*@(?:` + host + `\.)+[a-z]{2,}\b`)
+	koreanPhone  = regexp.MustCompile(`(?:\b0|\+8[ .-]?2[ .-]?)` +
+		`(?:1[016789]|2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)[ .-]?\d{3,4}[ .-]?\d{4}\b`)
 	international = regexp.MustCompile(`\+[1-9](?:[ .-]?\d){6,14}\b`)
 	rrnPattern    = regexp.MustCompile(`\b\d{6}[- ]?[1-4]\d{6}\b`)
 	digitGroup    = regexp.MustCompile(`\b\d+\b`)
-	separators    = strings.NewReplacer("-", "", " ", "", ".", "")
+	uuid          = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
+	// Require alphabetic context before a possible embedded number: a
+	// slash separating two all-numeric phone numbers is not enough.
+	base64Run  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+/]{3,}[+/][A-Za-z0-9+/]{7,}={0,2}`)
+	separators = strings.NewReplacer("-", "", " ", "", ".", "")
 )
 
 func (s *scan) personal() {
@@ -33,13 +41,10 @@ func (s *scan) personal() {
 	}
 	for _, m := range international.FindAllStringIndex(s.text, -1) {
 		digits := separators.Replace(s.text[m[0]:m[1]])
-		if strings.HasPrefix(digits, "+82") {
-			national := "0" + digits[3:]
-			if koreanPhone.FindString(national) != national {
-				continue
-			}
+		// Only the national grammar can decide where a +82 number ends.
+		if !strings.HasPrefix(digits, "+82") {
+			s.add(Phone, span{m[0], m[1]}, specific)
 		}
-		s.add(Phone, span{m[0], m[1]}, specific)
 	}
 	for _, m := range rrnPattern.FindAllStringIndex(s.text, -1) {
 		digits := separators.Replace(s.text[m[0]:m[1]])
@@ -54,6 +59,18 @@ func (s *scan) personal() {
 		}
 	}
 	s.cards()
+	// Word boundaries already exclude digits within contiguous hex. Dashes
+	// in UUIDs and the Base64 alphabet's + and / create false boundaries.
+	if strings.Contains(s.text, "-") {
+		s.exclude(uuid, numeric)
+	}
+	if strings.ContainsAny(s.text, "+/") {
+		s.exclude(base64Run, numeric)
+	}
+}
+
+func numeric(m candidate) bool {
+	return m.Type == Phone || m.Type == Card || m.Type == RRN
 }
 
 // A separator can also separate two independent numbers. Test every
