@@ -52,12 +52,7 @@ func TestPasteModeSurvivesOutputPressure(t *testing.T) {
 	require.NoError(t, readable(m))
 	screen += terminalBytes(t, m, 100)
 	require.True(t, strings.HasSuffix(screen, "PROMPT"))
-	// Emulate the terminal: only bracket the paste if actually enabled.
-	data := fakeKey
-	if strings.LastIndex(screen, outerOn) > strings.LastIndex(screen, outerOff) {
-		data = pasteStart + data + pasteEnd
-	}
-	_, err = io.WriteString(m, data+"\n")
+	_, err = io.WriteString(m, terminalPaste(screen)+"\n")
 	require.NoError(t, err)
 	result := <-done
 	require.NoError(t, result.err)

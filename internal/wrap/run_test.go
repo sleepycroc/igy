@@ -183,10 +183,12 @@ func TestSplitModeRequestsKeepPastePairsBalanced(t *testing.T) {
 	r, _ := runnerFixture(t)
 	var child, screen bytes.Buffer
 	stream := inputStream{runner: r, dest: &child}
-	filter := pasteFilter{requested: &stream.requested}
+	filter := pasteFilter{requested: &stream.requested, ownsTerminal: true}
 	output := func(text string) {
 		for _, b := range []byte(text) {
-			_, err := screen.Write(filter.filter([]byte{b}))
+			visible, err := filter.filter([]byte{b})
+			require.NoError(t, err)
+			_, err = screen.Write(visible)
 			require.NoError(t, err)
 		}
 	}
