@@ -22,27 +22,46 @@ func TestToolResultJSONStringsAreMasked(t *testing.T) {
 				f := setup(t)
 				h := quotedPassword(t, f)
 				doc := fmt.Sprintf(`{"stdout":%q,"map":{%q:"ok"}}`, quoted, quoted)
-				sent, _ := f.post(exchange{path: path, body: fmt.Sprintf(body, doc), mode: mode, reply: `{}`})
-				var wire struct {
-					Messages []struct{ Content json.RawMessage }
-					Input    []struct{ Output string }
+				pretty := fmt.Sprintf("{\n  \"stdout\" : %q,\n  \"map\" : {\n    %q : \"ok\"\n  }\n}", quoted, quoted)
+				for _, tc := range []struct{ name, prefix, record, suffix string }{
+					{"single", "", doc, ""},
+					{"pretty", " \n\t", pretty, "  \r\n"},
+					{"records", "", doc, "\n{\"exit\":0}"},
+					{"logs", "start\r\n  ", doc, "\t\r\nend"},
+					{"mixed", "log\n", pretty, "\n{\"exit\":0}\nend"},
+					{"second", "{\"exit\":0}\r\n\t", pretty, "  \nend"},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						sent, _ := f.post(exchange{path: path, body: fmt.Sprintf(body, tc.prefix+tc.record+tc.suffix), mode: mode, reply: `{}`})
+						text, _, _ := strings.Cut(resultText(t, path, sent), "\n[igy]")
+						require.True(t, strings.HasPrefix(text, tc.prefix), text)
+						require.True(t, strings.HasSuffix(text, tc.suffix), text)
+						require.JSONEq(t, fmt.Sprintf(`{"stdout":%q,"map":{%q:"ok"}}`, h, h), strings.TrimSuffix(strings.TrimPrefix(text, tc.prefix), tc.suffix))
+					})
 				}
-				require.NoError(t, json.Unmarshal([]byte(sent), &wire))
-				var text string
-				switch path {
-				case anth:
-					var blocks []struct{ Content string }
-					require.NoError(t, json.Unmarshal(wire.Messages[0].Content, &blocks))
-					text = blocks[0].Content
-				case chat:
-					require.NoError(t, json.Unmarshal(wire.Messages[1].Content, &text))
-				case resp:
-					text = wire.Input[0].Output
-				}
-				first, _, _ := strings.Cut(text, "\n")
-				require.JSONEq(t, fmt.Sprintf(`{"stdout":%q,"map":{%q:"ok"}}`, h, h), first)
 			})
 		}
+	}
+}
+
+func resultText(t *testing.T, path, sent string) string {
+	t.Helper()
+	var wire struct {
+		Messages []struct{ Content json.RawMessage }
+		Input    []struct{ Output string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(sent), &wire))
+	switch path {
+	case anth:
+		var blocks []struct{ Content string }
+		require.NoError(t, json.Unmarshal(wire.Messages[0].Content, &blocks))
+		return blocks[0].Content
+	case chat:
+		var text string
+		require.NoError(t, json.Unmarshal(wire.Messages[1].Content, &text))
+		return text
+	default:
+		return wire.Input[0].Output
 	}
 }
 
