@@ -56,7 +56,8 @@ func TestRejectedPasteDoesNotReachChildOrRestoredTerminal(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", "stty raw -echo; printf ready; exec cat"})
+		// Read the two markers and the eleven bytes of subsequent typing.
+		_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", "stty raw -echo; printf ready; exec dd bs=1 count=23 2>/dev/null"})
 		done <- runErr
 	}()
 	await := func(ch <-chan struct{}) {
@@ -72,15 +73,16 @@ func TestRejectedPasteDoesNotReachChildOrRestoredTerminal(t *testing.T) {
 	_, err = io.WriteString(master, pasteStart+strings.Repeat("a", 33))
 	require.NoError(t, err)
 	await(notices.ready)
-	_, err = io.WriteString(master, fakeKey+pasteEnd+"\n")
+	const keys = "다음\x1b[A\x01\r"
+	_, err = io.WriteString(master, fakeKey+pasteEnd+keys)
 	require.NoError(t, err)
 	select {
 	case err = <-done:
-		require.ErrorIs(t, err, errInputLimit)
+		require.NoError(t, err)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	require.NotContains(t, out.String(), fakeKey)
+	require.Equal(t, "ready"+pasteStart+pasteEnd+keys, out.String())
 	require.NotContains(t, notices.String(), fakeKey)
 	// The first new canonical line and its echo must contain only new
 	// input, not queued rejected bytes or a re-echoed paste suffix.

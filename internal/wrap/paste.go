@@ -87,7 +87,9 @@ func (s *inputStream) closePaste(ctx context.Context) error {
 		_, err = io.WriteString(s.dest, text+pasteEnd)
 		return err
 	case rejected:
-		return errInputLimit
+		// Balance the forwarded opener and resume typing in this same read.
+		_, err := io.WriteString(s.dest, pasteEnd)
+		return err
 	case cancelled, typing:
 		return nil
 	}

@@ -27,8 +27,9 @@ func TestOversizePasteDiscardsThroughClosingMarker(t *testing.T) {
 	}
 	require.NoError(t, stream.write(ctx, []byte("over limit")))
 	require.NoError(t, stream.write(ctx, []byte("later bytes"+pasteEnd[:4])))
-	require.ErrorIs(t, stream.write(ctx, []byte(pasteEnd[4:])), errInputLimit)
-	require.Equal(t, pasteStart, dst.String())
+	require.NoError(t, stream.write(ctx, []byte(pasteEnd[4:])))
+	require.NoError(t, stream.write(ctx, []byte("다음\x1b[A\x01")))
+	require.Equal(t, pasteStart+pasteEnd+"다음\x1b[A\x01", dst.String())
 	require.NotEmpty(t, notices.String())
 }
 
