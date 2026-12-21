@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // JSONNumber recognizes a complete numeric token without converting it
@@ -14,23 +15,34 @@ func JSONNumber(text string) bool {
 	return text != "" && (text[0] == '-' || text[0] >= '0' && text[0] <= '9') && json.Valid([]byte(text))
 }
 
-// Locate complete scalar slots even in JSON embedded in logs. The JSON
-// decoder, not an identifier pattern, decides whether a token is a number.
-const jsonSpace = `(?:[ \t\r\n]|\\+[trn])*`
+var numberRun = regexp.MustCompile(`-?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?`)
 
-var scalarSlot = regexp.MustCompile(`(?:^|[\[:,])` + jsonSpace + `(-?[0-9][0-9.eE+-]*)` + jsonSpace)
+// NumberRuns returns byte ranges in decoded text. Exact-alias lookup and
+// numeric slot recognition must agree on the extent of each literal.
+func NumberRuns(text string) [][]int {
+	return numberRun.FindAllStringIndex(text, -1)
+}
+
+// NumberSlots returns complete numeric values embedded in objects and
+// arrays. With standalone, a whole scalar is also protected from discovery.
+func NumberSlots(text string, standalone bool) [][]int {
+	runs := NumberRuns(text)
+	return slices.DeleteFunc(runs, func(bounds []int) bool {
+		left := strings.TrimRightFunc(text[:bounds[0]], unicode.IsSpace)
+		right := strings.TrimLeftFunc(text[bounds[1]:], unicode.IsSpace)
+		if left == "" && right == "" {
+			return !standalone || !JSONNumber(text[bounds[0]:bounds[1]])
+		}
+		return left == "" || !strings.ContainsAny(left[len(left)-1:], "[:,") ||
+			right == "" || !strings.ContainsAny(right[:1], ",]}") ||
+			!JSONNumber(text[bounds[0]:bounds[1]])
+	})
+}
 
 func (s *scan) hideNumbers() {
 	var shadow []byte
-	for _, bounds := range scalarSlot.FindAllStringSubmatchIndex(s.text, -1) {
-		start, end := bounds[2], bounds[3]
-		rest := s.text[bounds[1]:]
-		if rest != "" && !strings.ContainsAny(rest[:1], ",]}") {
-			continue
-		}
-		if !JSONNumber(s.text[start:end]) {
-			continue
-		}
+	for _, bounds := range NumberSlots(s.text, true) {
+		start, end := bounds[0], bounds[1]
 		if shadow == nil {
 			shadow = []byte(s.text)
 		}

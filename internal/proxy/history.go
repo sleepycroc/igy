@@ -74,7 +74,7 @@ func (h *history) removeEcho(m object) bool {
 }
 
 func (h *history) responseRecord(ctx context.Context, m object) error {
-	if err := h.mask(ctx, m, strings.HasSuffix(str(m["type"]), "_call_output")); err != nil {
+	if err := h.mask(ctx, m); err != nil {
 		return err
 	}
 	switch m["type"] {
@@ -99,8 +99,7 @@ func (h *history) message(ctx context.Context, m object) error {
 	if parts != nil {
 		delete(m, "content")
 	}
-	tool := m["role"] == "tool" || m["role"] == "function"
-	if err := h.mask(ctx, m, tool); err != nil {
+	if err := h.mask(ctx, m); err != nil {
 		return err
 	}
 	if parts == nil {
@@ -112,7 +111,7 @@ func (h *history) message(ctx context.Context, m object) error {
 		if block == nil {
 			return errWire
 		}
-		if err := h.mask(ctx, block, tool || block["type"] == "tool_result"); err != nil {
+		if err := h.mask(ctx, block); err != nil {
 			return err
 		}
 		switch block["type"] {
@@ -173,10 +172,10 @@ func (h *history) record(ctx context.Context, call object) error {
 	if id == "" {
 		return nil
 	}
-	_, err := walk(h.arguments(call).value, nil, func(s string) (string, error) {
-		m, maskErr := h.engine.Mask(ctx, "", engine.Serialized, s)
+	index := textMask{numbers: h.saved, scan: func(s string) ([]engine.Edit, error) {
+		m, maskErr := h.engine.Mask(ctx, "", engine.SavedText, s)
 		if maskErr != nil {
-			return "", maskErr
+			return nil, maskErr
 		}
 		for _, span := range token.Scan(m.Text) {
 			if span.Err != nil {
@@ -188,7 +187,11 @@ func (h *history) record(ctx context.Context, call object) error {
 				h.calls[id] = append(h.calls[id], line)
 			}
 		}
-		return s, nil
+		return m.Edits, nil
+	}}
+	_, err := walk(h.arguments(call).value, nil, func(s string) (string, error) {
+		_, scanErr := index.text(s)
+		return s, scanErr
 	})
 	return err
 }

@@ -73,6 +73,17 @@ func (s sourceText) raw(i int) int {
 	return s.offsets[i]
 }
 
+// DecodeJSONLayer decodes one layer of JSON string content, including
+// surrogate pairs. The returned function maps decoded byte boundaries
+// back to the input. It is nil when there are no escapes to decode.
+func DecodeJSONLayer(text string) (string, func(int) int) {
+	next, ok := (sourceText{text: text}).decode(jsonOnly)
+	if !ok {
+		return text, nil
+	}
+	return next.text, next.raw
+}
+
 func (s sourceText) unescape() (sourceText, bool) {
 	return s.decode(escape)
 }

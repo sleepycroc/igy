@@ -28,14 +28,16 @@ type message struct {
 	source   Source
 	text     string
 	opts     detect.Options
+	decoded  bool
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
 func (e *Engine) Mask(ctx context.Context, session Session, source Source, text string) (Result, error) {
-	savedOnly := source == Serialized
+	savedOnly := source == SavedText
+	decoded := source == Decoded || savedOnly
 	switch source {
 	case UserInput, ToolOutput, ModelBound:
-	case Serialized:
+	case Decoded, SavedText:
 		source = ModelBound
 	default:
 		return Result{}, ErrSource
@@ -45,6 +47,8 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
 	msg.session, msg.text = session, text
+	msg.decoded = decoded
+	msg.opts.SavedNumbersOnly = source == ModelBound && !decoded
 	msg.opts.RegisteredOnly = savedOnly
 	if err = e.claimedNumbers(ctx, &msg); err != nil {
 		return Result{}, fmt.Errorf("read numeric aliases: %w", err)
@@ -56,6 +60,7 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 	}
 	parts := make([]string, 0, 2*len(spans)+1)
 	var notices []string
+	var edits []Edit
 	offset := 0
 	for _, span := range spans {
 		if span.visible() {
@@ -66,6 +71,9 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 			return Result{}, fmt.Errorf("mask span: %w", replaceErr)
 		}
 		parts = append(parts, text[offset:span.Start], replacement)
+		if decoded {
+			edits = append(edits, Edit{Handle: replacement, Start: span.Start, End: span.End})
+		}
 		offset = span.End
 		if notice != "" {
 			for range max(1, span.denials) {
@@ -74,7 +82,7 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 		}
 	}
 	parts = append(parts, text[offset:])
-	return Result{Text: strings.Join(parts, ""), Notices: notices}, nil
+	return Result{Text: strings.Join(parts, ""), Notices: notices, Edits: edits}, nil
 }
 
 // The detector and token package share the closed uppercase wire vocabulary.
@@ -97,7 +105,6 @@ func (e *Engine) catalog(ctx context.Context, source Source) (message, error) {
 		handles: make(map[string]string),
 	}
 	msg.opts.Normalize = normalize
-	msg.opts.SavedNumbersOnly = source == ModelBound
 	for _, m := range list {
 		if !m.DeletedAt.IsZero() {
 			continue
@@ -161,13 +168,9 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose
 	}
-	handle := msg.numbers[msg.text[m.Start:m.End]].handle
-	var err error
-	if msg.opts.RegisteredOnly && handle == "" {
-		handle = msg.handles[value]
-		if handle == "" {
-			return "", "", vault.ErrUnknown
-		}
+	handle, err := msg.existingHandle(m, value)
+	if err != nil {
+		return "", "", err
 	}
 	if handle == "" {
 		handle, err = e.v.GetOrCreate(ctx, entry)

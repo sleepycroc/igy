@@ -53,24 +53,17 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	if err != nil || (x.known() && obj(raw) == nil) {
 		return nil, errWire
 	}
-	saved, err := x.savedMatcher(ctx)
+	x.saved, err = x.savedMatcher(ctx)
 	if err != nil {
 		return nil, err
 	}
 	body := obj(raw)
 	if !x.known() {
-		mask := func(s string) (string, error) {
-			m, e := x.engine.Mask(ctx, "", engine.Serialized, s)
-			return m.Text, e
-		}
-		scan := textMask{
-			scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) },
-			plain: func(s string) (string, error) {
-				m, e := x.engine.Mask(ctx, "", engine.ModelBound, s)
-				return m.Text, e
-			},
-		}
-		masked, maskErr := walk(raw, saved, scan.text)
+		scan := textMask{numbers: x.saved, scan: func(s string) ([]engine.Edit, error) {
+			m, e := x.engine.Mask(ctx, "", engine.Decoded, s)
+			return m.Edits, e
+		}}
+		masked, maskErr := walk(raw, x.saved, scan.text)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -97,7 +90,7 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	}
 	switch text := input.(type) {
 	case string:
-		masked, maskErr := h.text(ctx, text, false)
+		masked, maskErr := h.text(ctx, text)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -140,43 +133,33 @@ func prefix(line, text string) string {
 
 // Session claims govern only the human channel. Replay the model channel
 // from the ordered history even after a previous request claimed the notice.
-func (h *history) text(ctx context.Context, s string, result bool) (string, error) {
-	// Raw, decoded and rewritten representations belong to one text, not
-	// separate user-visible events. Never share this cache across results.
-	scanned := make(map[maskInput]string)
+func (h *history) text(ctx context.Context, s string) (string, error) {
+	// Identical decoded fragments can have different raw spellings.
+	// Cache decoded offsets only, and never share them across results.
+	scanned := make(map[string][]engine.Edit)
 	shown := make(map[string]bool)
-	mask := func(input maskInput) (string, error) {
+	mask := func(input string) ([]engine.Edit, error) {
 		if safe, ok := scanned[input]; ok {
 			return safe, nil
 		}
-		safe, err := h.maskRaw(ctx, input, shown)
+		safe, err := h.maskDecoded(ctx, input, shown)
 		if err == nil {
 			scanned[input] = safe
 		}
 		return safe, err
 	}
-	saved := func(s string) (string, error) { return mask(maskInput{s, engine.Serialized}) }
-	scan := textMask{
-		result: result,
-		scan:   func(raw string) (string, error) { return h.escaped(ctx, raw, saved) },
-		plain:  func(s string) (string, error) { return mask(maskInput{s, engine.ModelBound}) },
-	}
+	scan := textMask{numbers: h.saved, scan: mask}
 	return scan.text(s)
 }
 
-type maskInput struct {
-	text   string
-	source engine.Source
-}
-
-func (h *history) maskRaw(ctx context.Context, input maskInput, shown map[string]bool) (string, error) {
-	m, err := h.engine.Mask(ctx, "", input.source, input.text)
+func (h *history) maskDecoded(ctx context.Context, input string, shown map[string]bool) ([]engine.Edit, error) {
+	m, err := h.engine.Mask(ctx, "", engine.Decoded, input)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	info, err := h.engine.Annotate(ctx, "", m.Text)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for _, line := range append(m.Notices, info...) {
 		key := line
@@ -189,19 +172,19 @@ func (h *history) maskRaw(ctx context.Context, input maskInput, shown map[string
 		}
 	}
 	if h.session != "" && len(m.Notices) > 0 {
-		m, err = h.engine.Mask(ctx, h.session, input.source, input.text)
+		m, err = h.engine.Mask(ctx, h.session, engine.Decoded, input)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	if h.session != "" && len(info) > 0 {
 		info, err = h.engine.Annotate(ctx, h.session, m.Text)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	h.showNotices(append(m.Notices, info...), shown)
-	return m.Text, nil
+	return m.Edits, nil
 }
 
 func (h *history) showNotices(lines []string, shown map[string]bool) {
@@ -217,10 +200,7 @@ func (h *history) showNotices(lines []string, shown map[string]bool) {
 // lexeme otherwise, even if it resembles a new card.
 func (m *matcher) maskNumber(n json.Number, visit func(string) (string, error)) (any, error) {
 	raw := string(n)
-	if m == nil {
-		return n, nil
-	}
-	if value, _, _ := m.walk(&units{text: raw}, 0, 0, false); value != raw && m.exact(raw) == "" {
+	if m == nil || !m.matches(raw) {
 		return n, nil
 	}
 	safe, err := visit(raw)

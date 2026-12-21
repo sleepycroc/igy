@@ -12,7 +12,7 @@ import (
 // Scan the literal registrations and their JSON spellings at every layer.
 // Only the input is decoded: a percent triplet in a password is data.
 func (msg message) candidates() ([]detect.Finding, error) {
-	if msg.source == "" || len(msg.saved) == 0 || !strings.ContainsAny(msg.text, `\%`) {
+	if msg.decoded || msg.source == "" || len(msg.saved) == 0 || !strings.ContainsAny(msg.text, `\%`) {
 		return detect.Candidates(msg.text, msg.opts), nil
 	}
 	aliases := make(map[string]string)

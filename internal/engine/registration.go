@@ -11,7 +11,6 @@ import (
 )
 
 var (
-	numberRun       = regexp.MustCompile(`-?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?`)
 	numericSpelling = regexp.MustCompile(`^\+?(?:[0-9]+|\([0-9]+\))(?:[ -]*(?:[0-9]+|\([0-9]+\)))*(?:\.[0-9]+)?$`)
 	separators      = strings.NewReplacer("(", "", ")", "", " ", "", "-", "")
 )
@@ -27,7 +26,8 @@ func (e *Engine) claimedNumbers(ctx context.Context, msg *message) error {
 	if err != nil {
 		return err
 	}
-	for _, raw := range numberRun.FindAllString(msg.text, -1) {
+	for _, bounds := range detect.NumberRuns(msg.text) {
+		raw := msg.text[bounds[0]:bounds[1]]
 		handle := exact(raw)
 		if handle == "" || msg.numbers[raw].handle == handle {
 			continue
@@ -52,6 +52,24 @@ type savedNumber struct {
 	handle   string
 }
 
+func (msg message) existingHandle(m match, value string) (string, error) {
+	if n, ok := msg.numbers[msg.text[m.Start:m.End]]; ok {
+		return n.handle, nil
+	}
+	if msg.decoded && m.Registered && m.Type == detect.Name {
+		if handle := msg.handles[normalize(m.Type, value)]; handle != "" {
+			return handle, nil
+		}
+	}
+	if !msg.opts.RegisteredOnly {
+		return "", nil
+	}
+	if handle := msg.handles[value]; handle != "" {
+		return handle, nil
+	}
+	return "", vault.ErrUnknown
+}
+
 // Raw matches reuse a handle without claiming a new spelling. An exact
 // registration wins over a separated alias.
 func (msg message) indexForms(forms []detect.Registered, n savedNumber) {
@@ -68,7 +86,7 @@ func (msg message) indexForms(forms []detect.Registered, n savedNumber) {
 }
 
 // RegisteredValues supplies the same literal spellings to the proxy's
-// numeric prefilter and the engine's raw scan. A masked or opaque value
+// numeric prefilter and the engine's decoded scan. A masked or opaque value
 // must never register just the digits it happens to contain.
 func RegisteredValues(source Source, kind token.Type, value string) ([]detect.Registered, error) {
 	values := []detect.Registered{{Type: detect.Kind(kind), Normalized: value}}
