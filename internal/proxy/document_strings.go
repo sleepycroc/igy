@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -32,12 +33,13 @@ func (mask textMask) documentStrings(n *numberIndex, s string) (string, error) {
 		return "", err
 	}
 	result := apply(s, edits)
-	n.remember(s, result)
+	n.pending[result] = append(n.pending[result], s)
 	return result, nil
 }
 
 // textPath masks a document as main does, refusing a result that lost the
-// document's shape. Its numbers are not rewritten, so pass 2 refuses the
+// document's shape; a whole document or string that is one saved value
+// becomes its handle, as on main. Its numbers are not rewritten, so pass 2 refuses the
 // request if one of the source's numbers is saved.
 func (mask textMask) textPath(n *numberIndex, s string) (string, error) {
 	_, numbers, err := documentParts(s)
@@ -48,7 +50,21 @@ func (mask textMask) textPath(n *numberIndex, s string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !sameStructure(s, result, false) {
+	m, err := n.saved()
+	if err != nil {
+		return "", err
+	}
+	var findErr error
+	whole := func(x string) bool {
+		hits, hitErr := m.find(x, true)
+		findErr = errors.Join(findErr, hitErr)
+		return slices.ContainsFunc(hits, func(h escapedMatch) bool { return h.start == 0 && h.end == len(x) })
+	}
+	kept := handle(result) || sameUnordered(s, result, whole)
+	if findErr != nil {
+		return "", findErr
+	}
+	if !kept {
 		return "", errWire
 	}
 	n.unmasked = append(n.unmasked, numbers...)
@@ -91,29 +107,33 @@ func (mask textMask) stringEdits(n *numberIndex, doc string) ([]edit, error) {
 }
 
 // settled sends the document to the text path when a saved value touching
-// structure exists and the text path's own scan of this whole layer would
-// change anything: it may match across quotes (a percent spelling, say)
-// where string-by-string masking cannot, so only the text path's result is
-// f7a8f05's. Every number, at every depth, is written as 0 for this scan:
-// numbers are pass 2's, and nothing is ever detected from one.
+// structure exists and the text path would mask anything in this layer: it
+// may match across quotes (a percent spelling, say) where string-by-string
+// masking cannot, so only the text path's result is f7a8f05's. The layer is
+// checked in the pieces between its number tokens, found by position at
+// every depth: numbers are pass 2's, nothing is detected from one, and no
+// byte of the request is replaced for the check. The check registers
+// nothing and claims no notice.
 func (mask textMask) settled(n *numberIndex, doc string) error {
 	m, err := n.saved()
 	if err != nil || !m.structural {
 		return err
 	}
-	zeros, err := numberEdits(doc, func(string) (string, error) { return "0", nil })
+	numbers, err := numberEdits(doc, func(string) (string, error) { return "-", nil })
 	if err != nil {
 		return err
 	}
-	blank := apply(doc, zeros)
-	scanned, err := mask.scan(blank)
-	if err != nil {
+	pieces := make([]string, 0, len(numbers)+1)
+	at := 0
+	for _, number := range numbers {
+		pieces = append(pieces, doc[at:number.start])
+		at = number.end
+	}
+	found, err := mask.detects(append(pieces, doc[at:]))
+	if err != nil || !found {
 		return err
 	}
-	if scanned != blank {
-		return errTextPath
-	}
-	return nil
+	return errTextPath
 }
 
 // nestedDocument masks a string holding a numeric document. Its edits keep

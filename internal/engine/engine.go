@@ -80,6 +80,14 @@ func New(cfg config.Config, v *vault.Vault) (*Engine, error) {
 	return &Engine{v: v, policy: exitcheck.Policy{AllowedPaths: slices.Clone(cfg.Policy.AllowedPaths)}}, nil
 }
 
+// With returns an engine that works through v, a pending vault for one
+// request, say.
+func (e *Engine) With(v *vault.Vault) *Engine {
+	scoped := *e
+	scoped.v = v
+	return &scoped
+}
+
 func validPath(path string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsRune(path, 0)
 }

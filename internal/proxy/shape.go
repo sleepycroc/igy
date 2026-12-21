@@ -2,149 +2,196 @@ package proxy
 
 import (
 	"encoding/json/jsontext"
+	"errors"
+	"io"
+	"slices"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/token"
 )
 
 // sameStructure reports whether a masked document parses as its source:
-// the same structure, arity and literals; each number unchanged or made a
-// handle; and in every object a one-to-one pairing of members in which
-// names are equal after masking exactly when they were equal before, so no
-// member is split from or merged into another. Strings may change, but a
-// string holding a document must still hold one of the same structure (or
-// be a single handle). With ordered set, members pair in source order, as
-// the document path edits in place; otherwise in any order, since the text
-// path re-encodes documents. Within an ordered comparison, a nested
-// document without numbers is still compared in any order: the text path
-// owns it.
+// the same structure, arity and literals; each number unchanged, or made a
+// handle where the document path edits in place; and in every object
+// member names equal after masking exactly when they were equal before, so
+// no member is split from or merged into another. Strings may change, but
+// a string holding a document must still hold one of the same structure
+// (or be a single handle). With ordered set, members correspond in source
+// order, as the document path edits in place; otherwise in any order,
+// since the text path re-encodes documents. Both comparisons are linear
+// apart from sorting, with no size limit.
 func sameStructure(source, masked string, ordered bool) bool {
-	a, okA := parseTree(source)
-	b, okB := parseTree(masked)
-	budget := 1 << 16
-	return okA && okB && sameTree(a, b, ordered, &budget)
-}
-
-// tree is a parsed JSON value that keeps member order and repeated names.
-type tree struct {
-	text  string
-	names []string
-	kids  []tree
-	kind  jsontext.Kind
-}
-
-func parseTree(doc string) (tree, bool) {
-	if !isDocument(doc) {
-		return tree{}, false
+	if source == masked {
+		return true
 	}
-	d := jsontext.NewDecoder(strings.NewReader(doc), duplicates)
-	t, err := readTree(d)
-	return t, err == nil
-}
-
-func readTree(d *jsontext.Decoder) (tree, error) {
-	tok, err := d.ReadToken()
-	if err != nil {
-		return tree{}, errWire
+	if !ordered {
+		return sameUnordered(source, masked, nil)
 	}
-	t := tree{kind: tok.Kind(), text: tok.String()}
-	if t.kind != jsontext.KindBeginObject && t.kind != jsontext.KindBeginArray {
-		return t, nil
-	}
-	for d.PeekKind() != jsontext.KindEndObject && d.PeekKind() != jsontext.KindEndArray {
-		if t.kind == jsontext.KindBeginObject {
-			name, nameErr := d.ReadToken()
-			if nameErr != nil {
-				return tree{}, errWire
+	in := jsontext.NewDecoder(strings.NewReader(source), duplicates)
+	out := jsontext.NewDecoder(strings.NewReader(masked), duplicates)
+	var objects []nameMap
+	for {
+		a, errA := in.ReadToken()
+		b, errB := out.ReadToken()
+		if errA != nil || errB != nil {
+			return errors.Is(errA, io.EOF) && errors.Is(errB, io.EOF)
+		}
+		if !sameToken(a, b) {
+			return false
+		}
+		kind, length := in.StackIndex(in.StackDepth())
+		switch {
+		case kind == jsontext.KindBeginObject && length%2 == 1:
+			if !objects[len(objects)-1].pair(a.String(), b.String()) {
+				return false
 			}
-			t.names = append(t.names, name.String())
+		case a.Kind() == jsontext.KindBeginObject:
+			objects = append(objects, nameMap{map[string]string{}, map[string]string{}})
+		case a.Kind() == jsontext.KindEndObject:
+			objects = objects[:len(objects)-1]
 		}
-		kid, kidErr := readTree(d)
-		if kidErr != nil {
-			return tree{}, kidErr
-		}
-		t.kids = append(t.kids, kid)
 	}
-	if _, err = d.ReadToken(); err != nil {
-		return tree{}, errWire
-	}
-	return t, nil
 }
 
-func sameTree(a, b tree, ordered bool, budget *int) bool {
-	if *budget--; *budget < 0 {
-		return false
-	}
-	switch a.kind {
+// sameUnordered compares two documents in any member order. A string whose
+// whole decoded content saved reports as one saved value counts as plain
+// text: masking turns it into a handle however it is shaped.
+func sameUnordered(source, masked string, saved func(string) bool) bool {
+	a, okA := canonical(source, saved)
+	b, okB := canonical(masked, saved)
+	return okA && okB && a == b
+}
+
+func sameToken(a, b jsontext.Token) bool {
+	switch a.Kind() {
 	case jsontext.KindNumber:
-		return b.kind == jsontext.KindNumber && a.text == b.text || b.kind == jsontext.KindString && handle(b.text)
+		return b.Kind() == jsontext.KindNumber && a.String() == b.String() || isHandle(b)
 	case jsontext.KindString:
-		return b.kind == jsontext.KindString && sameText(a.text, b.text, ordered, budget)
-	case jsontext.KindBeginArray:
-		return b.kind == a.kind && sameItems(a.kids, b.kids, ordered, budget)
-	case jsontext.KindBeginObject:
-		return b.kind == a.kind && len(a.kids) == len(b.kids) &&
-			pairMembers(a, b, ordered, budget, make([]int, 0, len(a.kids)), make([]bool, len(b.kids)))
+		return b.Kind() == jsontext.KindString && sameContent(a.String(), b.String())
 	case jsontext.KindInvalid, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue,
-		jsontext.KindEndObject, jsontext.KindEndArray:
+		jsontext.KindBeginObject, jsontext.KindEndObject, jsontext.KindBeginArray, jsontext.KindEndArray:
 	}
-	return a.kind == b.kind
+	return a.Kind() == b.Kind()
 }
 
-func sameItems(a, b []tree, ordered bool, budget *int) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !sameTree(a[i], b[i], ordered, budget) {
-			return false
-		}
-	}
-	return true
-}
-
-// pairMembers extends a pairing of a's first members (pairs[i] is the
-// member of b paired with a's member i) one member at a time, backtracking
-// when unordered.
-func pairMembers(a, b tree, ordered bool, budget *int, pairs []int, used []bool) bool {
-	i := len(pairs)
-	if i == len(a.kids) {
+// sameContent compares a string's content within an ordered comparison: a
+// numeric document is edited in place and compared in order; a document
+// without numbers is the text path's and is compared in any order.
+func sameContent(source, masked string) bool {
+	if !isDocument(source) || handle(masked) {
 		return true
 	}
-	for k := range b.kids {
-		if used[k] || ordered && k != i || !pairable(a, b, i, k, pairs, ordered, budget) {
-			continue
-		}
-		used[k] = true
-		if pairMembers(a, b, ordered, budget, append(pairs, k), used) {
-			return true
-		}
-		used[k] = false
-	}
-	return false
+	return sameStructure(source, masked, numericDocument(source))
 }
 
-func pairable(a, b tree, i, k int, pairs []int, ordered bool, budget *int) bool {
-	for j, paired := range pairs {
-		if (a.names[i] == a.names[j]) != (b.names[k] == b.names[paired]) {
-			return false
-		}
-	}
-	return sameText(a.names[i], b.names[k], ordered, budget) && sameTree(a.kids[i], b.kids[k], ordered, budget)
-}
-
-// sameText compares two strings: free text may change, a string holding a
-// document must keep its structure or become a single handle.
-func sameText(a, b string, ordered bool, budget *int) bool {
-	if !isDocument(a) || handle(b) {
-		return true
-	}
-	x, okA := parseTree(a)
-	y, okB := parseTree(b)
-	return okA && okB && sameTree(x, y, ordered && numericDocument(a), budget)
+func isHandle(t jsontext.Token) bool {
+	return t.Kind() == jsontext.KindString && handle(t.String())
 }
 
 func handle(s string) bool {
 	_, err := token.Parse(s)
 	return err == nil
+}
+
+// nameMap pairs the decoded names of one object before and after masking;
+// it fails as soon as one source name maps to two output names or two
+// source names map to one.
+type nameMap struct{ forward, back map[string]string }
+
+func (m nameMap) pair(source, masked string) bool {
+	if prior, seen := m.forward[source]; seen && prior != masked {
+		return false
+	}
+	if prior, seen := m.back[masked]; seen && prior != source {
+		return false
+	}
+	m.forward[source], m.back[masked] = masked, source
+	return true
+}
+
+// canonical writes a document's structure so that two documents equal up to
+// member order, string values and repeated names' spelling get the same
+// text: numbers and literals as they are, a string as s (or the canonical
+// form of the document it holds), arrays in order, and each object as its
+// members grouped by name, every group and its values sorted.
+func canonical(doc string, saved func(string) bool) (string, bool) {
+	if !isDocument(doc) {
+		return "", false
+	}
+	d := jsontext.NewDecoder(strings.NewReader(doc), duplicates)
+	var b strings.Builder
+	if canonicalValue(d, &b, saved) != nil {
+		return "", false
+	}
+	return b.String(), true
+}
+
+func canonicalValue(d *jsontext.Decoder, b *strings.Builder, saved func(string) bool) error {
+	tok, err := d.ReadToken()
+	if err != nil {
+		return errWire
+	}
+	switch kind := tok.Kind(); kind {
+	case jsontext.KindBeginArray:
+		_ = b.WriteByte('[')
+		for d.PeekKind() != jsontext.KindEndArray {
+			if err = canonicalValue(d, b, saved); err != nil {
+				return err
+			}
+			_ = b.WriteByte(',')
+		}
+		_, err = d.ReadToken()
+		_ = b.WriteByte(']')
+		return err
+	case jsontext.KindBeginObject:
+		return canonicalObject(d, b, saved)
+	case jsontext.KindString:
+		_, _ = b.WriteString(canonicalText(tok.String(), saved))
+	case jsontext.KindNumber:
+		_, _ = b.WriteString("n" + tok.String())
+	case jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue:
+		_, _ = b.WriteString(kind.String())
+	case jsontext.KindInvalid, jsontext.KindEndObject, jsontext.KindEndArray:
+		return errWire
+	}
+	return nil
+}
+
+func canonicalObject(d *jsontext.Decoder, b *strings.Builder, saved func(string) bool) error {
+	groups := make(map[string][]string)
+	names := make(map[string]string)
+	for d.PeekKind() != jsontext.KindEndObject {
+		tok, err := d.ReadToken()
+		if err != nil {
+			return errWire
+		}
+		name := tok.String()
+		var value strings.Builder
+		if err = canonicalValue(d, &value, saved); err != nil {
+			return err
+		}
+		groups[name] = append(groups[name], value.String())
+		names[name] = canonicalText(name, saved)
+	}
+	if _, err := d.ReadToken(); err != nil {
+		return errWire
+	}
+	parts := make([]string, 0, len(groups))
+	for name, values := range groups {
+		slices.Sort(values)
+		parts = append(parts, names[name]+"("+strings.Join(values, ",")+")")
+	}
+	slices.Sort(parts)
+	_, _ = b.WriteString("{" + strings.Join(parts, ";") + "}")
+	return nil
+}
+
+func canonicalText(s string, saved func(string) bool) string {
+	if saved != nil && saved(s) {
+		return "s"
+	}
+	if inner, ok := canonical(s, saved); ok {
+		return "d" + inner
+	}
+	return "s"
 }

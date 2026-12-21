@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
@@ -66,6 +67,27 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 	}
 	parts = append(parts, text[offset:])
 	return Result{Text: strings.Join(parts, ""), Notices: notices}, nil
+}
+
+// Detects reports whether Mask would change any of texts, without
+// registering a value, claiming a notice or writing to the vault.
+func (e *Engine) Detects(ctx context.Context, texts []string) (bool, error) {
+	msg, err := e.catalog(ctx)
+	if err != nil {
+		return false, fmt.Errorf("list registrations: %w", err)
+	}
+	msg.source = ModelBound
+	for _, text := range texts {
+		msg.text, msg.encoded = text, make(map[vault.Span]string)
+		spans, spanErr := e.components(ctx, msg)
+		if spanErr != nil {
+			return false, fmt.Errorf("filter findings: %w", spanErr)
+		}
+		if slices.ContainsFunc(spans, func(m match) bool { return !m.visible() }) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // The detector and token package share the closed uppercase wire vocabulary.

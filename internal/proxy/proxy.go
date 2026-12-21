@@ -58,6 +58,10 @@ func New(cfg config.Config, v *vault.Vault, mode Mode) (http.Handler, error) {
 
 type exchange struct {
 	*handler
+	// vault and engine are the handler's, except while the request is
+	// masked: then both work through one pending vault transaction.
+	vault       *vault.Vault
+	engine      *engine.Engine
 	saved       *matcher
 	numbers     *numberIndex
 	path        string
@@ -70,7 +74,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
 	path := strings.TrimSuffix(r.URL.Path, "/")
-	x := &exchange{handler: h, path: path}
+	x := &exchange{handler: h, vault: h.vault, engine: h.engine, path: path}
 	out := r.Clone(ctx)
 	base := h.cfg.OpenAIBaseURL
 	if path == messages || path == messages+"/count_tokens" ||
@@ -88,7 +92,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.Header.Del("X-Igy-Session")
 	out.Trailer = nil
 	if r.Method == http.MethodPost || x.known() {
-		data, err := x.request(ctx, r)
+		data, err := x.pending(ctx, r)
 		if err != nil {
 			message := "[igy] blocked: cannot mask request. Check JSON and vault access."
 			var control *controlError
@@ -114,6 +118,23 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	x.reply(ctx, w, res)
+}
+
+// pending masks the request within one vault transaction and commits it only
+// when the request will be forwarded: a refused request leaves the vault as
+// it was, with nothing registered and no notice claimed.
+func (x *exchange) pending(ctx context.Context, r *http.Request) ([]byte, error) {
+	v, err := x.handler.vault.Pending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	x.vault, x.engine = v, x.handler.engine.With(v)
+	defer func() { x.vault, x.engine = x.handler.vault, x.handler.engine }()
+	data, err := x.request(ctx, r)
+	if err != nil {
+		return nil, errors.Join(err, v.Rollback())
+	}
+	return data, v.Commit()
 }
 
 func (x *exchange) known() bool {

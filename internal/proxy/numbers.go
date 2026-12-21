@@ -49,36 +49,13 @@ type numberIndex struct {
 	owner func(string) string
 	load  func() (func(string) string, error)
 	saved func() (*matcher, error)
-	// pending maps the exact string pass 2 will see for each masked numeric
-	// document, alone or with igy's own notices appended, to that document;
-	// unmasked lists the numbers of documents that took the text path.
-	pending  map[string]*pendingDoc
+	// pending maps each document pass 1 masked to the source of every string
+	// that masked to it, so each is checked against its own source. igy
+	// appends its notices only after pass 2, so pass 2 sees exactly these
+	// strings; unmasked lists the numbers of documents that took the text
+	// path.
+	pending  map[string][]string
 	unmasked []string
-}
-
-// pendingDoc is one masked numeric document and the source of every string
-// that masked to it, so each is checked against its own source.
-type pendingDoc struct {
-	masked  string
-	sources []string
-}
-
-func (n *numberIndex) remember(source, masked string) {
-	doc := n.pending[masked]
-	if doc == nil {
-		doc = &pendingDoc{masked: masked}
-		n.pending[masked] = doc
-	}
-	doc.sources = append(doc.sources, source)
-}
-
-// appended records igy appending its own notices to a masked document, so
-// pass 2 finds the document in the result. Only igy calls this: text that
-// arrived in the request never counts as a document with notices.
-func (n *numberIndex) appended(masked, result string) {
-	if doc := n.pending[masked]; doc != nil {
-		n.pending[result] = doc
-	}
 }
 
 func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
@@ -88,7 +65,7 @@ func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
 		return nil, err
 	}
 	return &numberIndex{
-		owner: owner, load: load, pending: make(map[string]*pendingDoc),
+		owner: owner, load: load, pending: make(map[string][]string),
 		saved: func() (*matcher, error) { return x.savedMatcher(ctx) },
 	}, nil
 }
@@ -145,27 +122,26 @@ func (n *numberIndex) numbers(v any) (any, error) {
 	return v, nil
 }
 
-// documentNumbers is pass 2: saved numbers in a remembered document become
-// quoted handles, including in nested serialized members; notices igy
-// appended after the document are kept. A result that does not parse as
-// each of its sources does (two names made equal, say) is refused. Any
-// other string is untouched.
+// documentNumbers is pass 2: saved numbers in a document pass 1 masked
+// become quoted handles, including in nested serialized members. A result
+// that does not parse as each of its sources does (two names made equal,
+// say) is refused. Any other string is untouched.
 func (n *numberIndex) documentNumbers(s string) (string, error) {
-	doc := n.pending[s]
-	if doc == nil {
+	sources := n.pending[s]
+	if sources == nil {
 		return s, nil
 	}
-	edits, err := numberEdits(doc.masked, n.savedNumber)
+	edits, err := numberEdits(s, n.savedNumber)
 	if err != nil {
 		return "", err
 	}
-	result := apply(doc.masked, edits)
-	for _, source := range doc.sources {
+	result := apply(s, edits)
+	for _, source := range sources {
 		if !sameStructure(source, result, true) {
 			return "", errWire
 		}
 	}
-	return result + s[len(doc.masked):], nil
+	return result, nil
 }
 
 // savedNumber spells a saved number as its quoted handle, any other as is.

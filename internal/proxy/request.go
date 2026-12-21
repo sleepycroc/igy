@@ -36,6 +36,7 @@ type history struct {
 	injected map[string]bool
 	calls    map[string][]string
 	lines    []string
+	appends  []func()
 }
 
 // Reject duplicate decoded names before converting any object to a map.
@@ -87,7 +88,8 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 		if maskErr != nil {
 			return nil, maskErr
 		}
-		body[key] = h.appendNotices(masked, h.lines)
+		body[key] = masked
+		h.appendNotices(body, key, h.lines)
 	case []any, nil:
 		body[key], err = h.messages(ctx, list(input))
 		if err != nil {
@@ -99,6 +101,7 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	if _, err = x.numbers.numberPass(body); err != nil {
 		return nil, err
 	}
+	h.flushNotices()
 	x.protocol(body)
 	return json.Marshal(body)
 }
@@ -112,7 +115,10 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 		m, err := x.engine.Mask(ctx, "", engine.ModelBound, s)
 		return m.Text, err
 	}
-	scan := textMask{scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) }}
+	scan := textMask{
+		scan:    func(s string) (string, error) { return x.escaped(ctx, s, mask) },
+		detects: func(texts []string) (bool, error) { return x.engine.Detects(ctx, texts) },
+	}
 	value := func(s string) (string, error) { return scan.documentStrings(x.numbers, s) }
 	masked, err := walk(raw, value, scan.text)
 	if err != nil {
@@ -174,7 +180,11 @@ func (h *history) textMask(ctx context.Context, result bool) textMask {
 		}
 		return safe, err
 	}
-	return textMask{result: result, scan: func(raw string) (string, error) { return h.escaped(ctx, raw, mask) }}
+	return textMask{
+		result:  result,
+		scan:    func(raw string) (string, error) { return h.escaped(ctx, raw, mask) },
+		detects: func(texts []string) (bool, error) { return h.engine.Detects(ctx, texts) },
+	}
 }
 
 func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) (string, error) {
