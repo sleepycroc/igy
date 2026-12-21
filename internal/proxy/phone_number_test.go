@@ -55,7 +55,7 @@ func TestSeparatedPhoneInSerializedHistory(t *testing.T) {
 	}
 }
 
-func (f *fixture) refused(x exchange) {
+func (f *fixture) refused(x exchange) string {
 	t := f.t
 	t.Helper()
 	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -71,4 +71,5 @@ func (f *fixture) refused(x exchange) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, x.path, strings.NewReader(x.body)))
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+	return rec.Body.String()
 }

@@ -3,6 +3,7 @@ package proxy
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -173,19 +174,41 @@ func (h *history) record(ctx context.Context, call object) error {
 	if id == "" {
 		return nil
 	}
-	_, err := walk(h.arguments(call).value, nil, func(s string) (string, error) {
-		m, maskErr := h.engine.Mask(ctx, "", engine.ModelBound, s)
+	restored := func(handle string) {
+		line := "[igy] restored: " + handle + " was replaced with the real value for this run"
+		h.injected[line] = true
+		if !slices.Contains(h.calls[id], line) {
+			h.calls[id] = append(h.calls[id], line)
+		}
+	}
+	// Index numbers by read-only lookup only; the engine never sees them.
+	number := func(literal json.Number) (any, error) {
+		if handle := h.numbers.lookup(string(literal)); handle != "" {
+			restored(handle)
+		}
+		return literal, nil
+	}
+	_, err := walk(h.arguments(call).value, number, func(s string) (string, error) {
+		text := s
+		doc, numeric, docErr := neutralize(s)
+		if docErr != nil {
+			return "", docErr
+		}
+		if numeric {
+			text = doc.text
+			for _, literal := range doc.numbers {
+				if _, numberErr := number(json.Number(literal)); numberErr != nil {
+					return "", numberErr
+				}
+			}
+		}
+		m, maskErr := h.engine.Mask(ctx, "", engine.ModelBound, text)
 		if maskErr != nil {
 			return "", maskErr
 		}
 		for _, span := range token.Scan(m.Text) {
-			if span.Err != nil {
-				continue
-			}
-			line := "[igy] restored: " + token.Format(span.Token) + " was replaced with the real value for this run"
-			h.injected[line] = true
-			if !slices.Contains(h.calls[id], line) {
-				h.calls[id] = append(h.calls[id], line)
+			if span.Err == nil {
+				restored(token.Format(span.Token))
 			}
 		}
 		return s, nil

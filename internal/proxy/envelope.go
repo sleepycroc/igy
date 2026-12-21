@@ -50,7 +50,8 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 			return errWire
 		}
 	}
-	if _, err := walk(m, h.numbers, func(s string) (string, error) { return h.text(ctx, s, result) }); err != nil {
+	visit := func(s string) (string, error) { return h.text(ctx, s, result) }
+	if _, err := walk(m, h.numbers.number(visit), visit); err != nil {
 		return err
 	}
 	for _, f := range fields {

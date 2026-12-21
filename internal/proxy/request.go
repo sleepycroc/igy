@@ -59,18 +59,7 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	}
 	body := obj(raw)
 	if !x.known() {
-		mask := func(s string) (string, error) {
-			m, e := x.engine.Mask(ctx, "", engine.ModelBound, s)
-			return m.Text, e
-		}
-		scan := textMask{scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) }}
-		masked, maskErr := walk(raw, x.numbers, func(s string) (string, error) {
-			return scan.documentValue(x.numbers, s)
-		})
-		if maskErr != nil {
-			return nil, maskErr
-		}
-		return json.Marshal(masked)
+		return x.unknown(ctx, raw)
 	}
 	h := history{
 		exchange: x, seen: make(map[string]bool),
@@ -88,7 +77,10 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	}
 	input := body[key]
 	delete(body, key)
-	controls := takeControls(body)
+	controls, err := x.numbers.takeControls(body)
+	if err != nil {
+		return nil, err
+	}
 	if err = h.mask(ctx, body, false); err != nil {
 		return nil, err
 	}
@@ -110,6 +102,21 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	}
 	x.protocol(body)
 	return json.Marshal(body)
+}
+
+// An unknown endpoint has no message structure: mask every value.
+func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
+	mask := func(s string) (string, error) {
+		m, err := x.engine.Mask(ctx, "", engine.ModelBound, s)
+		return m.Text, err
+	}
+	scan := textMask{scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) }}
+	visit := func(s string) (string, error) { return scan.documentValue(x.numbers, s) }
+	masked, err := walk(raw, x.numbers.number(visit), visit)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(masked)
 }
 
 func (x *exchange) protocol(body object) {
@@ -203,18 +210,18 @@ func (h *history) showNotices(lines []string, shown map[string]bool) {
 
 // Member names can contain user data too. Never overwrite a different
 // member when two names would map to the same handle.
-func walk(v any, numbers *numberIndex, visit func(string) (string, error)) (any, error) {
+func walk(v any, number func(json.Number) (any, error), visit func(string) (string, error)) (any, error) {
 	var err error
 	switch t := v.(type) {
 	case string:
 		return visit(t)
 	case json.Number:
-		if saved, ok := numbers.lookup(string(t)); ok {
-			return saved.mask(visit)
+		if number != nil {
+			return number(t)
 		}
 	case []any:
 		for i, item := range t {
-			t[i], err = walk(item, numbers, visit)
+			t[i], err = walk(item, number, visit)
 			if err != nil {
 				return nil, err
 			}
@@ -225,7 +232,7 @@ func walk(v any, numbers *numberIndex, visit func(string) (string, error)) (any,
 			if keyErr != nil {
 				return nil, keyErr
 			}
-			value, valueErr := walk(t[k], numbers, visit)
+			value, valueErr := walk(t[k], number, visit)
 			if valueErr != nil {
 				return nil, valueErr
 			}

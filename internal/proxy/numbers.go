@@ -10,55 +10,118 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
-// Only scalar generation controls at the request root are exempt. The same
-// field names inside schemas, extensions and history carry model data.
-func takeControls(body object) object {
+// Only scalar generation controls at the request root stay outside
+// masking; they are never rewritten. One equal to a saved value refuses
+// the request. The same names elsewhere carry model data and are masked.
+func (n *numberIndex) takeControls(body object) (object, error) {
 	controls := make(object)
 	for _, key := range []string{
-		"max_tokens", "max_output_tokens", "max_completion_tokens", "temperature",
-		"top_p", "top_k", "n", "seed", "frequency_penalty", "presence_penalty",
+		"frequency_penalty", "max_completion_tokens", "max_output_tokens", "max_tokens", "n",
+		"presence_penalty", "seed", "temperature", "top_k", "top_p",
 	} {
-		if number, ok := body[key].(json.Number); ok {
-			controls[key] = number
-			delete(body, key)
+		number, ok := body[key].(json.Number)
+		if !ok {
+			continue
 		}
+		if n.lookup(string(number)) != "" {
+			return nil, &controlError{key}
+		}
+		controls[key] = number
+		delete(body, key)
 	}
-	return controls
+	return controls, nil
 }
+
+// controlError refuses a request whose root generation control equals a
+// saved value. Controls are never rewritten, so it cannot be masked.
+type controlError struct{ field string }
+
+func (e *controlError) Error() string { return "saved value in request field " + e.field }
 
 // numberIndex maps complete JSON number literals to saved handles. It is a
 // read-only view of the store: numbers are never detected or registered.
 type numberIndex struct {
 	exact   func(string) string
-	aliases map[string]savedNumber
+	aliases map[string]string
 	saved   func() (*matcher, error)
 }
 
-// savedNumber is a handle and a spelling the store already holds for it.
-type savedNumber struct{ handle, spelling string }
-
-func (n *numberIndex) lookup(literal string) (savedNumber, bool) {
-	if n == nil {
-		return savedNumber{}, false
-	}
+func (n *numberIndex) lookup(literal string) string {
 	if h := n.exact(literal); h != "" {
-		return savedNumber{h, literal}, true
+		return h
 	}
-	alias, ok := n.aliases[literal]
-	return alias, ok
+	return n.aliases[literal]
 }
 
-// Mask the stored spelling like any text so a number gets the same handle
-// and notices as its quoted form, without reserving a new spelling.
-func (s savedNumber) mask(text func(string) (string, error)) (string, error) {
-	masked, err := text(s.spelling)
+// number replaces a saved native number with its handle. The handle alone
+// goes through the text path, which only annotates it.
+func (n *numberIndex) number(visit func(string) (string, error)) func(json.Number) (any, error) {
+	return func(literal json.Number) (any, error) {
+		h := n.lookup(string(literal))
+		if h == "" {
+			return literal, nil
+		}
+		if _, err := visit(h); err != nil {
+			return nil, err
+		}
+		return h, nil
+	}
+}
+
+// documentValue masks one model-bound string. A numeric document goes
+// through the text path with placeholders for its numbers, so every other
+// byte is treated exactly as before; the numbers then return unchanged or,
+// when saved, as quoted handles.
+func (mask textMask) documentValue(n *numberIndex, s string) (string, error) {
+	doc, ok, err := neutralize(s)
+	if err != nil || !ok {
+		if err != nil {
+			return "", err
+		}
+		return mask.text(s)
+	}
+	if err = n.crossesNumber(s, doc.spans); err != nil {
+		return "", err
+	}
+	masked, err := mask.text(doc.text)
 	if err != nil {
 		return "", err
 	}
-	if _, parseErr := token.Parse(masked); parseErr == nil {
-		return masked, nil
+	return doc.restore(masked, func(literal string) (string, error) {
+		h := n.lookup(literal)
+		if h == "" {
+			return literal, nil
+		}
+		if _, textErr := mask.text(h); textErr != nil {
+			return "", textErr
+		}
+		return quote(h)
+	})
+}
+
+// The text path never sees numbers, so it cannot catch a saved value that
+// begins or ends inside one, as in [1,"ab"]. Such a value cannot be
+// masked without changing the document's structure; refuse it. A value
+// wholly inside a number is left alone unless it is the whole number.
+func (n *numberIndex) crossesNumber(s string, numbers []edit) error {
+	m, err := n.saved()
+	if err != nil {
+		return err
 	}
-	return s.handle, nil
+	hits, err := m.find(s, true)
+	if err != nil {
+		return err
+	}
+	for _, hit := range hits {
+		for _, number := range numbers {
+			overlaps := hit.start < number.end && number.start < hit.end
+			inside := number.start <= hit.start && hit.end <= number.end
+			if overlaps && !inside {
+				return errWire
+			}
+		}
+	}
+	return nil
 }
 
 func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
@@ -71,7 +134,7 @@ func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
 		return nil, err
 	}
 	n := &numberIndex{
-		exact: exact, aliases: make(map[string]savedNumber),
+		exact: exact, aliases: make(map[string]string),
 		saved: func() (*matcher, error) { return x.savedMatcher(ctx) },
 	}
 	for _, entry := range list {
@@ -91,7 +154,7 @@ func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
 			continue
 		}
 		if alias := numericAlias(entry.Type, r.Value); alias != "" {
-			n.aliases[alias] = savedNumber{entry.Token, r.Value}
+			n.aliases[alias] = entry.Token
 		}
 	}
 	return n, nil

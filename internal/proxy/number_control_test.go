@@ -34,9 +34,9 @@ func TestNumericControlsStayOutsideHistory(t *testing.T) {
 			f := setup(t)
 			handle, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "2048"})
 			require.NoError(t, err)
-			const fields = `"max_tokens":2048,"max_output_tokens":2048,"temperature":0.2048,"top_p":0.2048,"seed":2048,"n":2048,"thinking":{"budget_tokens":2048,"seed":2048,"other":2049}`
+			const fields = `"max_tokens":2049,"max_output_tokens":2049,"temperature":0.2048,"top_p":0.2048,"seed":2049,"n":2049,"thinking":{"budget_tokens":2048,"seed":2048,"other":2049}`
 			sent, _ := f.post(exchange{path: path, body: `{` + fields + `,` + history + `}`, reply: `{}`})
-			for _, field := range []string{`"max_tokens":2048`, `"max_output_tokens":2048`, `"temperature":0.2048`, `"top_p":0.2048`, `"seed":2048`, `"n":2048`, `"other":2049`} {
+			for _, field := range []string{`"max_tokens":2049`, `"max_output_tokens":2049`, `"temperature":0.2048`, `"top_p":0.2048`, `"seed":2049`, `"n":2049`, `"other":2049`} {
 				require.Contains(t, sent, field)
 			}
 			require.Contains(t, sent, `"budget_tokens":"`+handle+`"`)

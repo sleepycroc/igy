@@ -118,3 +118,86 @@ func TestSavedValueAcrossTokensRefused(t *testing.T) {
 		})
 	}
 }
+
+// Review 7 X1: indexing a restore-mode tool call must not detect or register
+// anything from a serialized number, so a later identical request is unchanged.
+func TestCallIndexingRegistersNothingFromNumbers(t *testing.T) {
+	for path, format := range map[string]string{
+		anth: `{"model":"fake","max_tokens":64,"messages":[{"role":"user","content":"check"},{"role":"assistant","content":[{"type":"tool_use","name":"lookup","id":"k","input":%s}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"k","content":"ok"}]}]}`,
+		chat: `{"model":"fake","messages":[{"role":"assistant","tool_calls":[{"type":"function","id":"k","function":{"name":"lookup","arguments":%q}}]},{"role":"tool","tool_call_id":"k","content":"ok"}]}`,
+		resp: `{"model":"fake","input":[{"type":"function_call","name":"lookup","call_id":"k","arguments":%q},{"type":"function_call_output","call_id":"k","output":"ok"}]}`,
+	} {
+		for _, number := range []string{"1701011000000", "-4111111111111111", "8001011234567"} {
+			t.Run(path+number, func(t *testing.T) {
+				f := setup(t)
+				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.CARD, Value: "4111111111111111"})
+				require.NoError(t, err)
+				before, err := f.v.List(t.Context())
+				require.NoError(t, err)
+				plain := fmt.Sprintf(format, `{"code":`+number+`}`)
+				serialized := fmt.Sprintf(format, fmt.Sprintf(`{"stdout":%q}`, `{"id":`+number+`.0}`))
+				first, _ := f.post(exchange{mode: proxy.Restore, path: path, body: plain, reply: `{}`})
+				middle, _ := f.post(exchange{mode: proxy.Restore, path: path, body: serialized, reply: `{}`})
+				again, _ := f.post(exchange{mode: proxy.Restore, path: path, body: plain, reply: `{}`})
+				require.Equal(t, first, again)
+				require.NotContains(t, middle, "[igy] restored")
+				after, err := f.v.List(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, before, after)
+			})
+		}
+	}
+}
+
+// Review 7 X2: a number beside a string must not change how the string is
+// masked; the stored backslash-n password is masked as without the number.
+func TestNumberSiblingKeepsStringMasking(t *testing.T) {
+	for _, doc := range []string{
+		`{"text":"fake\nBreeze","i":5}`,
+		`["fake\nBreeze",5]`,
+		`{"i":[1.5e3],"text":"x fake\nBreeze y"}`,
+	} {
+		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+			for _, path := range []string{anth, chat, resp} {
+				t.Run(string(mode)+path+doc, func(t *testing.T) {
+					f := setup(t)
+					h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: `fake\nBreeze`})
+					require.NoError(t, err)
+					body := fmt.Sprintf(`{"model":"fake","messages":[{"role":"user","content":%q}]}`, doc)
+					if path == resp {
+						body = fmt.Sprintf(`{"model":"fake","input":%q}`, doc)
+					}
+					sent, _ := f.post(exchange{mode: mode, path: path, body: body, reply: `{}`})
+					require.NotContains(t, sent, "Breeze")
+					require.Contains(t, sent, h)
+				})
+			}
+		}
+	}
+}
+
+// Review 7 X3: root generation controls are never rewritten, so one equal to
+// a saved value or its numeric alias refuses the request; others pass.
+func TestSavedRootControlRefused(t *testing.T) {
+	for _, tc := range []struct {
+		path, field, literal string
+		entry                vault.Entry
+	}{
+		{chat, "seed", "82376149", vault.Entry{Type: token.PW, Value: "82376149"}},
+		{anth, "max_tokens", "4111111111111111", vault.Entry{Type: token.CARD, Value: "4111 1111 1111 1111"}},
+		{resp, "max_output_tokens", "12025550175", vault.Entry{Type: token.PHONE, Value: "+1 (202) 555-0175"}},
+	} {
+		t.Run(tc.path+tc.field, func(t *testing.T) {
+			f := setup(t)
+			_, err := f.v.GetOrCreate(t.Context(), tc.entry)
+			require.NoError(t, err)
+			body := `{"model":"fake","messages":[{"role":"user","content":"hello"}],"input":"hello","` + tc.field + `":%s}`
+			for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+				refusal := f.refused(exchange{mode: mode, path: tc.path, body: fmt.Sprintf(body, tc.literal)})
+				require.Contains(t, refusal, "[igy] blocked: cannot mask request. Field "+tc.field+" holds a saved value")
+				sent, _ := f.post(exchange{mode: mode, path: tc.path, body: fmt.Sprintf(body, "5"), reply: `{}`})
+				require.Contains(t, sent, `"`+tc.field+`":5`)
+			}
+		})
+	}
+}

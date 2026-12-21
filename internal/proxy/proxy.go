@@ -90,7 +90,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost || x.known() {
 		data, err := x.request(ctx, r)
 		if err != nil {
-			http.Error(w, "[igy] blocked: cannot mask request. Check JSON and vault access.", http.StatusBadRequest)
+			message := "[igy] blocked: cannot mask request. Check JSON and vault access."
+			var control *controlError
+			if errors.As(err, &control) {
+				message = "[igy] blocked: cannot mask request. Field " + control.field +
+					" holds a saved value; remove it and retry."
+			}
+			http.Error(w, message, http.StatusBadRequest)
 			return
 		}
 		out.Body = io.NopCloser(bytes.NewReader(data))

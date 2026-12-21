@@ -23,6 +23,7 @@ func TestNumericHistoryProperty(t *testing.T) {
 	rng := rand.New(rand.NewPCG(49, 52))
 	fillers := []string{`"x[]y"`, `"{}"`, `"%25%5B"`, `"a\"b"`, `"\u005b\\"`, `"\uD83D\uDE80"`}
 	spaces := []string{" ", "\t", "\n", "\r\n", "\r", ""}
+	roots := []string{"max_tokens", "max_output_tokens", "max_completion_tokens", "temperature", "top_p", "top_k", "n", "seed", "frequency_penalty", "presence_penalty"}
 	for _, kind := range []token.Type{token.KEY, token.PW, token.PHONE, token.EMAIL, token.RRN, token.CARD, token.NAME} {
 		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 			for _, path := range []string{anth, chat, resp} {
@@ -30,6 +31,7 @@ func TestNumericHistoryProperty(t *testing.T) {
 				control := fmt.Sprintf("%d.00e-%d", 1701011000000+rng.IntN(99999), 1+rng.IntN(9))
 				space := spaces[rng.IntN(len(spaces))]
 				filler := fillers[rng.IntN(len(fillers))]
+				root := roots[rng.IntN(len(roots))]
 				t.Run(string(kind)+"/"+string(mode)+path, func(t *testing.T) {
 					f := setup(t)
 					handle, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: kind, Value: digits})
@@ -66,6 +68,14 @@ func TestNumericHistoryProperty(t *testing.T) {
 					require.NoError(t, json.Unmarshal([]byte(nestedText), &nested))
 					require.Equal(t, map[string]string{"stdout": want}, nested)
 					require.Equal(t, 3, strings.Count(sent, "9007199254740993"))
+
+					// A root control is never rewritten: equal to a saved value it
+					// refuses the request, otherwise it passes unchanged.
+					controls := `{"model":"fake","messages":[{"role":"user","content":"hi"}],"input":"hi","` + root + `":%s}`
+					refusal := f.refused(exchange{mode: mode, path: path, body: fmt.Sprintf(controls, digits)})
+					require.Contains(t, refusal, "Field "+root+" holds a saved value")
+					sent, _ = f.post(exchange{mode: mode, path: path, body: fmt.Sprintf(controls, digits+"1"), reply: `{}`})
+					require.Contains(t, sent, `"`+root+`":`+digits+"1")
 					after, err := f.v.List(t.Context())
 					require.NoError(t, err)
 					require.Equal(t, before, after)
@@ -73,6 +83,72 @@ func TestNumericHistoryProperty(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A number beside a string never changes the string's treatment: saved
+// passwords in escape spellings are masked exactly as in the same document
+// without the number, in objects, arrays and nested serialized output.
+func TestMixedDocumentProperty(t *testing.T) {
+	rng := rand.New(rand.NewPCG(49, 8))
+	separators := []string{`\n`, `\t`, `\u0041`, `/`, `\/`, `\\`, `"`, `\"`}
+	shapes := []struct{ with, without string }{
+		{`{"text":%s,"i":%s}`, `{"text":%s}`},
+		{`[%s,%s]`, `[%s]`},
+		{`{"i":[%[2]s],"text":%[1]s}`, `{"i":[],"text":%[1]s}`},
+	}
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		for _, path := range []string{anth, chat, resp} {
+			for range 4 {
+				saved := "fake" + separators[rng.IntN(len(separators))] + "Breeze" + strconv.Itoa(rng.IntN(100000))
+				shape := shapes[rng.IntN(len(shapes))]
+				number := strconv.Itoa(rng.IntN(1000000)) + ".5e1"
+				nested := rng.IntN(2) == 0
+				t.Run(string(mode)+path+saved, func(t *testing.T) {
+					f := setup(t)
+					h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: saved})
+					require.NoError(t, err)
+					// The stored bytes go into the JSON source as they are when that is
+					// valid, so an escape in them is read as one by the decoder.
+					text := `"` + saved + `"`
+					if !json.Valid([]byte(text)) {
+						text = strconv.Quote(saved)
+					}
+					wrap := func(doc string) string {
+						if nested {
+							doc = fmt.Sprintf(`{"stdout":%q}`, doc)
+						}
+						return doc
+					}
+					with := forwarded(t, f, path, wrap(fmt.Sprintf(shape.with, text, number)))
+					without := forwarded(t, f, path, wrap(fmt.Sprintf(shape.without, text)))
+					require.Equal(t, textMember(t, without, nested), textMember(t, with, nested))
+					require.Contains(t, with, number)
+					if strings.Contains(without, h) {
+						require.NotContains(t, with, "Breeze")
+					}
+				})
+			}
+		}
+	}
+}
+
+// textMember decodes the forwarded document and returns its text value.
+func textMember(t *testing.T, doc string, nested bool) any {
+	t.Helper()
+	if nested {
+		var outer map[string]string
+		require.NoError(t, json.Unmarshal([]byte(doc), &outer))
+		doc = outer["stdout"]
+	}
+	var v any
+	require.NoError(t, json.Unmarshal([]byte(doc), &v))
+	switch value := v.(type) {
+	case map[string]any:
+		return value["text"]
+	case []any:
+		return value[0]
+	}
+	return nil
 }
 
 func findObject(v any, key string) map[string]any {
