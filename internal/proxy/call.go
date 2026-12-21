@@ -153,17 +153,3 @@ func preflightText(key, value string, check func(string) (string, error)) error 
 	_, err := check(key + "=" + strings.TrimSpace(before))
 	return err
 }
-
-func (x *exchange) display(ctx context.Context, s string) string {
-	if x.mode == MaskOnly || !strings.ContainsAny(s, "⟦⟧") {
-		return s
-	}
-	r, err := x.engine.Restore(ctx, x.session, exitcheck.Command{}, s)
-	if err != nil {
-		return failed
-	}
-	if r.Block != nil {
-		return strings.Join(r.Notices, "\n")
-	}
-	return r.Text
-}

@@ -23,9 +23,6 @@ func (s *stream) chatChunk(ctx context.Context, m object) error {
 			d = object{}
 			c["delta"] = d
 		}
-		if text, ok := d["content"].(string); ok {
-			d["content"] = s.delta(ctx, key, text)
-		}
 		if s.mode == Restore {
 			if err := s.collect(key, d); err != nil {
 				return err
@@ -100,18 +97,17 @@ func (s *stream) merge(key string, i int, part object) {
 
 func (s *stream) finishChat(ctx context.Context, c object, key string) {
 	d := obj(c["delta"])
-	text := str(d["content"]) + s.tail(ctx, key)
+	text := str(d["content"])
 	delete(d, "content")
 	if s.mode == Restore {
 		s.finishCalls(ctx, c, key)
 	}
-	// Clients concatenate delta.content without delimiters. Keep the notice
-	// on its own line even when the finish delta itself contains no prose.
+	// A final fragment can complete a token from the preceding delta.
+	// Never insert a tool notice between those fragments.
 	notices := str(d["content"])
 	if notices != "" && s.prose[key] {
-		notices = "\n" + notices
-	}
-	if notices != "" {
+		d["content"] = text + "\n" + notices
+	} else if notices != "" {
 		d["content"] = prefix(notices, text)
 	} else if text != "" {
 		d["content"] = text
