@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -27,13 +28,11 @@ func newInitCommand() *cobra.Command {
 				return err
 			}
 			return changingMaster(cmd, func(path string) error {
-				v, createErr := (vault.Options{}).Create(cmd.Context(), path, setup.keys)
-				if createErr != nil {
+				if createErr := setup.create(cmd, path); createErr != nil {
 					return fmt.Errorf("create vault: %w", createErr)
 				}
-				closeErr := v.Close()
 				_, printErr := fmt.Fprintln(cmd.OutOrStdout(), "Recovery key:", keystore.FormatRecovery(recovery))
-				return errors.Join(closeErr, printErr, setup.persist(cmd, path))
+				return printErr
 			})
 		},
 	}
@@ -70,26 +69,65 @@ func newMaster(cmd *cobra.Command, recovery keystore.WrappingKey, derive bool) (
 	return masterSetup{keys: keys, store: store}, nil
 }
 
-func (s masterSetup) persist(cmd *cobra.Command, path string) error {
-	if !s.store {
-		return nil
+func (s masterSetup) create(cmd *cobra.Command, path string) error {
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			return os.ErrExist
+		}
+		return err
 	}
-	h, err := vault.ReadHeader(cmd.Context(), path)
+	keys := s.keys
+	if s.store {
+		stored, err := s.createWithKeyring(cmd, path)
+		if err != nil || stored {
+			return err
+		}
+		fallback, err := s.fallback(cmd)
+		if err != nil {
+			return err
+		}
+		keys = fallback.keys
+	}
+	v, err := (vault.Options{}).Create(cmd.Context(), path, keys)
 	if err != nil {
 		return err
 	}
-	if err = keyring(h.ID).Store(s.keys.Master); err == nil {
-		return nil
+	return v.Close()
+}
+
+// Create generates the service ID. Keep this first database private until
+// the credential exists, and discard it before asking for a fallback.
+func (s masterSetup) createWithKeyring(cmd *cobra.Command, path string) (stored bool, err error) {
+	dir, err := os.MkdirTemp(filepath.Dir(path), ".igy-init-*")
+	if err != nil {
+		return false, err
 	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	tmp := filepath.Join(dir, "vault.db")
+	v, err := (vault.Options{}).Create(cmd.Context(), tmp, s.keys)
+	if err != nil {
+		return false, err
+	}
+	if err = v.Close(); err != nil {
+		return false, err
+	}
+	h, err := vault.ReadHeader(cmd.Context(), tmp)
+	if err != nil {
+		return false, err
+	}
+	ring := keyringForVault(h.ID)
+	if storeErr := ring.Store(s.keys.Master); storeErr != nil {
+		return false, nil
+	}
+	if err = os.Link(tmp, path); err != nil {
+		return false, errors.Join(err, ring.Delete())
+	}
+	return true, nil
+}
+
+func (s masterSetup) fallback(cmd *cobra.Command) (masterSetup, error) {
 	if _, writeErr := fmt.Fprintln(cmd.ErrOrStderr(), "OS storage unavailable; set a passphrase."); writeErr != nil {
-		return errors.Join(err, writeErr)
+		return masterSetup{}, writeErr
 	}
-	fallback, setupErr := newMaster(cmd, s.keys.Recovery, true)
-	if setupErr == nil {
-		setupErr = (vault.Options{}).Recover(cmd.Context(), path, fallback.keys)
-	}
-	if setupErr != nil {
-		return fmt.Errorf("save the recovery key and retry with igy recover: %w", errors.Join(err, setupErr))
-	}
-	return nil
+	return newMaster(cmd, s.keys.Recovery, true)
 }

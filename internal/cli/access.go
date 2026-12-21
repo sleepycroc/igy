@@ -17,8 +17,12 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
-func keyring(id string) keystore.OSKeyring {
+func keyringForVault(id string) keystore.OSKeyring {
 	return keystore.OSKeyring{Service: "igy:" + id}
+}
+
+func stagedKeyring(id string) keystore.OSKeyring {
+	return keyringForVault(id + ":pending")
 }
 
 func secret(cmd *cobra.Command, prompt string) ([]byte, error) {
@@ -81,19 +85,36 @@ func unlocked(action vaultAction) func(*cobra.Command, []string) error {
 		if err != nil {
 			return fmt.Errorf("read vault (run igy init for a new vault): %w", err)
 		}
-		r := keystore.Resolver{LookupEnv: os.LookupEnv, ReadPassphrase: passphrase(cmd)}
-		if h.Params == nil {
-			r.Keyring = keyring(h.ID)
-		}
-		master, err := r.Resolve(ctx, h.Params)
-		if err != nil {
-			return fmt.Errorf("unlock vault: %w", err)
-		}
-		v, err := (vault.Options{}).Open(ctx, path, master)
+		v, err := openVault(cmd, path, h)
 		if err != nil {
 			return fmt.Errorf("open vault: %w", err)
 		}
 		defer func() { err = errors.Join(err, v.Close()) }()
 		return action(cmd, v, args)
 	}
+}
+
+func openVault(cmd *cobra.Command, path string, h vault.Header) (*vault.Vault, error) {
+	ctx := cmd.Context()
+	open := func(r keystore.Resolver) (*vault.Vault, error) {
+		master, err := r.Resolve(ctx, h.Params)
+		if err != nil {
+			return nil, fmt.Errorf("unlock vault: %w", err)
+		}
+		return (vault.Options{}).Open(ctx, path, master)
+	}
+	if _, override := os.LookupEnv("IGY_MASTER_KEY"); override || h.Params != nil {
+		return open(keystore.Resolver{LookupEnv: os.LookupEnv, ReadPassphrase: passphrase(cmd)})
+	}
+	v, err := open(keystore.Resolver{Keyring: keyringForVault(h.ID)})
+	var wrong *keystore.WrongKeyError
+	var unavailable *keystore.UnavailableError
+	if errors.As(err, &wrong) || errors.As(err, &unavailable) {
+		staged, stageErr := open(keystore.Resolver{Keyring: stagedKeyring(h.ID)})
+		if stageErr == nil {
+			return staged, nil
+		}
+		return nil, errors.Join(err, stageErr)
+	}
+	return v, err
 }
