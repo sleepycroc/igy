@@ -189,3 +189,30 @@ func TestMaskingNeverMergesNames(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `{"`+h+`":1,"`+h+`":2,"n":3}`, forwarded(t, f, resp, `{"fakeBreeze":1,"fakeBreeze":2,"n":3}`))
 }
+
+// Review 11 R11-1: strings of one request that mask to the same text are
+// each checked against their own source, in either order and at any depth.
+// Distinct names made equal in one of them refuse the request, even beside
+// a sibling whose names the caller already repeated.
+func TestSiblingDocumentsKeepOwnShape(t *testing.T) {
+	merged, repeated := `{"fakeBreeze":1,"%66akeBreeze":2}`, `{"fakeBreeze":1,"fakeBreeze":2}`
+	for depth := range 3 {
+		for _, order := range [][2]string{{merged, repeated}, {repeated, merged}} {
+			for _, path := range []string{anth, chat, resp} {
+				t.Run(fmt.Sprint(path, depth, order[0]), func(t *testing.T) {
+					f := setup(t)
+					_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "fakeBreeze"})
+					require.NoError(t, err)
+					messages := []any{
+						map[string]any{"role": "user", "content": order[0]},
+						map[string]any{"role": "user", "content": order[1]},
+					}
+					body, err := json.Marshal(map[string]any{"model": "fake", "messages": messages, "input": messages})
+					require.NoError(t, err)
+					f.refused(exchange{mode: proxy.Restore, path: path, body: string(body)})
+				})
+			}
+		}
+		merged, repeated = "["+jsonQuote(merged)+"]", "["+jsonQuote(repeated)+"]"
+	}
+}

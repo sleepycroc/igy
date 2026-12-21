@@ -50,9 +50,11 @@ type numberIndex struct {
 	owner func(string) string
 	load  func() (func(string) string, error)
 	saved func() (*matcher, error)
-	// pending maps each masked numeric document to its source; unmasked
-	// lists the numbers of documents that took the text path.
-	pending  map[string]string
+	// pending maps each masked numeric document to the source of every
+	// string that masked to it, so distinct documents with equal masked text
+	// are each checked against their own source; unmasked lists the numbers
+	// of documents that took the text path.
+	pending  map[string][]string
 	unmasked []string
 }
 
@@ -63,7 +65,7 @@ func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
 		return nil, err
 	}
 	return &numberIndex{
-		owner: owner, load: load, pending: make(map[string]string),
+		owner: owner, load: load, pending: make(map[string][]string),
 		saved: func() (*matcher, error) { return x.savedMatcher(ctx) },
 	}, nil
 }
@@ -139,8 +141,10 @@ func (n *numberIndex) documentNumbers(s string) (string, error) {
 		return "", err
 	}
 	result := apply(doc, edits)
-	if shapeOf(n.pending[doc]) != shapeOf(result) {
-		return "", errWire
+	for _, source := range n.pending[doc] {
+		if shapeOf(source) != shapeOf(result) {
+			return "", errWire
+		}
 	}
 	return result + s[len(doc):], nil
 }

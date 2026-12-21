@@ -8,11 +8,10 @@ import (
 )
 
 // shapeOf is what masking must keep of a document: its structure, literals
-// and nested documents (in values and in names), and the number of
-// distinct names in each object,
-// so two names made equal show. Member order is left out (the text path
-// re-encodes documents), and so are the values of strings and numbers (a
-// saved number becomes a quoted handle).
+// and nested documents (in values and in names), and the number of distinct
+// names in each object, so two names made equal show. Member order is left
+// out (the text path re-encodes documents), and so are the values of strings
+// and numbers (a saved number becomes a quoted handle).
 func shapeOf(doc string) string {
 	if !isDocument(doc) {
 		return "v"

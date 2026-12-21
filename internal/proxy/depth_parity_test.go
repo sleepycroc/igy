@@ -98,8 +98,17 @@ func (g depthGen) container(depth int) string {
 // document nests a container one to four layers deep in serialized strings.
 // Number tokens are written §literal§, which every layer quotes unchanged,
 // so render can spell them for the request and for its twin.
-func (g depthGen) document() string {
-	doc := g.container(0)
+func (g depthGen) document() string { return g.nest(g.container(0)) }
+
+// colliding is an object whose names fakeBreeze and %66akeBreeze are
+// distinct but mask alike, beside one random member, nested like any
+// document.
+func (g depthGen) colliding() string {
+	return g.nest(`{"fakeBreeze":§` + g.pick(g.numbers) + `§,"%66akeBreeze":§` + g.pick(g.numbers) + `§,"a":` +
+		g.container(1) + `}`)
+}
+
+func (g depthGen) nest(doc string) string {
 	for range g.rng.IntN(4) {
 		doc = fmt.Sprintf(`{%q:%s,"n":§%s§}`, g.pick(depthNames[:3]), jsonQuote(doc), g.pick(g.numbers))
 	}
@@ -115,9 +124,30 @@ func jsonQuote(s string) string {
 	return string(quoted)
 }
 
-func depthRequest(doc string) string {
-	msg := `{"role":"user","content":` + jsonQuote(doc) + `,"meta":` + doc + `}`
-	return `{"model":"fake","messages":[` + msg + `],"input":[` + msg + `]}`
+// depthRequest sends one document as a message's content and native meta,
+// or several as sibling messages without meta (their names may repeat).
+func depthRequest(docs ...string) string {
+	msgs := make([]string, len(docs))
+	for i, doc := range docs {
+		meta := "null"
+		if len(docs) == 1 {
+			meta = doc
+		}
+		msgs[i] = `{"role":"user","content":` + jsonQuote(doc) + `,"meta":` + meta + `}`
+	}
+	list := strings.Join(msgs, ",")
+	return `{"model":"fake","messages":[` + list + `],"input":[` + list + `]}`
+}
+
+// siblings pairs a document with its respelling, in either order. With
+// fakeBreeze saved both mask to the same text, though the respelling may
+// repeat names the original kept distinct.
+func (g depthGen) siblings(doc string) []string {
+	respelled := strings.ReplaceAll(doc, "%66akeBreeze", "fakeBreeze")
+	if g.rng.IntN(2) == 0 {
+		return []string{doc, respelled}
+	}
+	return []string{respelled, doc}
 }
 
 // savedNumbers maps each saved number literal to its normalized handle.
@@ -144,10 +174,20 @@ func depthGroups() []depthGroup {
 		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 			for _, path := range []string{anth, chat, resp} {
 				group := depthGroup{Mode: mode, Values: values, Path: path}
-				for range 12 {
-					doc := g.document()
-					group.Inputs = append(group.Inputs, depthRequest(render(doc, nil)))
-					group.Twins = append(group.Twins, depthRequest(render(doc, numbers)))
+				for row := range 16 {
+					docs := []string{g.document()}
+					switch {
+					case row >= 14:
+						docs = g.siblings(g.colliding())
+					case row >= 12:
+						docs = g.siblings(docs[0])
+					}
+					inputs, twins := make([]string, len(docs)), make([]string, len(docs))
+					for k, doc := range docs {
+						inputs[k], twins[k] = render(doc, nil), render(doc, numbers)
+					}
+					group.Inputs = append(group.Inputs, depthRequest(inputs...))
+					group.Twins = append(group.Twins, depthRequest(twins...))
 				}
 				groups = append(groups, group)
 			}

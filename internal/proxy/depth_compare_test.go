@@ -145,39 +145,40 @@ func sameMembers(got, want map[string]any, numbers map[string]string) bool {
 	return true
 }
 
-// messageShape is the shape of the generated message's content and meta:
-// structure, literals, the number of distinct names per object and nested
-// documents, in values and in names, with member order, scalar values and
-// notices ignored.
+// messageShape is the shape of every generated message's content and
+// meta, as a sorted list: structure, literals, the number of distinct names
+// per object and nested documents, in values and in names, with member
+// order, scalar values and notices ignored.
 func messageShape(body string) string {
-	message := generated(decodeAny(body))
-	content, _ := splitNotices(fmt.Sprint(message["content"]))
-	meta, err := json.Marshal(message["meta"])
-	if err != nil {
-		return "invalid"
+	var shapes []string
+	for _, message := range generated(decodeAny(body)) {
+		content, _ := splitNotices(fmt.Sprint(message["content"]))
+		meta, err := json.Marshal(message["meta"])
+		if err != nil {
+			return "invalid"
+		}
+		shapes = append(shapes, skeleton(content)+"|"+skeleton(string(meta)))
 	}
-	return skeleton(content) + "|" + skeleton(string(meta))
+	slices.Sort(shapes)
+	return strings.Join(shapes, ";")
 }
 
-func generated(v any) map[string]any {
+func generated(v any) []map[string]any {
+	var found []map[string]any
 	switch t := v.(type) {
 	case map[string]any:
 		if _, ok := t["meta"]; ok {
-			return t
+			return []map[string]any{t}
 		}
 		for _, item := range t {
-			if found := generated(item); found != nil {
-				return found
-			}
+			found = append(found, generated(item)...)
 		}
 	case []any:
 		for _, item := range t {
-			if found := generated(item); found != nil {
-				return found
-			}
+			found = append(found, generated(item)...)
 		}
 	}
-	return nil
+	return found
 }
 
 func skeleton(doc string) string {

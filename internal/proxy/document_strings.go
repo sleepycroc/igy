@@ -30,7 +30,7 @@ func (mask textMask) documentStrings(n *numberIndex, s string) (string, error) {
 		return "", err
 	}
 	result := apply(s, edits)
-	n.pending[result] = s
+	n.pending[result] = append(n.pending[result], s)
 	return result, nil
 }
 
