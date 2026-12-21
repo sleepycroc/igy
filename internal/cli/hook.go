@@ -18,7 +18,7 @@ func newHookCommand(registry adapter.Registry) *cobra.Command {
 	return &cobra.Command{
 		Use: "hook <harness> <event>", Short: "Handle one assistant event from stdin",
 		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			h, err := registry.Lookup(args[0])
 			if err != nil {
 				return err
@@ -28,8 +28,16 @@ func newHookCommand(registry adapter.Registry) *cobra.Command {
 			if !ok {
 				return errors.New("unsupported hook event or harness not connected")
 			}
-			wire, handleErr := handleHook(cmd, profile, event)
-			if handleErr != nil || len(wire) == 0 {
+			r := adapter.Runtime{Profile: profile, Lock: lockSetup}
+			delivered := false
+			defer func() {
+				if finishErr := r.Finish(delivered); finishErr != nil {
+					err = errors.Join(err, errors.New("cannot finalize hook notices"))
+				}
+			}()
+			wire, handleErr := handleHook(cmd, &r, event)
+			valid := handleErr == nil && len(wire) != 0
+			if !valid {
 				// Command errors fail open on some clients. Return a valid
 				// denial with exit 0 instead, without echoing any diagnostics.
 				if event.Block == nil {
@@ -37,15 +45,17 @@ func newHookCommand(registry adapter.Registry) *cobra.Command {
 				}
 				wire = event.Block(hookFailure)
 			}
-			if _, err = cmd.OutOrStdout().Write(wire); err != nil {
+			n, writeErr := cmd.OutOrStdout().Write(wire)
+			if writeErr != nil || n != len(wire) {
 				return errors.New("cannot deliver hook response")
 			}
+			delivered = valid
 			return nil
 		},
 	}
 }
 
-func handleHook(cmd *cobra.Command, profile adapter.Profile, event adapter.Event) ([]byte, error) {
+func handleHook(cmd *cobra.Command, r *adapter.Runtime, event adapter.Event) ([]byte, error) {
 	const limit = 32 << 20
 	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), limit+1))
 	if err != nil || len(data) > limit || event.Parse == nil {
@@ -61,7 +71,7 @@ func handleHook(cmd *cobra.Command, profile adapter.Profile, event adapter.Event
 		if buildErr != nil {
 			return buildErr
 		}
-		r := adapter.Runtime{Engine: e, Home: cfg.Paths.Home, Profile: profile}
+		r.Engine, r.Home = e, cfg.Paths.Home
 		var runErr error
 		wire, runErr = r.Handle(cmd.Context(), event, req)
 		return runErr

@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/engine"
@@ -10,21 +11,27 @@ import (
 
 // Runtime borrows the unlocked engine for one hook invocation.
 type Runtime struct {
-	Engine  *engine.Engine
-	Home    string
-	Profile Profile
+	Engine   *engine.Engine
+	Lock     func(*os.File) error
+	Home     string
+	Profile  Profile
+	delivery delivery
 }
 
 // Handle only returns a complete wire response. The caller must discard the
 // bytes and use Event.Block on any error, including vault unlock/close errors.
-func (r Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte, error) {
-	if req.Encode == nil {
+// Always call Finish after attempting delivery, including on error.
+func (r *Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte, error) {
+	if req.Encode == nil || r.Engine == nil || (req.Session != "" && r.Lock == nil) {
 		return nil, errInvalidEvent
 	}
 	// Native IDs are local to each assistant. An empty session deliberately
 	// disables deduplication, including the protocol marker.
 	if req.Session != "" {
 		req.Session = engine.Session(r.Profile.Name + ":" + string(req.Session))
+		if err := r.begin(req, event.Flow); err != nil {
+			return nil, err
+		}
 	}
 	switch event.Flow {
 	case PreTool:
@@ -38,7 +45,7 @@ func (r Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte, 
 
 var errInvalidEvent = errors.New("invalid hook event")
 
-func (r Runtime) restore(ctx context.Context, event Event, req Request) ([]byte, error) {
+func (r *Runtime) restore(ctx context.Context, event Event, req Request) ([]byte, error) {
 	if r.Profile.Restore != Hook || req.Destination == nil {
 		return nil, errInvalidEvent
 	}
@@ -68,14 +75,16 @@ func (r Runtime) restore(ctx context.Context, event Event, req Request) ([]byte,
 		return nil, err
 	}
 	if deferNotice {
-		if err = r.remember(req, notice); err != nil {
+		path := r.receipt(req)
+		if err = publish(path, []byte(notice), false); err != nil {
 			return nil, err
 		}
+		r.delivery.prepared = path
 	}
 	return wire, nil
 }
 
-func (r Runtime) hasPostTool() bool {
+func (r *Runtime) hasPostTool() bool {
 	for _, event := range r.Profile.Events {
 		if event.Flow == PostTool {
 			return true
@@ -84,7 +93,7 @@ func (r Runtime) hasPostTool() bool {
 	return false
 }
 
-func (r Runtime) mask(ctx context.Context, flow Flow, req Request) ([]byte, error) {
+func (r *Runtime) mask(ctx context.Context, flow Flow, req Request) ([]byte, error) {
 	source := engine.UserInput
 	if flow == PostTool {
 		source = engine.ToolOutput
@@ -97,7 +106,11 @@ func (r Runtime) mask(ctx context.Context, flow Flow, req Request) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	lines := append(result.Notices, info...)
+	result.Notices = append(result.Notices, info...)
+	lines, err := r.pending(req, flow, result)
+	if err != nil {
+		return nil, err
+	}
 	resp := Response{}
 	if flow != ObservePrompt {
 		resp.Replacement = &result.Text
@@ -105,7 +118,7 @@ func (r Runtime) mask(ctx context.Context, flow Flow, req Request) ([]byte, erro
 		lines = append(lines, "[igy] prompt unchanged in storage; use igy run and scrub session logs.")
 	}
 	if flow == PostTool {
-		restored, takeErr := r.take(req)
+		restored, takeErr := r.restored(req)
 		if takeErr != nil {
 			return nil, takeErr
 		}
