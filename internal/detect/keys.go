@@ -34,6 +34,17 @@ var (
 	reference   = regexp.MustCompile(`\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
 )
 
+// IsPlaceholderOrReference checks a decoded dotenv value and its source
+// literal. Import recognizes unquoted Windows references as well as shell ones.
+func IsPlaceholderOrReference(value, literal string) bool {
+	var quote byte
+	if len(literal) >= 2 && (literal[0] == '"' || literal[0] == '\'') && literal[len(literal)-1] == literal[0] {
+		quote = literal[0]
+		literal = literal[1 : len(literal)-1]
+	}
+	return placeholder.MatchString(strings.TrimSpace(value)) || templateValue(strings.TrimSpace(literal), quote, true)
+}
+
 // A provider-like variable name is not a key, even inside a quoted
 // placeholder. A complete provider credential after a dollar is different.
 func referenceSpans(text string) [][]int {
