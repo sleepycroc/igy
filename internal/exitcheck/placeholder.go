@@ -18,10 +18,10 @@ const (
 	// Short options are command-specific. Do not let the field matcher
 	// restart after a hyphen and reinterpret an unlisted flag as an assignment.
 	flag = `--(?:password|passwd|api-?key|token|secret|client-secret|access-key)(?:[ \t]+|=)`
-	// Quoted JSON keys may have a multiline value. A plain assignment
-	// ends at the line break, even when there is no value.
-	assignment = field + `(?:["']\s*:\s*|["']?[ \t]*[:=][ \t]*)`
-	position   = `(?:^|[^\w-])(?:` + flag + `|bearer[ \t]+|` + assignment + `)["']?`
+	// JSON permits whitespace across lines. Only a colon can introduce an
+	// indented YAML scalar; an empty dotenv assignment ends on its line.
+	assignment = field + `(?:["']\s*:\s*|["']?[ \t]*=[ \t]*|[ \t]*:[ \t]*(?:\r?\n[ \t]+)?)`
+	position   = `(?:^|[^\w-])(?:` + flag + `|bearer[ \t]+|` + assignment + `)(?:["']\s*)?`
 	template   = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
 		`\b(?:sk-|ghp_|sk_live_|sk_test_)[a-z0-9_.-]*x{3,}\b)`
 	filler = `(?:x{3,}|changeme|placeholder|replace[_-]?me)\b`
@@ -50,16 +50,43 @@ func CredentialPositions(text string) map[int]token.Type {
 		// The last ASCII separator of a prefix can also be the leading
 		// boundary of a nested prefix, as in "secret: Bearer …".
 		offset = end - 1
-		if end == len(text) || text[end] == '\r' || text[end] == '\n' {
+		if end == len(text) || text[end] == '\r' || text[end] == '\n' || siblingLine(text, start, end) {
 			continue
 		}
 		kind := credentialKind(strings.ToLower(text[start:end]))
 		positions[end] = kind
-		// A detector may exclude padding inside opening quotes.
-		trimmed := strings.TrimLeft(text[end:], " \t")
-		positions[len(text)-len(trimmed)] = kind
+		// A registered password can include the padding after its opening
+		// quote, while a format detector starts at the first non-space byte.
+		prefix := strings.TrimRight(text[start:end], " \t\r\n")
+		if strings.HasSuffix(prefix, `"`) || strings.HasSuffix(prefix, `'`) {
+			positions[start+len(prefix)] = kind
+		}
 	}
 	return positions
+}
+
+// A plain YAML value on the next line must be indented beyond its key.
+// A newline inside an already-open quote is part of the value instead.
+func siblingLine(text string, start, end int) bool {
+	colon := strings.LastIndexByte(text[start:end], ':')
+	if colon < 0 {
+		return false
+	}
+	colon += start
+	before, after, multiline := strings.Cut(text[colon+1:end], "\n")
+	if !multiline || strings.TrimSpace(before) != "" {
+		return false
+	}
+	key := strings.TrimSpace(text[start:colon])
+	if strings.HasSuffix(key, `"`) || strings.HasSuffix(key, `'`) {
+		return false
+	}
+	line := text[strings.LastIndexByte(text[:colon], '\n')+1 : colon]
+	return indentation(after) <= indentation(line)
+}
+
+func indentation(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " \t"))
 }
 
 func credentialKind(hint string) token.Type {
@@ -79,11 +106,17 @@ func (c Checker) placeholders(ctx context.Context, text string) []Block {
 	matches := credential.FindAllStringSubmatchIndex(text, -1)
 	blocks := make([]Block, 0, len(matches))
 	for _, m := range matches {
-		start, end := m[2], m[3]
+		hintStart, start, end := m[0], m[2], m[3]
 		if start < 0 {
 			start, end = m[4], m[5]
+		} else if siblingLine(text, m[0], start) {
+			// An explicit template still blocks without the preceding field.
+			if !credential.MatchString(text[start:end]) {
+				continue
+			}
+			hintStart = start
 		}
-		hint := strings.ToLower(text[m[0]:end])
+		hint := strings.ToLower(text[hintStart:end])
 		b := c.suggest(ctx, credentialKind(hint), provider(hint))
 		b.Start, b.End = start, end
 		blocks = append(blocks, *b)

@@ -19,6 +19,53 @@ func TestFiveNoIgnore(t *testing.T) {
 	checkEmptyFields(t, false)
 }
 
+func TestSixFields(t *testing.T) {
+	const value = "agent@example.invalid"
+	for _, tc := range []struct{ name, before, after string }{
+		{"yamlLF", "password:\n  ", "\n"},
+		{"yamlCRLF", "api_key:\r\n  \"", "\"\r\n"},
+		{"yamlNested", "account:\n  password:\n    '", "'\n"},
+		{"yamlInline", "account:\n  password: '", "'\n"},
+		{"yamlNext", "secret:\r\n  token:\r\n    api_key: ", "\r\n"},
+		{"quotedYaml", "'password':\n  ", "\n"},
+		{"json", `{"secret": {"password":"`, `"}}`},
+		{"multiJSON", "{\"secret\":\r\n  {\"api_key\"\n   :\r\n    \"", "\"}}"},
+		{"CRLF", "PASSWORD=\r\nSECRET=  \r\nAPI_KEY=", ""},
+		{"flag", "token:\r\n  client --client-secret='", "'"},
+		{"header", "PASSWORD=\r\nAuthorization: Bearer ", "\r\n"},
+		{"shellQuoted", "client --password '\n  ", "'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			ctx := t.Context()
+			h, err := f.e.Mask(ctx, "", engine.ToolOutput, value)
+			require.NoError(t, err)
+			raw, wire := tc.before+value+tc.after, tc.before+h.Text+tc.after
+			for _, dst := range []exitcheck.Destination{exitcheck.ExternalSend("mail"), exitcheck.File("code.go"), exitcheck.File(".env.example")} {
+				r, restoreErr := f.e.Restore(ctx, "", dst, wire)
+				require.NoError(t, restoreErr)
+				assert.Empty(t, r.Text)
+				if assert.NotNil(t, r.Block) {
+					assert.Equal(t, exitcheck.Denied, r.Block.Reason)
+				}
+			}
+			list, err := f.v.List(ctx)
+			require.NoError(t, err)
+			require.Len(t, list, 1)
+			assert.True(t, list[0].LastAIOutput.IsZero())
+			require.NoError(t, f.v.Ignore(ctx, token.EMAIL, value))
+			m, err := f.e.Mask(ctx, "", engine.ModelBound, raw)
+			require.NoError(t, err)
+			assert.Equal(t, wire, m.Text)
+			assert.Len(t, m.Notices, 1)
+			r, err := f.e.Restore(ctx, "", exitcheck.Command{}, wire)
+			require.NoError(t, err)
+			require.Nil(t, r.Block)
+			require.Equal(t, raw, r.Text)
+		})
+	}
+}
+
 func checkEmptyFields(t *testing.T, ignore bool) {
 	t.Helper()
 	const value = "agent@example.invalid"
