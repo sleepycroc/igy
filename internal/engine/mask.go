@@ -21,7 +21,7 @@ type message struct {
 	metadata metadataIndex
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
-	encoded  map[string]string
+	encoded  map[vault.Span]string
 	session  Session
 	source   Source
 	text     string
@@ -40,9 +40,7 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
 	msg.session, msg.source, msg.text = session, source, text
-	if err = msg.addSpellings(); err != nil {
-		return Result{}, err
-	}
+	msg.encoded = make(map[vault.Span]string)
 	spans, err := e.components(ctx, msg)
 	if err != nil {
 		return Result{}, fmt.Errorf("filter findings: %w", err)

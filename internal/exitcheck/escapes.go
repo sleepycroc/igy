@@ -11,24 +11,54 @@ import (
 // Decode escape sequences even in a JSON fragment embedded in a command.
 // Each successful pass shortens the text. Keep original byte boundaries
 // so a refusal points to the actual spelling supplied by the caller.
-var escape = regexp.MustCompile(`%[[:xdigit:]]{2}|\\(?:["\\/bfnrt]|` +
-	`u[dD][89aAbB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2}|u[[:xdigit:]]{4})`)
+const jsonEscape = `\\(?:["\\/bfnrt]|` +
+	`u[dD][89aAbB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2}|u[[:xdigit:]]{4})`
+
+var (
+	escape   = regexp.MustCompile(`%[[:xdigit:]]{2}|` + jsonEscape)
+	jsonOnly = regexp.MustCompile(jsonEscape)
+)
 
 type sourceText struct {
 	text    string
 	offsets []int
 }
 
-// DecodedViews yields each decoded layer and a mapping from its byte
-// boundaries to the original input. The caller still scans literal text.
+// JSONEscapeInteriors marks byte boundaries strictly inside escape units.
+// A match may include an entire unit but cannot splice through one.
+func JSONEscapeInteriors(text string) map[int]bool {
+	var inside map[int]bool
+	for _, m := range jsonOnly.FindAllStringIndex(text, -1) {
+		if inside == nil {
+			inside = make(map[int]bool)
+		}
+		for i := m[0] + 1; i < m[1]; i++ {
+			inside[i] = true
+		}
+	}
+	return inside
+}
+
+// DecodedViews yields each JSON layer with literal percent triplets intact,
+// then mixed URL/JSON layers if present. The caller scans raw bytes as well.
 func DecodedViews(text string) iter.Seq2[string, func(int) int] {
 	return func(yield func(string, func(int) int) bool) {
-		for view := (sourceText{text: text}); ; {
-			next, ok := view.unescape()
-			if !ok || !yield(next.text, next.raw) {
-				return
+		mixed := strings.Contains(text, "%")
+		for _, pattern := range []*regexp.Regexp{jsonOnly, escape} {
+			if pattern == escape && !mixed {
+				break
 			}
-			view = next
+			for view := (sourceText{text: text}); ; {
+				next, ok := view.decode(pattern)
+				if !ok {
+					break
+				}
+				if !yield(next.text, next.raw) {
+					return
+				}
+				mixed = mixed || strings.Contains(next.text, "%")
+				view = next
+			}
 		}
 	}
 }
@@ -41,10 +71,14 @@ func (s sourceText) raw(i int) int {
 }
 
 func (s sourceText) unescape() (sourceText, bool) {
+	return s.decode(escape)
+}
+
+func (s sourceText) decode(pattern *regexp.Regexp) (sourceText, bool) {
 	if !strings.ContainsAny(s.text, `\%`) {
 		return sourceText{}, false
 	}
-	matches := escape.FindAllStringIndex(s.text, -1)
+	matches := pattern.FindAllStringIndex(s.text, -1)
 	if len(matches) == 0 {
 		return sourceText{}, false
 	}
