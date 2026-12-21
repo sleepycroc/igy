@@ -5,11 +5,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sleepycroc/igy/internal/token"
+	"github.com/sleepycroc/igy/internal/vault"
+
 	"github.com/stretchr/testify/require"
 )
 
 func TestStateScrubsTextAndStructuredValuesButReportsOpaqueCells(t *testing.T) {
-	o, _ := fixture(t)
+	o, v := fixture(t)
 	path := filepath.Join(o.Home, "state_5.sqlite")
 	db, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
@@ -17,13 +20,17 @@ func TestStateScrubsTextAndStructuredValuesButReportsOpaqueCells(t *testing.T) {
 	ctx := t.Context()
 	_, err = db.ExecContext(ctx, string(data(t, filepath.Join("testdata", "codex_state.sql"))))
 	require.NoError(t, err)
+	handle, err := v.GetOrCreate(ctx, vault.Entry{Type: token.PW, Value: "RESTORED"})
+	require.NoError(t, err)
+	const prompt = `{"RESTORED":1}`
 	const phone = "010-0000-0000"
 	const nested = `{ "010-0000-0000" : [ "\u0030\u00310-0000-0000" ], "other" : 1.00 }`
 	_, err = db.ExecContext(ctx, `PRAGMA journal_mode=WAL;
- INSERT INTO threads(id,rollout_path,created_at,updated_at,source,model_provider,cwd,title,sandbox_policy,approval_mode,first_user_message,preview) VALUES('s','/file',0,0,'exec','probe','/project',?1,'{}','none',?1,?1),('other','/other',0,0,'exec','probe','/project',?1,'{}','none',?1,?1);
+ INSERT INTO threads(id,rollout_path,created_at,updated_at,source,model_provider,cwd,title,sandbox_policy,approval_mode,first_user_message,preview) VALUES('s','/file',0,0,'exec','probe','/project',?3,'{}','none',?3,?3),('other','/other',0,0,'exec','probe','/project',?1,'{}','none',?1,?1);
  INSERT INTO thread_dynamic_tools(thread_id,position,name,description,input_schema) VALUES('s',0,'tool',?1,?2);
  INSERT INTO thread_attachments VALUES ('a','s','probe','identity',?2,0);
- INSERT INTO guardian_review_feedback VALUES ('f','s',x'00ff01');`, phone, nested)
+ INSERT INTO thread_attachments VALUES ('bad','s','probe','broken','broken RESTORED {',0);
+ INSERT INTO guardian_review_feedback VALUES ('f','s',x'00ff01');`, phone, nested, prompt)
 	require.NoError(t, err)
 	lock, err := db.Conn(ctx)
 	require.NoError(t, err)
@@ -44,15 +51,17 @@ func TestStateScrubsTextAndStructuredValuesButReportsOpaqueCells(t *testing.T) {
 	require.Contains(t, r.Unscrubbed[0], "guardian_review_feedback.record: opaque")
 	var title, first, preview string
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT title,first_user_message,preview FROM threads WHERE id='s'").Scan(&title, &first, &preview))
-	require.Contains(t, title, "⟦PHONE:")
+	require.Equal(t, `{"`+handle+`":1}`, title)
 	require.Equal(t, title, first)
 	require.Equal(t, title, preview)
 	var description, input, payload, other, blob string
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT description,input_schema FROM thread_dynamic_tools").Scan(&description, &input))
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT payload FROM thread_attachments").Scan(&payload))
-	require.Equal(t, title, description)
-	require.Equal(t, `{ "010-0000-0000" : [ "`+title+`" ], "other" : 1.00 }`, input)
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT payload FROM thread_attachments WHERE id='a'").Scan(&payload))
+	require.Contains(t, description, "⟦PHONE:")
+	require.Equal(t, `{ "010-0000-0000" : [ "`+description+`" ], "other" : 1.00 }`, input)
 	require.Equal(t, input, payload)
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT payload FROM thread_attachments WHERE id='bad'").Scan(&payload))
+	require.Equal(t, "broken "+handle+" {", payload)
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT title FROM threads WHERE id='other'").Scan(&other))
 	require.Equal(t, phone, other)
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT hex(record) FROM guardian_review_feedback").Scan(&blob))

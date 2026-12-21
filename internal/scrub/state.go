@@ -141,10 +141,8 @@ func (o Options) fieldChanges(ctx context.Context, tx *sql.Tx, f stateField, id 
 func (o Options) maskStateText(ctx context.Context, f stateField, s string) (string, error) {
 	schema := f.table == "thread_dynamic_tools" && f.name == "input_schema"
 	metadata := f.table == "projects" && f.name == "metadata"
-	trimmed := strings.TrimSpace(s)
-	structured := strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, `"`)
 	attachment := f.table == "thread_attachments" && f.name == "payload"
-	if schema || metadata || attachment || (structured && json.Valid([]byte(s))) {
+	if (schema || metadata || attachment) && json.Valid([]byte(s)) {
 		v, err := o.replay().record(ctx, []byte(s))
 		return string(v), err
 	}
