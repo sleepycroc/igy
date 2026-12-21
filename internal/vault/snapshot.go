@@ -15,7 +15,7 @@ func (v *Vault) Export(ctx context.Context, path string) error {
 // Import installs an encrypted snapshot at a new path without requiring
 // the old master key. Use Recover to unlock it on another machine.
 func Import(ctx context.Context, source, destination string) error {
-	db, err := connect(source, false)
+	db, err := connect(ctx, source, false)
 	if err != nil {
 		return err
 	}

@@ -45,29 +45,38 @@ CREATE TABLE notices (
 
 // SQLite derives sidecar permissions from the database even for read-only
 // header inspection. Tighten it first, then cover files created on first
-// access without changing the process-wide umask. Import sources are not
-// working vaults and must not have their permissions rewritten.
+// access without changing the process-wide umask. Import only runs the
+// sidecar checks because the external database must retain its mode.
 func privateDB(ctx context.Context, path string, writable bool) (*sql.DB, error) {
-	if err := secureFiles(path); err != nil {
+	if err := secureFile(path); err != nil {
+		return nil, fmt.Errorf("secure vault: %w", err)
+	}
+	return connect(ctx, path, writable)
+}
+
+func connect(ctx context.Context, path string, writable bool) (*sql.DB, error) {
+	if err := secureSidecars(path); err != nil {
 		return nil, err
 	}
-	db, err := connect(path, writable)
+	db, err := openSQLite(path, writable)
 	if err != nil {
 		return nil, err
 	}
-	if _, err = db.ExecContext(ctx, "PRAGMA schema_version"); err == nil {
-		err = secureFiles(path)
-	}
+	// SQLite can reset even pre-existing empty sidecars to the database
+	// mode on first access. Secure both before handing out the connection,
+	// including when reading the schema failed partway through.
+	_, err = db.ExecContext(ctx, "PRAGMA schema_version")
+	err = errors.Join(err, secureSidecars(path))
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	return db, nil
 }
 
-func secureFiles(path string) error {
-	for _, suffix := range []string{"", "-wal", "-shm"} {
+func secureSidecars(path string) error {
+	for _, suffix := range []string{"-wal", "-shm"} {
 		err := secureFile(path + suffix)
-		if suffix != "" && errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
@@ -105,7 +114,7 @@ func secureFile(path string) (err error) {
 	return f.Chmod(0o600)
 }
 
-func connect(path string, writable bool) (*sql.DB, error) {
+func openSQLite(path string, writable bool) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err

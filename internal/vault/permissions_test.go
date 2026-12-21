@@ -74,9 +74,12 @@ func TestImportPreservesSourcePermissions(t *testing.T) {
 	source := copiedVault(t)
 	dst := filepath.Join(t.TempDir(), "private.db")
 	require.NoError(t, Import(t.Context(), source, dst))
-	for path, want := range map[string]os.FileMode{source: 0o644, dst: 0o600} {
+	for path, want := range map[string]os.FileMode{
+		source: 0o644, dst: 0o600, source + "-wal": 0o600, source + "-shm": 0o600,
+	} {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
+		t.Logf("%s: %04o", filepath.Base(path), info.Mode().Perm())
 		require.Equal(t, want, info.Mode().Perm())
 	}
 }
