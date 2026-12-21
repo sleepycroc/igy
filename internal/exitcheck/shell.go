@@ -8,6 +8,7 @@ import (
 var (
 	envName = regexp.MustCompile(`^[a-zA-Z_]\w*$`)
 	bearer  = regexp.MustCompile(`(?i)^(?:authorization:[ \t]*)?bearer[ \t]+`)
+	envTool = regexp.MustCompile(`(?:^|/)env$`)
 )
 
 // A shell word ends only at an unquoted separator. Keep the source spelling:
@@ -45,40 +46,64 @@ func unquoteWord(word fragment) fragment {
 // After the executable, even NAME=value is an ordinary argument.
 func (s *fieldScanner) command(line fragment) {
 	if m := bearer.FindStringIndex(line.text); m != nil {
-		line = line.drop(m[1])
-		s.shellValue(fragment{text: line.text[:wordEnd(line.text)], base: line.base}, hintFor("Bearer"))
+		value := line.drop(m[1])
+		s.shellValue(fragment{text: value.text[:wordEnd(value.text)], base: value.base}, hintFor("Bearer"))
 	}
-	prefix := true
-	options := true
-	var next fieldHint
+	var state commandState
 	for rest := line.trim(); rest.text != ""; {
 		end := wordEnd(rest.text)
 		if end == 0 {
-			prefix, options, next = true, true, fieldHint{}
+			state = commandState{}
 			rest = rest.drop(1).trim()
 			continue
 		}
 		word := fragment{text: rest.text[:end], base: rest.base}
 		rest = rest.drop(end).trim()
-		switch {
-		case !options:
-			continue
-		case next.kind != "":
-			s.shellValue(word, next)
-			next = fieldHint{}
-		case word.text == "--":
-			options = false
-		case prefix && word.text == "export":
-			continue
-		case prefix && s.environment(word):
-			continue
-		case prefix && proseBoundary(word.text):
-			// Prose or a diagnostic handle before a field is not a command.
-			continue
-		default:
-			prefix = false
-			next = s.option(word)
+		// A shell script has its own command separators and assignment
+		// prefixes. Scan its contents once, in the inner command.
+		if s.checkFillers && (!state.shell || !state.source) {
+			s.fallback(&state, word, rest.text)
 		}
+		s.word(&state, word)
+	}
+}
+
+type commandState struct {
+	keyword                                      fieldHint
+	next                                         fieldHint
+	assigned, executable, literal, shell, source bool
+}
+
+func scriptOption(word string) bool {
+	return word == "-c" || word == "-lc"
+}
+
+func (s *fieldScanner) word(state *commandState, word fragment) {
+	part := unquoteWord(word)
+	switch {
+	case state.literal:
+		return
+	case state.source && state.shell:
+		state.source = false
+		s.script(part)
+	case state.next.kind != "":
+		s.shellValue(word, state.next)
+		state.next = fieldHint{}
+	case part.text == "--":
+		state.literal = true
+	case !state.executable && (part.text == "export" || envTool.MatchString(part.text)):
+		return
+	case !state.executable && s.environment(word):
+		state.assigned = true
+	case !state.executable && proseBoundary(word.text):
+		return
+	default:
+		if !state.executable {
+			state.executable = true
+			state.shell = shellName.MatchString(part.text)
+		}
+		state.source = scriptOption(part.text)
+		state.next = s.option(word)
 	}
 }
 
@@ -86,11 +111,16 @@ func proseBoundary(word string) bool {
 	return strings.HasPrefix(word, "[") || strings.HasPrefix(word, "⟦") || word[0] >= 128
 }
 
+func binding(text string) bool {
+	name, _, ok := strings.Cut(text, "=")
+	return ok && envName.MatchString(name)
+}
+
 func (s *fieldScanner) environment(word fragment) bool {
-	name, _, ok := strings.Cut(word.text, "=")
-	if !ok || !envName.MatchString(name) {
+	if !binding(word.text) {
 		return false
 	}
+	name, _, _ := strings.Cut(word.text, "=")
 	if fieldName.MatchString(name) {
 		s.shellValue(word.drop(len(name)+1), hintFor(name))
 	}
@@ -100,17 +130,27 @@ func (s *fieldScanner) environment(word fragment) bool {
 func (s *fieldScanner) option(word fragment) fieldHint {
 	part := unquoteWord(word)
 	name, _, attached := strings.Cut(part.text, "=")
+	valueStart := len(name) + 1
+	name = unquoteWord(fragment{text: name}).text
 	switch {
 	case argvOption.MatchString(name):
 		hint := hintFor(name)
 		if !attached {
 			return hint
 		}
-		s.shellValue(part.drop(len(name)+1), hint)
+		s.shellValue(part.drop(valueStart), hint)
+	case attached && strings.EqualFold(name, "--header"):
+		s.header(unquoteWord(part.drop(valueStart)))
 	case strings.Contains(part.text, ":") && bearer.MatchString(part.text):
-		s.shellValue(part.drop(len(bearer.FindString(part.text))), hintFor("Bearer"))
+		s.header(part)
 	}
 	return fieldHint{}
+}
+
+func (s *fieldScanner) header(part fragment) {
+	if m := bearer.FindStringIndex(part.text); m != nil {
+		s.shellValue(part.drop(m[1]), hintFor("Bearer"))
+	}
 }
 
 func (s *fieldScanner) shellValue(word fragment, hint fieldHint) {

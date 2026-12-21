@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	argvOption = regexp.MustCompile(`(?i)^--(?:password|passwd|api-?key|token|secret|client-secret|access-key)$`)
+	argvOption = regexp.MustCompile(`(?i)^` + longOption + `$`)
 	fieldName  = regexp.MustCompile(`(?i)^` + credentialName + `$`)
 	shellName  = regexp.MustCompile(`(?:^|/)(?:sh|bash|dash|zsh|ksh|ash)$`)
 )
@@ -83,13 +83,13 @@ func (s *fieldScanner) jsonString(part fragment) {
 	if j.key {
 		j.key = false
 		j.script = decoded == "command" || decoded == "cmd" || decoded == "script"
-		if fieldName.MatchString(decoded) {
+		if fieldName.MatchString(decoded) || strings.EqualFold(decoded, "Authorization") {
 			j.next = hintFor(decoded)
 		}
 		return
 	}
 	value := fragment{text: decoded, base: part.base}
-	child := fieldScanner{Fields: s.Fields}
+	child := fieldScanner{Fields: s.Fields, checkFillers: s.checkFillers}
 	if escaped {
 		child.index = make(fieldIndex)
 		value.base = 0
@@ -104,7 +104,7 @@ func (s *fieldScanner) jsonString(part fragment) {
 		child.script(value)
 	case !j.object() && !j.literal:
 		j.literal = decoded == "--"
-		j.script = j.shell && (decoded == "-c" || decoded == "-lc")
+		j.script = j.shell && scriptOption(decoded)
 		j.shell = shellName.MatchString(decoded)
 		j.next = child.option(value)
 	}

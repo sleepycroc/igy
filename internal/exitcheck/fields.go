@@ -64,7 +64,7 @@ const credentialName = `(?:` + field + `|key)`
 
 var (
 	assignment = regexp.MustCompile(`(?i)(?:^|[^\w-])(` + credentialName + `)["']?[ \t]*:`)
-	dotenv     = regexp.MustCompile(`(?i)^(?:export[ \t]+)?(` + credentialName + `)[ \t]*=[ \t]+`)
+	dotenv     = regexp.MustCompile(`(?i)^(?:export[ \t]+)?(` + credentialName + `)(?:[ \t]+=[ \t]*|=[ \t]+)`)
 	mappingKey = regexp.MustCompile(`^(?:[\w.-]+|"[^"]+"|'[^']+')[ \t]*:(?:[ \t]|$)`)
 	blockStyle = regexp.MustCompile(`^[|>](?:[+-]?[1-9]?|[1-9][+-])$`)
 )
@@ -88,16 +88,21 @@ func (f Fields) ContentStart(start int) int {
 
 type fieldScanner struct {
 	Fields
-	pending fieldHint
-	json    jsonCursor
-	indent  int
-	quote   byte
-	block   bool
+	pending      fieldHint
+	json         jsonCursor
+	indent       int
+	quote        byte
+	block        bool
+	checkFillers bool
 }
 
 // ScanFields tokenizes assignments, arguments and structured fields once.
 func ScanFields(text string) Fields {
-	s := fieldScanner{Fields: Fields{index: make(fieldIndex)}}
+	return scanFields(text, false)
+}
+
+func scanFields(text string, checkFillers bool) Fields {
+	s := fieldScanner{Fields: Fields{index: make(fieldIndex)}, checkFillers: checkFillers}
 	for base := 0; base < len(text); {
 		raw, _, _ := strings.Cut(text[base:], "\n")
 		line := fragment{text: strings.TrimSuffix(raw, "\r"), base: base}
@@ -159,6 +164,7 @@ func (s *fieldScanner) assignment(body fragment, indent int) {
 	// still starts a new field rather than supplying the empty value.
 	if m := dotenv.FindStringSubmatchIndex(body.text); m != nil {
 		value := body.drop(m[1])
+		value.text = strings.TrimRight(value.text, " \t")
 		end := wordEnd(value.text)
 		name, _, pair := strings.Cut(value.text[:end], "=")
 		if end == len(value.text) && (!pair || !envName.MatchString(name)) {
