@@ -77,14 +77,10 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	}
 	input := body[key]
 	delete(body, key)
-	controls, err := x.numbers.takeControls(body)
-	if err != nil {
-		return nil, err
-	}
+	wrapControls(body)
 	if err = h.mask(ctx, body, false); err != nil {
 		return nil, err
 	}
-	maps.Copy(body, controls)
 	switch text := input.(type) {
 	case string:
 		masked, maskErr := h.text(ctx, text, false)
@@ -100,31 +96,30 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	default:
 		return nil, errWire
 	}
+	if _, err = x.numbers.numberPass(body); err != nil {
+		return nil, err
+	}
 	x.protocol(body)
 	return json.Marshal(body)
 }
 
 // An unknown endpoint has no message structure: mask every value.
 func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
-	controls := make(object)
 	if body := obj(raw); body != nil {
-		var err error
-		if controls, err = x.numbers.takeControls(body); err != nil {
-			return nil, err
-		}
+		wrapControls(body)
 	}
 	mask := func(s string) (string, error) {
 		m, err := x.engine.Mask(ctx, "", engine.ModelBound, s)
 		return m.Text, err
 	}
 	scan := textMask{scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) }}
-	visit := func(s string) (string, error) { return scan.documentValue(x.numbers, s) }
-	masked, err := walk(raw, x.numbers.number(visit), visit)
+	value := func(s string) (string, error) { return scan.documentStrings(x.numbers, s) }
+	masked, err := walk(raw, value, scan.text)
 	if err != nil {
 		return nil, err
 	}
-	if body := obj(masked); body != nil {
-		maps.Copy(body, controls)
+	if masked, err = x.numbers.numberPass(masked); err != nil {
+		return nil, err
 	}
 	return json.Marshal(masked)
 }
@@ -156,6 +151,15 @@ func prefix(line, text string) string {
 // Session claims govern only the human channel. Replay the model channel
 // from the ordered history even after a previous request claimed the notice.
 func (h *history) text(ctx context.Context, s string, result bool) (string, error) {
+	return h.textMask(ctx, result).documentStrings(h.numbers, s)
+}
+
+// Member names take the text path as they are, never the number layer.
+func (h *history) name(ctx context.Context, s string, result bool) (string, error) {
+	return h.textMask(ctx, result).text(s)
+}
+
+func (h *history) textMask(ctx context.Context, result bool) textMask {
 	// Raw, decoded and rewritten representations belong to one text, not
 	// separate user-visible events. Never share this cache across results.
 	scanned := make(map[string]string)
@@ -170,8 +174,7 @@ func (h *history) text(ctx context.Context, s string, result bool) (string, erro
 		}
 		return safe, err
 	}
-	scan := textMask{result: result, scan: func(raw string) (string, error) { return h.escaped(ctx, raw, mask) }}
-	return scan.documentValue(h.numbers, s)
+	return textMask{result: result, scan: func(raw string) (string, error) { return h.escaped(ctx, raw, mask) }}
 }
 
 func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) (string, error) {
@@ -219,30 +222,27 @@ func (h *history) showNotices(lines []string, shown map[string]bool) {
 }
 
 // Member names can contain user data too. Never overwrite a different
-// member when two names would map to the same handle.
-func walk(v any, number func(json.Number) (any, error), visit func(string) (string, error)) (any, error) {
+// member when two names would map to the same handle. Numbers are left
+// as they are; they are matched after all strings (numberPass).
+func walk(v any, visit, name func(string) (string, error)) (any, error) {
 	var err error
 	switch t := v.(type) {
 	case string:
 		return visit(t)
-	case json.Number:
-		if number != nil {
-			return number(t)
-		}
 	case []any:
 		for i, item := range t {
-			t[i], err = walk(item, number, visit)
+			t[i], err = walk(item, visit, name)
 			if err != nil {
 				return nil, err
 			}
 		}
 	case object:
 		for _, k := range slices.Sorted(maps.Keys(t)) {
-			key, keyErr := visit(k)
+			key, keyErr := name(k)
 			if keyErr != nil {
 				return nil, keyErr
 			}
-			value, valueErr := walk(t[k], number, visit)
+			value, valueErr := walk(t[k], visit, name)
 			if valueErr != nil {
 				return nil, valueErr
 			}

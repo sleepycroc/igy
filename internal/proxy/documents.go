@@ -2,27 +2,21 @@ package proxy
 
 import (
 	"encoding/json/jsontext"
-	"strconv"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
-
-	"github.com/sleepycroc/igy/internal/engine"
-	"github.com/sleepycroc/igy/internal/token"
 )
 
-// numericDoc is a string whose content is a JSON object or array holding
-// number tokens, directly or in string members that are such documents.
-// Each number is swapped for an inert placeholder string, so the text path
-// sees every other byte exactly as sent but never a number: nothing can be
-// detected or registered from one.
-type numericDoc struct {
-	source  string
-	text    string
-	numbers []string
-	spans   []edit
-	base    rune
-}
+// A numeric document is a string whose whole content is a JSON object or
+// array holding a number token, directly or in a string member that is such
+// a document itself. Its strings are masked token by token from the
+// request's own bytes (pass 1); its numbers are matched only after every
+// string of the request is masked (pass 2). Unchanged bytes are never
+// re-encoded, and igy inserts no bytes of its own for any check to read.
+
+// Shadowed members still carry data: a document with repeated names is
+// walked like any other, never left to raw text scanning.
+var duplicates = jsontext.AllowDuplicateNames(true)
 
 // An edit replaces source bytes [start,end) with text.
 type edit struct {
@@ -30,133 +24,89 @@ type edit struct {
 	start, end int
 }
 
-// Shadowed members still carry data: a document with repeated names is
-// walked like any other, never left to raw text scanning.
-var duplicates = jsontext.AllowDuplicateNames(true)
+type scalar struct {
+	raw        string
+	start, end int
+	kind       jsontext.Kind
+}
 
 func isDocument(s string) bool {
 	body := strings.TrimLeft(s, " \t\r\n")
 	return body != "" && (body[0] == '{' || body[0] == '[') && jsontext.Value(s).IsValid(duplicates)
 }
 
-// neutralize reports false for any string that is not a numeric document.
-func (n *numberIndex) neutralize(s string) (numericDoc, bool, error) {
+func numericDocument(s string) bool {
 	if !isDocument(s) {
-		return numericDoc{}, false, nil
+		return false
 	}
-	m, err := n.saved()
+	values, err := scalarsOf(s)
 	if err != nil {
-		return numericDoc{}, false, err
+		return false
 	}
-	lower := strings.ToLower(s)
-	for base := rune(0x100000); base+placeholderRunes <= 0x10FFFE; base += placeholderRunes {
-		if !unused(s, lower, base) {
-			continue
-		}
-		d := numericDoc{source: s, base: base}
-		edits, placeErr := d.placeholders(s)
-		if placeErr != nil || len(edits) == 0 {
-			return numericDoc{}, false, placeErr
-		}
-		d.text, d.spans = apply(s, edits), edits
-		if free, matchErr := d.matchesNoPlaceholder(m); matchErr != nil || free {
-			return d, matchErr == nil, matchErr
-		}
-	}
-	return numericDoc{}, false, errWire
-}
-
-func (d *numericDoc) placeholders(doc string) ([]edit, error) {
-	return scalars(doc, func(kind jsontext.Kind, raw string, at edit) ([]edit, error) {
-		if kind == jsontext.KindNumber {
-			text, err := quote(d.placeholder(len(d.numbers)))
-			at.text = text
-			d.numbers = append(d.numbers, raw)
-			return []edit{at}, err
-		}
-		return within(raw, at.start, func(content string) ([]edit, error) {
-			if !isDocument(content) {
-				return nil, nil
+	for _, v := range values {
+		switch v.kind {
+		case jsontext.KindNumber:
+			return true
+		case jsontext.KindString:
+			content, unquoteErr := jsontext.AppendUnquote(nil, v.raw)
+			if unquoteErr == nil && numericDocument(string(content)) {
+				return true
 			}
-			return d.placeholders(content)
-		})
-	})
+		case jsontext.KindInvalid, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue,
+			jsontext.KindBeginObject, jsontext.KindEndObject, jsontext.KindBeginArray, jsontext.KindEndArray:
+		}
+	}
+	return false
 }
 
-// restore puts each number back into the masked text: an unrelated number
-// as its original literal, a saved one as its quoted handle. Every
-// placeholder must come back exactly once, unchanged.
-func (d *numericDoc) restore(masked string, number func(literal string) (string, error)) (string, error) {
-	if _, err := token.Parse(masked); err == nil || masked == engine.DeletedMarker {
-		return masked, nil
+// documentParts splits a numeric document into its decoded strings and its
+// number literals, nested documents included; other text is one string.
+func documentParts(s string) (texts, numbers []string, err error) {
+	if !numericDocument(s) {
+		return []string{s}, nil, nil
 	}
-	if !isDocument(masked) {
-		return "", errWire
-	}
-	seen := make([]bool, len(d.numbers))
-	edits, err := d.restorations(masked, seen, number)
+	values, err := scalarsOf(s)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
-	result := apply(masked, edits)
-	for _, ok := range seen {
-		if !ok {
-			return "", errWire
+	for _, v := range values {
+		switch v.kind {
+		case jsontext.KindNumber:
+			numbers = append(numbers, v.raw)
+		case jsontext.KindString:
+			content, unquoteErr := jsontext.AppendUnquote(nil, v.raw)
+			if unquoteErr != nil {
+				return nil, nil, errWire
+			}
+			moreTexts, moreNumbers, partErr := documentParts(string(content))
+			if partErr != nil {
+				return nil, nil, partErr
+			}
+			texts, numbers = append(texts, moreTexts...), append(numbers, moreNumbers...)
+		case jsontext.KindInvalid, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue,
+			jsontext.KindBeginObject, jsontext.KindEndObject, jsontext.KindBeginArray, jsontext.KindEndArray:
 		}
 	}
-	// A masked member name must not collide with another member.
-	strict := jsontext.Value(result).IsValid() || !jsontext.Value(d.source).IsValid()
-	if strings.ContainsRune(result, d.base) || !strict || !jsontext.Value(result).IsValid(duplicates) {
-		return "", errWire
-	}
-	return result, nil
+	return texts, numbers, nil
 }
 
-func (d *numericDoc) restorations(doc string, seen []bool, number func(string) (string, error)) ([]edit, error) {
-	return scalars(doc, func(kind jsontext.Kind, raw string, at edit) ([]edit, error) {
-		if kind == jsontext.KindNumber || !strings.ContainsRune(raw, d.base) {
-			return nil, nil
-		}
-		content, err := jsontext.AppendUnquote(nil, raw)
-		if i, ok := d.index(string(content)); err == nil && ok {
-			if seen[i] {
-				return nil, errWire
-			}
-			seen[i] = true
-			at.text, err = number(d.numbers[i])
-			return []edit{at}, err
-		}
-		return within(raw, at.start, func(content string) ([]edit, error) {
-			if !isDocument(content) {
-				return nil, errWire
-			}
-			return d.restorations(content, seen, number)
-		})
-	})
-}
-
-// scalars calls visit for every number and string value or name of a
-// valid document, with the token's source range.
-func scalars(doc string, visit func(jsontext.Kind, string, edit) ([]edit, error)) ([]edit, error) {
+// scalarsOf lists every number, string, name and literal of a valid
+// document with its source range.
+func scalarsOf(doc string) ([]scalar, error) {
 	dec := jsontext.NewDecoder(strings.NewReader(doc), duplicates)
-	var edits []edit
+	var values []scalar
 	for {
 		switch kind := dec.PeekKind(); kind {
 		case jsontext.KindInvalid:
-			return edits, nil
-		case jsontext.KindNumber, jsontext.KindString:
+			return values, nil
+		case jsontext.KindNumber, jsontext.KindString, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue:
 			raw, err := dec.ReadValue()
 			if err != nil {
 				return nil, errWire
 			}
 			end := int(dec.InputOffset())
-			more, err := visit(kind, string(raw), edit{start: end - len(raw), end: end})
-			if err != nil {
-				return nil, err
-			}
-			edits = append(edits, more...)
-		case jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue,
-			jsontext.KindBeginObject, jsontext.KindEndObject, jsontext.KindBeginArray, jsontext.KindEndArray:
+			values = append(values, scalar{string(raw), end - len(raw), end, kind})
+		case jsontext.KindBeginObject, jsontext.KindEndObject, jsontext.KindBeginArray, jsontext.KindEndArray:
 			if _, err := dec.ReadToken(); err != nil {
 				return nil, errWire
 			}
@@ -177,11 +127,11 @@ func within(raw string, base int, inner func(string) ([]edit, error)) ([]edit, e
 		return nil, err
 	}
 	for i, e := range edits {
-		quoted, quoteErr := jsontext.AppendQuote(nil, e.text)
+		quoted, quoteErr := quote(e.text)
 		if quoteErr != nil {
-			return nil, errWire
+			return nil, quoteErr
 		}
-		edits[i] = edit{string(quoted[1 : len(quoted)-1]), base + offsets[e.start], base + offsets[e.end]}
+		edits[i] = edit{quoted[1 : len(quoted)-1], base + offsets[e.start], base + offsets[e.end]}
 	}
 	return edits, nil
 }
@@ -234,11 +184,20 @@ func escapedRune(raw string, i int) (rune, int) {
 }
 
 func hexRune(h string) rune {
-	v, err := strconv.ParseUint(h, 16, 16)
-	if err != nil {
-		return utf8.RuneError
+	var r rune
+	for _, c := range h {
+		switch {
+		case c >= '0' && c <= '9':
+			r = r*16 + c - '0'
+		case c >= 'a' && c <= 'f':
+			r = r*16 + c - 'a' + 10
+		case c >= 'A' && c <= 'F':
+			r = r*16 + c - 'A' + 10
+		default:
+			return utf8.RuneError
+		}
 	}
-	return rune(v)
+	return r
 }
 
 func quote(s string) (string, error) {

@@ -181,39 +181,59 @@ func (h *history) record(ctx context.Context, call object) error {
 			h.calls[id] = append(h.calls[id], line)
 		}
 	}
-	// Index numbers by read-only lookup only; the engine never sees them.
-	number := func(literal json.Number) (any, error) {
-		if handle := h.numbers.lookup(string(literal)); handle != "" {
+	// Numbers are looked up read-only; the engine only sees strings.
+	number := func(literal string) {
+		if handle := h.numbers.lookup(literal); handle != "" {
 			restored(handle)
 		}
-		return literal, nil
 	}
-	_, err := walk(h.arguments(call).value, number, func(s string) (string, error) {
-		text := s
-		doc, numeric, docErr := h.numbers.neutralize(s)
-		if docErr != nil {
-			return "", docErr
-		}
-		if numeric {
-			text = doc.text
-			for _, literal := range doc.numbers {
-				if _, numberErr := number(json.Number(literal)); numberErr != nil {
-					return "", numberErr
-				}
-			}
-		}
-		m, maskErr := h.engine.Mask(ctx, "", engine.ModelBound, text)
-		if maskErr != nil {
-			return "", maskErr
-		}
+	text := func(s string) (string, error) {
+		m, err := h.engine.Mask(ctx, "", engine.ModelBound, s)
 		for _, span := range token.Scan(m.Text) {
 			if span.Err == nil {
 				restored(token.Format(span.Token))
 			}
 		}
-		return s, nil
-	})
+		return s, err
+	}
+	value := func(s string) (string, error) {
+		texts, numbers, err := documentParts(s)
+		for _, literal := range numbers {
+			number(literal)
+		}
+		for _, t := range texts {
+			if err == nil {
+				_, err = text(t)
+			}
+		}
+		return s, err
+	}
+	args := h.arguments(call).value
+	for _, literal := range nativeNumbers(args) {
+		number(literal)
+	}
+	_, err := walk(args, value, text)
 	return err
+}
+
+func nativeNumbers(v any) []string {
+	switch t := v.(type) {
+	case json.Number:
+		return []string{string(t)}
+	case []any:
+		var out []string
+		for _, item := range t {
+			out = append(out, nativeNumbers(item)...)
+		}
+		return out
+	case object:
+		var out []string
+		for _, item := range t {
+			out = append(out, nativeNumbers(item)...)
+		}
+		return out
+	}
+	return nil
 }
 
 func (h *history) attach(m object, key string) {

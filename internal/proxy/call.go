@@ -100,12 +100,13 @@ func (x *exchange) restoreArgs(ctx context.Context, targets []exitcheck.Destinat
 	if line == "" {
 		return args, "", true
 	}
-	result, err := walk(args, nil, func(s string) (string, error) {
+	restore := func(s string) (string, error) {
 		if !strings.ContainsAny(s, "⟦⟧") {
 			return s, nil
 		}
 		return replace(s)
-	})
+	}
+	result, err := walk(args, restore, restore)
 	if err != nil {
 		return nil, block, false
 	}

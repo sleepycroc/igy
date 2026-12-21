@@ -51,7 +51,8 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 		}
 	}
 	visit := func(s string) (string, error) { return h.text(ctx, s, result) }
-	if _, err := walk(m, h.numbers.number(visit), visit); err != nil {
+	name := func(s string) (string, error) { return h.name(ctx, s, result) }
+	if _, err := walk(m, visit, name); err != nil {
 		return err
 	}
 	for _, f := range fields {
@@ -84,11 +85,12 @@ func (mask textMask) text(text string) (string, error) {
 
 func (mask textMask) document(text, raw string, value any) (string, error) {
 	changed := false
-	safe, err := walk(value, nil, func(child string) (string, error) {
+	child := func(child string) (string, error) {
 		next, maskErr := mask.text(child)
 		changed = changed || next != child
 		return next, maskErr
-	})
+	}
+	safe, err := walk(value, child, child)
 	if err != nil {
 		return "", err
 	}
