@@ -50,3 +50,28 @@ func TestAdjacentReferenceDoesNotBecomeKey(t *testing.T) {
 		})
 	}
 }
+
+func TestPercentExpansionRequiresUnquotedWindowsContext(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		file, text, literal string
+	}{
+		{"settings.cmd", "TOKEN=abc%region%def", ""},
+		{"settings.BAT", "TOKEN=%region%", ""},
+		{"settings.cmd", `TOKEN="abc%region%def"`, "abc%region%def"},
+		{"settings.cmd", `TOKEN='%region%'`, "%region%"},
+		{"settings.sh", "export TOKEN=%region%", "%region%"},
+		{".env", "TOKEN=abc%region%def", "abc%region%def"},
+	} {
+		t.Run(tc.file+"/"+tc.text, func(t *testing.T) {
+			got := detect.Detect(tc.text, detect.Options{Filename: tc.file})
+			if tc.literal == "" {
+				require.Empty(t, got)
+				return
+			}
+			require.Len(t, got, 1)
+			require.Equal(t, detect.Key, got[0].Type)
+			require.Equal(t, tc.literal, tc.text[got[0].Start:got[0].End])
+		})
+	}
+}

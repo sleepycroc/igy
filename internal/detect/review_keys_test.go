@@ -56,8 +56,8 @@ func quotedCases(pat string) []reviewCase {
 		{name: "quoted dollar/PAT", text: "export API_KEY=' vZ7T$" + pat + " '", want: []reviewHit{{detect.Key, 22, 62, false}}, provider: "github", padding: "padded"},
 		{name: "quoted dollar/full identifier", text: "$" + pat, want: []reviewHit{{detect.Key, 1, 41, false}}, provider: "github"},
 		{name: "quoted dollar/braced full identifier", text: "${" + pat + "}", want: []reviewHit{{detect.Key, 2, 42, false}}, provider: "github"},
-		{name: "quoted dollar/single literal", text: "TOKEN='$NAME'", want: []reviewHit{{detect.Key, 7, 12, false}}, padding: "clean"},
-		{name: "quoted dollar/single braced literal", text: "TOKEN='${NAME}'", want: []reviewHit{{detect.Key, 7, 14, false}}, padding: "clean"},
+		{name: "quoted dollar/single literal", text: "TOKEN='$NAME'"},
+		{name: "quoted dollar/single braced literal", text: "TOKEN='${NAME}'"},
 	}
 	cases := make([]reviewCase, 0, len(fixed)+12)
 	cases = append(cases, fixed...)

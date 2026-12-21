@@ -34,35 +34,15 @@ var (
 	reference   = regexp.MustCompile(`\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
 )
 
-// Determine shell quoting on the original line, before assignment trimming.
-// Both generic and provider matches then see the same protected spans.
+// A provider-like variable name is not a key, even inside a quoted
+// placeholder. A complete provider credential after a dollar is different.
 func referenceSpans(text string) [][]int {
 	matches := reference.FindAllStringIndex(text, -1)
 	protected := matches[:0]
-	var quote byte
-	cursor := 0
 	for _, bounds := range matches {
-		start := bounds[0]
-		for cursor < start {
-			c := text[cursor]
-			cursor++
-			switch {
-			case c == '\n' || c == quote:
-				quote = 0
-			case c == '\\' && quote != '\'':
-				cursor++
-			case quote == 0 && (c == '\'' || c == '"'):
-				quote = c
-			}
-		}
-		switch text[start] {
-		case '$':
-			if quote == '\'' || cursor > start {
-				continue
-			}
-			fallthrough
-		case '%':
-			name := strings.Trim(text[start:bounds[1]], "${}%")
+		ref := text[bounds[0]:bounds[1]]
+		if ref[0] == '$' || ref[0] == '%' {
+			name := strings.Trim(ref, "${}%")
 			if _, status := keyFormat(name); status.ExpectedLength {
 				continue
 			}
@@ -70,6 +50,30 @@ func referenceSpans(text string) [][]int {
 		protected = append(protected, bounds)
 	}
 	return protected
+}
+
+// Whole placeholders stay visible regardless of the surrounding quotes.
+// Embedded syntax only disqualifies an assignment when it is a template.
+func templateValue(value string, quote byte, windows bool) bool {
+	for _, bounds := range referenceSpans(value) {
+		start, end := bounds[0], bounds[1]
+		if start == 0 && end == len(value) && value[start] != '%' {
+			return true
+		}
+		switch value[start] {
+		case '$':
+			if quote != '\'' && (start == 0 || value[start-1] != '\\') {
+				return true
+			}
+		case '%':
+			// Provider-named template slots also occur in plain text
+			// independent of cmd.exe expansion.
+			if quote == 0 && (windows || keyPattern.MatchString(value[start+1:end-1])) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *scan) keys() {
@@ -100,7 +104,9 @@ func (s *scan) environment(name, raw string, offset int) {
 	}
 	value := strings.TrimLeftFunc(raw, unicode.IsSpace)
 	start := offset + len(raw) - len(value)
+	var quote byte
 	if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`) {
+		quote = value[0]
 		start++
 		value, _, _ = strings.Cut(value[1:], value[:1])
 	} else {
@@ -114,7 +120,12 @@ func (s *scan) environment(name, raw string, offset int) {
 		start += len(value) - len(trimmed)
 		value = strings.TrimRightFunc(trimmed, unicode.IsSpace)
 	}
-	if clean := strings.TrimSpace(value); clean != "" && !placeholder.MatchString(clean) {
+	clean := strings.TrimSpace(value)
+	if clean == "" || placeholder.MatchString(clean) {
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(s.opts.Filename))
+	if !templateValue(clean, quote, ext == ".cmd" || ext == ".bat") {
 		s.add(kind, span{start, start + len(value)}, generic)
 	}
 }

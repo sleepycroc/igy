@@ -78,7 +78,7 @@ func Detect(text string, opts Options) []Finding {
 	s.registered()
 	s.excludeNumbers()
 	if strings.ContainsAny(text, "$%<") || strings.Contains(text, "⟦") {
-		s.exclude(referenceSpans(text), func(m candidate) bool { return m.rank == generic || m.Type == Key })
+		s.exclude(referenceSpans(text), func(m candidate) bool { return m.Type == Key && m.rank == specific })
 	}
 	return s.resolve()
 }
@@ -99,9 +99,7 @@ func (s *scan) exclude(spans [][]int, applies func(candidate) bool) {
 		if i == len(spans) || spans[i][0] >= m.End {
 			return false
 		}
-		// A generic assignment can contain an expansion. A specific match
-		// must itself be inside the protected token, not merely touch it.
-		return m.rank == generic || spans[i][0] <= m.Start && m.End <= spans[i][1]
+		return spans[i][0] <= m.Start && m.End <= spans[i][1]
 	})
 }
 
