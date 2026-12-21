@@ -30,6 +30,30 @@ type identity struct {
 	password     bool
 }
 
+// CredentialClass reports the strongest live credential alias for a handle
+// and its resolved value (KEY before PW), or "" if neither was claimed.
+// Unlike Lookup it never reserves a spelling. SQL receives only keyed
+// digests of the value, never the value itself.
+func (v *Vault) CredentialClass(ctx context.Context, handle, value string) (token.Type, error) {
+	key, err := v.lookupKey(token.KEY, value)
+	if err != nil {
+		return "", err
+	}
+	pw, err := v.lookupKey(token.PW, value)
+	if err != nil {
+		return "", err
+	}
+	var kind token.Type
+	err = v.db.QueryRowContext(ctx, `
+		SELECT CASE digest WHEN ?1 THEN ?4 ELSE ?5 END
+		FROM aliases WHERE token=?3 AND digest IN (?1,?2)
+		ORDER BY digest=?1 DESC LIMIT 1`, key, pw, handle, token.KEY, token.PW).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return kind, err
+}
+
 func (v *Vault) identify(kind token.Type, value string) (identity, error) {
 	norm, err := normalized(kind, value)
 	if err != nil {

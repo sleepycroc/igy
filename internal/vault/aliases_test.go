@@ -13,6 +13,34 @@ const (
 	compact   = "01012345678"
 )
 
+func TestCredentialClassReadsOnlyAcceptedAliasesAcrossConnections(t *testing.T) {
+	v, path := create(t, Options{})
+	ctx := t.Context()
+	const value = "agent@example.invalid"
+	h := add(t, v, Entry{Type: token.EMAIL, Value: value})
+	other := add(t, v, Entry{Type: token.EMAIL, Value: "other@example.invalid"})
+	reader, err := (Options{}).Open(ctx, path, fakeKeys().Master)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+	_, err = reader.db.ExecContext(ctx, "PRAGMA query_only=ON")
+	require.NoError(t, err)
+
+	check := func(handle string, want token.Type) {
+		t.Helper()
+		got, readErr := reader.CredentialClass(ctx, handle, value)
+		require.NoError(t, readErr)
+		require.Equal(t, want, got)
+	}
+	check(h, "")
+	require.Equal(t, h, add(t, v, Entry{Type: token.PW, Value: value}))
+	check(h, token.PW)
+	require.Equal(t, h, add(t, v, Entry{Type: token.KEY, Value: value}))
+	check(h, token.KEY)
+	check(other, "")
+	require.NoError(t, v.Delete(ctx, h))
+	check(h, "")
+}
+
 func TestGateAlias(t *testing.T) {
 	t.Run("retarget", func(t *testing.T) {
 		ctx := t.Context()
