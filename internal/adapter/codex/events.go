@@ -56,18 +56,21 @@ func (p payload) request() (adapter.Request, error) {
 		if p.Tool == "" || p.Input == nil {
 			return adapter.Request{}, errPayload
 		}
+		op, err := adapter.Operation(p.Input)
+		if err != nil {
+			return adapter.Request{}, err
+		}
 		if p.Tool != "Bash" {
-			input, err := json.Marshal(p.Input)
-			if err != nil {
+			if err = adapter.CheckUnrestorable(op); err != nil {
 				return adapter.Request{}, err
 			}
-			req.Text, req.Destination = string(input), exitcheck.ExternalSend(p.Tool)
+			req.Text, req.Destination = op, exitcheck.ExternalSend(p.Tool)
 			break
 		}
 		if json.Unmarshal(p.Input["command"], &req.Text) != nil || req.Text == "" {
 			return adapter.Request{}, errPayload
 		}
-		req.Destination = exitcheck.Command{}
+		req.Operation, req.Destination = op, exitcheck.Command{}
 	default:
 		return adapter.Request{}, errPayload
 	}
