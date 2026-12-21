@@ -50,7 +50,7 @@ func installed() map[string]group {
 // the user's settings. Unrelated settings and hooks are kept.
 func (h Harness) Configure(f adapter.File, route adapter.Route) ([]byte, error) {
 	if filepath.Base(f.Path) == filepath.Base(shimFile) {
-		return []byte(shim), nil
+		return adapter.LaunchScript("claude"), nil
 	}
 	doc := map[string]json.RawMessage{}
 	if len(f.Data) != 0 {
@@ -109,20 +109,3 @@ func setBaseURL(doc map[string]json.RawMessage, url string) error {
 	doc["env"] = raw
 	return err
 }
-
-// shim starts the first other `claude` on PATH through `igy run`, so the
-// wrapper masks pasted input and prompt arguments and scrubs at exit.
-const shim = `#!/bin/sh
-# Installed by igy setup; removed by igy setup --remove.
-self=$(cd "$(dirname "$0")" && pwd -P)
-set -f
-IFS=:
-for dir in $PATH; do
-  if [ -n "$dir" ] && [ -x "$dir/claude" ] && [ "$(cd "$dir" 2>/dev/null && pwd -P)" != "$self" ]; then
-    unset IFS
-    exec igy run "$dir/claude" "$@"
-  fi
-done
-echo "igy: no claude executable found on PATH" >&2
-exit 127
-`
