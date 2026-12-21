@@ -88,19 +88,22 @@ func call(p envelope) (adapter.Request, error) {
 	if e.Tool == "" || e.CallID == "" || e.Input == nil {
 		return adapter.Request{}, errPayload
 	}
+	op, err := adapter.Operation(e.Input)
+	if err != nil {
+		return adapter.Request{}, errPayload
+	}
 	req := adapter.Request{Session: p.Session, CallID: e.CallID}
 	if e.Tool == "bash" {
 		var command *string
 		if json.Unmarshal(e.Input["command"], &command) != nil || command == nil {
 			return adapter.Request{}, errPayload
 		}
-		req.Destination, req.Text = exitcheck.Command{}, *command
+		req.Destination, req.Text, req.Operation = exitcheck.Command{}, *command, op
 	} else {
-		raw, err := json.Marshal(e.Input)
-		if err != nil {
+		if err = adapter.CheckUnrestorable(op); err != nil {
 			return adapter.Request{}, err
 		}
-		req.Destination, req.Text = exitcheck.ExternalSend(e.Tool), string(raw)
+		req.Destination, req.Text = exitcheck.ExternalSend(e.Tool), op
 	}
 	req.Encode = func(r adapter.Response) ([]byte, error) {
 		if e.Tool != "bash" && r.Replacement != nil {

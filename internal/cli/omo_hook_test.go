@@ -95,3 +95,36 @@ func TestOmoBlocksUnknownToolsWithTokensAndWithholdsOnError(t *testing.T) {
 	require.NotContains(t, result, "RAW_RESULT")
 	require.Contains(t, result, `"isError":true`)
 }
+
+func TestOmoUnsupportedToolDeniesEveryTokenSpelling(t *testing.T) {
+	omoEnv(t)
+	igy(t, "", "init")
+	handle := igy(t, fakeClaudeKey, "add", "--type", "KEY")
+	escaped := strings.NewReplacer("⟦", `\u27e6`, "⟧", `\u27e7`).Replace(handle)
+	embedded := strings.ReplaceAll(escaped, `\`, `\\`)
+	type decision struct {
+		Command *string
+		Reason  string
+		Block   bool
+	}
+	send := func(input string) (reply decision) {
+		raw := `{"sessionId":"s","event":{"type":"tool_call","toolName":"write","toolCallId":"c","input":` + input + `}}`
+		wire := igy(t, raw, "hook", "omo", "tool_call")
+		require.NotContains(t, wire, fakeClaudeKey)
+		require.NoError(t, json.Unmarshal([]byte(wire), &reply))
+		return reply
+	}
+	for _, input := range []string{
+		`{"path":"plain.json","content":"` + handle + `"}`,
+		`{"path":"escaped.json","content":"` + escaped + `"}`,
+		`{"path":"escaped.json","content":"{\"value\":\"` + embedded + `\"}"}`,
+		`{"args":{"nested":["` + escaped + `"]}}`,
+		`{"args":{"` + escaped + `":true}}`,
+	} {
+		reply := send(input)
+		require.True(t, reply.Block, input)
+		require.Nil(t, reply.Command, input)
+		require.Contains(t, reply.Reason, "[igy] blocked", input)
+	}
+	require.False(t, send(`{"path":"plain.json","content":"{\"value\":\"\\u0041pple\"}"}`).Block)
+}
