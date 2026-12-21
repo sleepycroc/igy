@@ -24,12 +24,13 @@ var (
 	rrnPattern    = regexp.MustCompile(`\b\d{6}[- ]?[1-4]\d{6}\b`)
 	digitGroup    = regexp.MustCompile(`\b\d+\b`)
 	uuid          = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
-	// Consume URLs as a unit so a path fragment cannot pass for a payload.
-	// A data: URI has no // authority; its payload follows the comma.
-	encodedRun   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+|[a-z0-9+/]{8,}={0,2}`)
-	letter       = regexp.MustCompile(`[A-Za-z]`)
-	strictBase64 = base64.StdEncoding.Strict()
-	separators   = strings.NewReplacer("-", "", " ", "", ".", "")
+	// Only the authority and path compete with Base64's slash alphabet.
+	// Query, fragment and comma-separated fields can carry their own payloads.
+	encodedRun      = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>?#,]+|[a-z0-9+/]{8,}={0,2}`)
+	letter          = regexp.MustCompile(`[A-Za-z]`)
+	strictBase64    = base64.StdEncoding.Strict()
+	strictRawBase64 = base64.RawStdEncoding.Strict()
+	separators      = strings.NewReplacer("-", "", " ", "", ".", "")
 )
 
 func (s *scan) personal() {
@@ -81,11 +82,14 @@ func (s *scan) excludeNumbers() {
 		payloads := slices.DeleteFunc(runs, func(bounds []int) bool {
 			raw := s.text[bounds[0]:bounds[1]]
 			// Standalone numbers and slash-delimited numeric lists are not blobs.
-			if len(raw)%4 != 0 || strings.Contains(raw, "://") ||
-				!strings.ContainsAny(raw, "+/") || !letter.MatchString(raw) {
+			if strings.Contains(raw, "://") || !strings.ContainsAny(raw, "+/") || !letter.MatchString(raw) {
 				return true
 			}
-			_, err := strictBase64.DecodeString(raw)
+			encoding := strictRawBase64
+			if strings.HasSuffix(raw, "=") {
+				encoding = strictBase64
+			}
+			_, err := encoding.DecodeString(raw)
 			return err != nil
 		})
 		s.exclude(payloads, numeric)

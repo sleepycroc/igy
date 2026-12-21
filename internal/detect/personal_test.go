@@ -51,6 +51,10 @@ func TestEncodedNumericCollisions(t *testing.T) {
 	}{
 		{"UUID", id, nil},
 		{"Base64", blob, nil},
+		{
+			"phone path with raw Base64 query", "https://example.invalid/contact/01000000000?data=" + strings.TrimSuffix(blob, "=="),
+			[]detect.Finding{{Type: detect.Phone, Start: 32, End: 43}},
+		},
 		{"hex", "ffee4111111111111111abcd", nil},
 		{"slash delimiter", "01000000000/01000000000", []detect.Finding{
 			{Type: detect.Phone, End: 11}, {Type: detect.Phone, Start: 12, End: 23},
