@@ -81,17 +81,22 @@ func (s *stream) merge(key string, i int, part object) {
 	}
 	call := s.chats[key][i]
 	if call == nil {
-		call = object{"function": object{}}
+		call = object{}
 		s.chats[key][i] = call
 	}
 	for k, v := range part {
-		if k != "function" {
+		if k != "function" && k != "custom" {
 			call[k] = v
+			continue
 		}
-	}
-	fn := obj(call["function"])
-	for k, v := range obj(part["function"]) {
-		fn[k] = str(fn[k]) + str(v)
+		fn := obj(call[k])
+		if fn == nil {
+			fn = object{}
+			call[k] = fn
+		}
+		for field, fragment := range obj(v) {
+			fn[field] = str(fn[field]) + str(fragment)
+		}
 	}
 }
 

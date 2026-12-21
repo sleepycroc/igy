@@ -43,7 +43,7 @@ func (x *exchange) response(ctx context.Context, body object) {
 	case responses:
 		out := list(body["output"])
 		for i, item := range out {
-			out[i] = x.output(ctx, obj(item))
+			out[i] = x.output(ctx, obj(item), completed(body))
 		}
 		if len(x.visible) > 0 {
 			body["output"] = append(out, assistant("msg_igy_notice", strings.Join(x.visible, "\n")))
@@ -102,15 +102,22 @@ func assistant(id, text string) object {
 	return object{"type": "message", "id": id, "role": "assistant", "status": "completed", "content": []any{part}}
 }
 
-func (x *exchange) output(ctx context.Context, item object) object {
-	switch item["type"] {
-	case "function_call", "custom_tool_call":
+func completed(r object) bool {
+	return r["status"] == nil || r["status"] == "completed"
+}
+
+func (x *exchange) output(ctx context.Context, item object, confirmed bool) object {
+	switch {
+	case isCall(item):
+		if !completed(item) || (!confirmed && item["status"] != "completed") {
+			return assistant("msg_igy_"+str(item["id"]), "[igy] blocked: incomplete tool call. Retry the entire call.")
+		}
 		line, ok := x.check(ctx, item)
 		if !ok {
 			return assistant("msg_igy_"+str(item["id"]), line)
 		}
 		x.notice(line)
-	case "message":
+	case item["type"] == "message":
 		for _, v := range list(item["content"]) {
 			if part := obj(v); part["type"] == "output_text" {
 				part["text"] = x.display(ctx, str(part["text"]))

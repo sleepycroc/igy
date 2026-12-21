@@ -15,6 +15,10 @@ func events(data ...string) string { return "data: " + strings.Join(data, "\n\nd
 func calls(name, a, b string) []exchange {
 	first := `{"a":"` + a + `",`
 	last := `"b":"` + b + `"}`
+	return functionCalls(name, first, last)
+}
+
+func functionCalls(name, first, last string) []exchange {
 	args := first + last
 	fn := fmt.Sprintf(`"name":%q,"arguments":%q`, name, args)
 	item := `{"type":"function_call","id":"fc_1","call_id":"c",` + fn + `}`
@@ -39,6 +43,30 @@ func calls(name, a, b string) []exchange {
 			fmt.Sprintf(`{"type":"response.function_call_arguments.delta","output_index":0,"delta":%q}`, last),
 			`{"type":"response.output_item.done","output_index":0,"item":`+item+`}`,
 			`{"type":"response.completed","response":`+output+`}`)},
+	}
+}
+
+func TestCompleteArgumentObjectCheckedBeforeRelease(t *testing.T) {
+	f := setup(t)
+	for kind, last := range map[string]string{"key": `"mapping":{"` + f.pw + `":"val"}}`, "context": `"password":"changeme"}`} {
+		for i, x := range functionCalls("Slack", `{"a":"`+f.mail+`",`, last) {
+			t.Run(fmt.Sprintf("%s/%d", kind, i), func(t *testing.T) {
+				x.body = `{}`
+				_, got := f.post(x)
+				for _, bad := range []string{email, fake, "tool_use", "tool_calls", "function_call", "Slack", "[igy] restored:"} {
+					require.NotContains(t, got, bad)
+				}
+				require.Contains(t, got, "[igy] blocked:")
+				switch x.path {
+				case anth:
+					require.Contains(t, got, `"stop_reason":"end_turn"`)
+				case chat:
+					require.Contains(t, got, `"finish_reason":"stop"`)
+				case resp:
+					require.Contains(t, got, `"type":"output_text"`)
+				}
+			})
+		}
 	}
 }
 

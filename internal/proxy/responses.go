@@ -14,15 +14,14 @@ func (s *stream) responsesEvent(ctx context.Context, m object) error {
 	item := obj(m["item"])
 	switch m["type"] {
 	case "response.output_item.added":
-		if s.mode == Restore && isCall(item) {
+		if isCall(item) {
 			s.blocks[key] = item
 			return nil
 		}
 	case "response.function_call_arguments.delta", "response.function_call_arguments.done",
-		"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
-		if s.mode == Restore {
-			return collectArguments(s.blocks[key], m)
-		}
+		"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done",
+		"response.apply_patch_call_operation_diff.delta", "response.apply_patch_call_operation_diff.done":
+		return collectArguments(s.blocks[key], m)
 	case "response.output_text.delta":
 		m["delta"] = s.delta(ctx, key, str(m["delta"]))
 	case "response.output_text.done":
@@ -32,18 +31,24 @@ func (s *stream) responsesEvent(ctx context.Context, m object) error {
 			p["text"] = s.display(ctx, str(p["text"]))
 		}
 	case "response.output_item.done":
-		if s.mode == Restore && isCall(item) {
+		if isCall(item) {
 			return s.completeItem(ctx, idx, item)
 		}
-		m["item"] = s.output(ctx, item)
+		m["item"] = s.output(ctx, item, true)
 	case "response.completed", "response.incomplete", "response.failed":
 		return s.finishResponse(ctx, m)
+	default:
+		// Native tools may also report progress. Never leak a call's id or
+		// inputs while its verdict is pending.
+		if s.blocks[key] != nil || strings.Contains(str(m["type"]), "_call.") {
+			return nil
+		}
 	}
 	return s.send(m)
 }
 
 func (s *stream) finishResponse(ctx context.Context, m object) error {
-	if err := s.snapshot(ctx, obj(m["response"])); err != nil {
+	if err := s.snapshot(ctx, obj(m["response"]), m["type"] == "response.completed"); err != nil {
 		return err
 	}
 	return s.send(m)
@@ -71,6 +76,13 @@ func collectArguments(call, m object) error {
 	if call["type"] == "custom_tool_call" {
 		field = "input"
 	}
+	if call["type"] == "apply_patch_call" {
+		call = obj(call["operation"])
+		if call == nil {
+			return errWire
+		}
+		field = "diff"
+	}
 	if v, ok := m[field].(string); ok {
 		call[field] = v
 	} else {
@@ -80,7 +92,7 @@ func collectArguments(call, m object) error {
 }
 
 func isCall(item object) bool {
-	return item["type"] == "function_call" || item["type"] == "custom_tool_call"
+	return strings.HasSuffix(str(item["type"]), "_call")
 }
 
 func (s *stream) completeItem(ctx context.Context, idx any, item object) error {
@@ -91,33 +103,36 @@ func (s *stream) completeItem(ctx context.Context, idx any, item object) error {
 	}
 	delete(s.blocks, key)
 	maps.Copy(call, item)
-	checked := s.output(ctx, call)
+	checked := s.output(ctx, call, true)
 	s.done[key] = checked
 	return s.emitItem(idx, checked)
 }
 
 // A completed response repeats the entire output. Reuse the same verdict,
 // including its replacement item, instead of forwarding unchecked snapshots.
-func (s *stream) snapshot(ctx context.Context, r object) error {
+func (s *stream) snapshot(ctx context.Context, r object, success bool) error {
 	if r == nil {
 		return errWire
 	}
 	out := list(r["output"])
 	for i, v := range out {
 		key := strconv.Itoa(i)
-		if s.mode == Restore && isCall(obj(v)) && s.done[key] == nil {
-			if err := s.completeItem(ctx, i, obj(v)); err != nil {
+		if isCall(obj(v)) && s.done[key] == nil {
+			delete(s.blocks, key)
+			s.done[key] = s.output(ctx, obj(v), success && completed(r))
+			if err := s.emitItem(i, s.done[key]); err != nil {
 				return err
 			}
 		}
 		if checked := s.done[key]; checked != nil {
 			out[i] = checked
 		} else {
-			out[i] = s.output(ctx, obj(v))
+			out[i] = s.output(ctx, obj(v), false)
 		}
 	}
 	if len(s.blocks) > 0 {
-		return errWire
+		s.notice("[igy] blocked: missing complete tool call. Retry the entire call.")
+		clear(s.blocks)
 	}
 	if len(s.visible) > 0 {
 		item := assistant("msg_igy_notice", strings.Join(s.visible, "\n"))
@@ -142,13 +157,14 @@ func (s *stream) emitItem(idx any, item object) error {
 		field = "input"
 		kind = "custom_tool_call_input"
 		start[field] = ""
-	default:
+	case "function_call":
 		start[field] = ""
 	}
 	if err := s.send(object{"type": "response.output_item.added", "output_index": idx, "item": start}); err != nil {
 		return err
 	}
-	if isCall(item) {
+	switch item["type"] {
+	case "function_call", "custom_tool_call":
 		event := object{
 			"type": "response." + kind + ".delta", "item_id": item["id"],
 			"output_index": idx, "delta": item[field],
@@ -162,8 +178,10 @@ func (s *stream) emitItem(idx any, item object) error {
 		if err := s.send(event); err != nil {
 			return err
 		}
-	} else if err := s.emitMessage(idx, item); err != nil {
-		return err
+	case "message":
+		if err := s.emitMessage(idx, item); err != nil {
+			return err
+		}
 	}
 	return s.send(object{"type": "response.output_item.done", "output_index": idx, "item": item})
 }

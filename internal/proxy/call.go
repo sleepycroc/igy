@@ -13,7 +13,7 @@ const failed = "[igy] blocked: could not verify the complete call. Check argumen
 
 func destination(name string, args object) exitcheck.Destination {
 	switch strings.ToLower(name) {
-	case "bash", "shell", "exec", "exec_command", "shell_command", "run_command", "powershell":
+	case "bash", "shell", "local_shell", "exec", "exec_command", "shell_command", "run_command", "powershell":
 		return exitcheck.Command{}
 	case "write", "edit", "multiedit", "write_file", "file_write", "edit_file", "create_file":
 		var path string
@@ -36,105 +36,84 @@ func (x *exchange) check(ctx context.Context, call object) (string, bool) {
 	if x.mode == MaskOnly {
 		return "", true
 	}
-	fn, args, encoded := x.arguments(call)
-	name := str(fn["name"])
-	if args == nil || name == "" || len(token.Scan(name)) != 0 {
+	input := x.arguments(call)
+	if input.value == nil || input.name == "" || len(token.Scan(input.name)) != 0 {
 		return failed, false
 	}
-	dst := destination(name, obj(args))
-	result, line, ok := x.restoreArgs(ctx, dst, args)
+	targets := input.destinations()
+	if len(targets) == 0 {
+		return failed, false
+	}
+	result, line, ok := x.restoreArgs(ctx, targets, input.value)
 	if !ok {
 		return line, false
 	}
-	if encoded {
+	if input.field == "arguments" {
 		data, marshalErr := json.Marshal(result)
 		if marshalErr != nil {
 			return failed, false
 		}
-		fn["arguments"] = string(data)
-	} else {
-		fn["input"] = result
+		result = string(data)
 	}
+	input.owner[input.field] = result
 	return line, true
 }
 
-func (x *exchange) arguments(call object) (object, any, bool) {
-	switch x.path {
-	case messages:
-		if args := obj(call["input"]); args != nil {
-			return call, args, false
-		}
-		return nil, nil, false
-	case chat:
-		if nested, ok := call["function"]; ok {
-			call = obj(nested)
-		}
-	case responses:
-		if call["type"] == "custom_tool_call" && str(call["input"]) != "" {
-			return call, call["input"], false
-		}
-	}
-	args, err := decode(strings.NewReader(str(call["arguments"])))
-	if err != nil || obj(args) == nil {
-		return nil, nil, false
-	}
-	return call, args, true
-}
-
-// An ambiguous split (including a separator in a vault value) fails closed.
-// Never touch the AI-output timestamps of a prefix before checking the rest.
-func (x *exchange) restoreArgs(ctx context.Context, dst exitcheck.Destination, args any) (any, string, bool) {
-	const sep = "\n\x00\n"
-	var fields []string
-	_, err := walk(args, func(s string) (string, error) {
-		if strings.Contains(s, sep) {
-			return "", errWire
-		}
-		fields = append(fields, s)
-		return s, nil
-	})
-	if err != nil {
+// Check the complete object, including member names and credential positions.
+// The resulting bytes are NOT JSON: a restored value may contain quotes.
+// Only after approval substitute inside decoded strings, failing on collisions.
+func (x *exchange) restoreArgs(ctx context.Context, targets []exitcheck.Destination, args any) (any, string, bool) {
+	var wire strings.Builder
+	enc := json.NewEncoder(&wire)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(args); err != nil {
 		return nil, failed, false
 	}
-	// Standalone placeholders are defined per field. Check token-free
-	// fields before combining them; these cannot touch restore timestamps.
-	for _, field := range fields {
-		if len(fields) == 1 || strings.ContainsAny(field, "⟦⟧") {
-			continue
+	// A standalone filler such as xxx loses its field boundaries when
+	// serialized. Preflight token-free fields separately before any restore.
+	block := failed
+	replace := func(s string) (string, error) {
+		res, err := x.engine.Restore(ctx, x.session, targets[0], s)
+		if err != nil {
+			return "", err
 		}
-		check, checkErr := x.engine.Restore(ctx, x.session, dst, field)
+		if res.Block != nil {
+			block = strings.Join(res.Notices, "\n")
+			return "", errWire
+		}
+		return res.Text, nil
+	}
+	_, err := walk(args, func(s string) (string, error) {
+		if strings.ContainsAny(s, "⟦⟧") {
+			return s, nil
+		}
+		return replace(s)
+	})
+	if err != nil {
+		return nil, block, false
+	}
+	var line string
+	for _, dst := range targets {
+		r, checkErr := x.engine.Restore(ctx, x.session, dst, wire.String())
 		if checkErr != nil {
 			return nil, failed, false
 		}
-		if check.Block != nil {
-			return nil, strings.Join(check.Notices, "\n"), false
+		line = strings.Join(r.Notices, "\n")
+		if r.Block != nil {
+			return nil, line, false
 		}
 	}
-	r, err := x.engine.Restore(ctx, x.session, dst, strings.Join(fields, sep))
-	if err != nil {
-		return nil, failed, false
-	}
-	line := strings.Join(r.Notices, "\n")
-	if r.Block != nil {
-		return nil, line, false
-	}
-	if len(fields) == 0 {
+	if line == "" {
 		return args, "", true
 	}
-	values := strings.Split(r.Text, sep)
-	if len(values) != len(fields) {
-		return nil, failed, false
-	}
-	result, err := walk(args, func(string) (string, error) {
-		if len(values) == 0 {
-			return "", errWire
+	result, err := walk(args, func(s string) (string, error) {
+		if !strings.ContainsAny(s, "⟦⟧") {
+			return s, nil
 		}
-		v := values[0]
-		values = values[1:]
-		return v, nil
+		return replace(s)
 	})
-	if err != nil || len(values) != 0 {
-		return nil, failed, false
+	if err != nil {
+		return nil, block, false
 	}
 	return result, line, true
 }
