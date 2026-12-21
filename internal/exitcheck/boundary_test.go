@@ -32,6 +32,34 @@ func TestFirstRefusalUsesSourceOrder(t *testing.T) {
 	}
 }
 
+func TestInspectionCanTightenButNeverRelaxWirePolicy(t *testing.T) {
+	t.Parallel()
+	email := handle(t, token.EMAIL, "")
+	key := handle(t, token.KEY, "")
+	dst := exitcheck.ExternalSend("mail")
+	policy := exitcheck.Policy{}
+	c := exitcheck.Checker{
+		Resolver: vault{email: exitcheck.Value("fake-nested"), key: exitcheck.Value("fake-direct")},
+		Policy:   policy,
+		Inspect: func(_ context.Context, value exitcheck.Value) *exitcheck.Block {
+			if value == "fake-nested" {
+				return policy.Check(dst, token.PW)
+			}
+			return nil
+		},
+	}
+	text := "앞 " + token.Format(email) + " " + token.Format(key)
+	result, blocks := c.CheckAll(t.Context(), dst, text)
+	require.Zero(t, result)
+	require.Len(t, blocks, 2)
+	for i, want := range []token.Token{email, key} {
+		b := blocks[i]
+		require.Equal(t, exitcheck.Denied, b.Reason)
+		require.Equal(t, want, b.Token)
+		require.Equal(t, token.Format(want), text[b.Start:b.End])
+	}
+}
+
 func TestBlockDiscardsEntireOperation(t *testing.T) {
 	t.Parallel()
 	email := handle(t, token.EMAIL, "")

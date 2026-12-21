@@ -54,6 +54,14 @@ func File(path string) Destination {
 	return sourceFile(path)
 }
 
+// Check returns a refusal for a value of kind at dst, or nil if allowed.
+func (p Policy) Check(dst Destination, kind token.Type) *Block {
+	if guidance := p.denial(dst, kind); guidance != "" {
+		return &Block{Reason: Denied, Guidance: guidance}
+	}
+	return nil
+}
+
 func (p Policy) denial(dst Destination, kind token.Type) string {
 	var guidance string
 	switch d := dst.(type) {

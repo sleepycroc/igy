@@ -33,6 +33,10 @@ func (Unknown) resolution() {}
 
 // Checker binds the engine's policy and vault view.
 type Checker struct {
+	// Inspect may impose additional restrictions on the actual resolved
+	// bytes after the wire type passes policy. It cannot override a denial.
+	// Return a fresh block without plaintext, or nil to allow the value.
+	Inspect  func(context.Context, Value) *Block
 	Resolver Resolver
 	Policy   Policy
 }
@@ -146,8 +150,13 @@ func (c Checker) resolve(ctx context.Context, dst Destination, t token.Token) (V
 	}
 	switch v := resolution.(type) {
 	case Value:
-		if guidance := c.Policy.denial(dst, t.Type()); guidance != "" {
-			return "", &Block{Reason: Denied, Guidance: guidance}
+		if b := c.Policy.Check(dst, t.Type()); b != nil {
+			return "", b
+		}
+		if c.Inspect != nil {
+			if b := c.Inspect(ctx, v); b != nil {
+				return "", b
+			}
 		}
 		return v, nil
 	case Deleted:
