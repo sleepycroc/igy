@@ -1,0 +1,86 @@
+package adapter
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+
+	"github.com/sleepycroc/igy/internal/engine"
+)
+
+// Hook commands are separate processes. Never use payload identifiers as
+// path components or persist either the original or the restored tool input.
+func (r Runtime) sessionDir(session engine.Session) string {
+	key := sha256.Sum256([]byte(r.Profile.Name + "\x00" + string(session)))
+	return filepath.Join(r.Home, "hooks", hex.EncodeToString(key[:]))
+}
+
+func (r Runtime) firstPrompt(session engine.Session) (bool, error) {
+	if session == "" {
+		return true, nil
+	}
+	err := publish(filepath.Join(r.sessionDir(session), "protocol"), nil, false)
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (r Runtime) receipt(req Request) string {
+	key := sha256.Sum256([]byte(req.CallID))
+	return filepath.Join(r.sessionDir(req.Session), hex.EncodeToString(key[:]))
+}
+
+func (r Runtime) remember(req Request, notice string) error {
+	return publish(r.receipt(req), []byte(notice), false)
+}
+
+func (r Runtime) take(req Request) (string, error) {
+	if req.Session == "" || req.CallID == "" {
+		return "", nil
+	}
+	path := r.receipt(req)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	// Only the process which unlinks the receipt can deliver it.
+	if err = os.Remove(path); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// publish makes a complete private file visible in one operation. Link
+// provides exclusive creation for claims and backups, rename updates config.
+func publish(path string, data []byte, replace bool) (err error) {
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".igy-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cleanup := os.Remove(f.Name()); !errors.Is(cleanup, os.ErrNotExist) {
+			err = errors.Join(err, cleanup)
+		}
+	}()
+	_, writeErr := f.Write(data)
+	if err = errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	if replace {
+		return os.Rename(f.Name(), path)
+	}
+	return os.Link(f.Name(), path)
+}

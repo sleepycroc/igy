@@ -74,24 +74,30 @@ func passphrase(cmd *cobra.Command) func(context.Context) ([]byte, error) {
 type vaultAction func(*cobra.Command, *vault.Vault, []string) error
 
 func unlocked(action vaultAction) func(*cobra.Command, []string) error {
-	return func(cmd *cobra.Command, args []string) (err error) {
-		ctx := cmd.Context()
-		cfg, err := config.Load(ctx)
-		if err != nil {
-			return err
-		}
-		path := cfg.Paths.VaultDB
-		h, err := vault.ReadHeader(ctx, path)
-		if err != nil {
-			return fmt.Errorf("read vault (run igy init for a new vault): %w", err)
-		}
-		v, err := openVault(cmd, path, h)
-		if err != nil {
-			return fmt.Errorf("open vault: %w", err)
-		}
-		defer func() { err = errors.Join(err, v.Close()) }()
-		return action(cmd, v, args)
+	return func(cmd *cobra.Command, args []string) error {
+		return withVault(cmd, func(_ config.Config, v *vault.Vault) error {
+			return action(cmd, v, args)
+		})
 	}
+}
+
+func withVault(cmd *cobra.Command, action func(config.Config, *vault.Vault) error) (err error) {
+	ctx := cmd.Context()
+	cfg, err := config.Load(ctx)
+	if err != nil {
+		return err
+	}
+	path := cfg.Paths.VaultDB
+	h, err := vault.ReadHeader(ctx, path)
+	if err != nil {
+		return fmt.Errorf("read vault (run igy init for a new vault): %w", err)
+	}
+	v, err := openVault(cmd, path, h)
+	if err != nil {
+		return fmt.Errorf("open vault: %w", err)
+	}
+	defer func() { err = errors.Join(err, v.Close()) }()
+	return action(cfg, v)
 }
 
 func openVault(cmd *cobra.Command, path string, h vault.Header) (*vault.Vault, error) {
@@ -104,7 +110,13 @@ func openVault(cmd *cobra.Command, path string, h vault.Header) (*vault.Vault, e
 		return (vault.Options{}).Open(ctx, path, master)
 	}
 	if _, override := os.LookupEnv("IGY_MASTER_KEY"); override || h.Params != nil {
-		return open(keystore.Resolver{LookupEnv: os.LookupEnv, ReadPassphrase: passphrase(cmd)})
+		// A command hook has no interactive unlock channel and a prompt
+		// could leave the harness waiting until its fail-open timeout.
+		resolver := keystore.Resolver{LookupEnv: os.LookupEnv}
+		if cmd.Name() != "hook" {
+			resolver.ReadPassphrase = passphrase(cmd)
+		}
+		return open(resolver)
 	}
 	v, err := open(keystore.Resolver{Keyring: keyringForVault(h.ID)})
 	var wrong *keystore.WrongKeyError
