@@ -15,9 +15,17 @@ add paste markers to unmarked input, and only if the child requested them.
 The first printable byte could be the start of a split paste. Isolated
 printable keys therefore get at most one 5 ms coalescing window, not a
 wait for Enter or for eight bytes. Short runs bypass the masking engine.
-Control keys delimit runs immediately; ambiguous opener prefixes use the
-separate 50 ms shortcut timeout. Terminal replies, mouse reports, and
-escape keys are forwarded outside the text detector, across read splits.
+Control keys delimit runs immediately. Terminal replies, mouse reports,
+and escape keys pass through outside the text detector, across read splits.
+After 50 ms of idle time, an incomplete report is treated as a shortcut.
+Its bytes have already been delivered. A possible paste opener retains
+its match, so a delayed continuation still enters masking.
+
+OSC, DCS, SOS, PM and APC strings bypass detection for at most 4,096
+payload bytes, even without a terminator or an idle gap. After that the
+next byte starts normal input again. Unmarked text arriving *inside* a
+still-open report before either bound can be indistinguishable from report
+data, so bracketed paste remains the preferred input path.
 
 This is a heuristic, not a guarantee for slow input. Short unmarked
 values and fragments separated by longer pauses can look like typing.

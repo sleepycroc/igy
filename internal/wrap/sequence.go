@@ -9,6 +9,10 @@ import (
 // reports stream straight to the child until completion or an idle gap.
 type inputSequence uint8
 
+// A continuous, unterminated control string must not keep the input
+// outside burst detection forever. The introducer is not payload.
+const maxStringPayload = 4096
+
 const (
 	ordinary      inputSequence = iota
 	parameters                  // CSI or SS3, through the final byte
@@ -55,8 +59,9 @@ func (s *inputStream) escapeByte(b byte) error {
 		return nil
 	}
 	if prefix == 0 {
-		s.sequence = s.sequence.next(b)
+		s.sequence = s.nextSequence(b)
 	} else {
+		s.stringBytes = 0
 		s.sequence = afterPrefix(prefix, b)
 		if sent == prefix && s.sequence == ordinary && shortcutText(prefix, b) {
 			s.bufferText(b)
@@ -101,7 +106,7 @@ func afterPrefix(prefix int, b byte) inputSequence {
 		return mouseButton
 	}
 	if prefix >= 2 {
-		return parameters.next(b)
+		return parameterState(b)
 	}
 	switch b {
 	case ']', 'P', 'X', '^', '_':
@@ -113,8 +118,8 @@ func afterPrefix(prefix int, b byte) inputSequence {
 	}
 }
 
-func (seq inputSequence) next(b byte) inputSequence {
-	switch seq {
+func (s *inputStream) nextSequence(b byte) inputSequence {
+	switch s.sequence {
 	case mouseButton:
 		return mouseColumn
 	case mouseColumn:
@@ -122,15 +127,20 @@ func (seq inputSequence) next(b byte) inputSequence {
 	case mouseRow:
 		return ordinary
 	case controlString:
-		if b == '\a' || b == 0x18 || b == 0x1a {
+		s.stringBytes++
+		if s.stringBytes >= maxStringPayload || b == '\a' || b == 0x18 || b == 0x1a {
 			return ordinary
 		}
 		return controlString
 	case ordinary:
 		return ordinary
 	case parameters:
-		// CSI and SS3 use the same final byte range.
+		return parameterState(b)
 	}
+	return ordinary
+}
+
+func parameterState(b byte) inputSequence {
 	if b == 0x18 || b == 0x1a || (b >= 0x40 && b <= 0x7e) {
 		return ordinary
 	}

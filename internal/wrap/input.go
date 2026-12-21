@@ -66,19 +66,20 @@ func (r *Runner) args(ctx context.Context, args []string) ([]string, error) {
 }
 
 type inputStream struct {
-	runner    *Runner
-	dest      io.Writer
-	closer    string
-	paste     []byte
-	line      []byte
-	burst     []byte
-	prefix    int
-	sent      int
-	endPrefix int
-	requested atomic.Bool
-	phase     pastePhase
-	sequence  inputSequence
-	overflow  bool
+	runner      *Runner
+	dest        io.Writer
+	closer      string
+	paste       []byte
+	line        []byte
+	burst       []byte
+	prefix      int
+	sent        int
+	endPrefix   int
+	requested   atomic.Bool
+	stringBytes uint16
+	phase       pastePhase
+	sequence    inputSequence
+	overflow    bool
 }
 
 func (s *inputStream) write(ctx context.Context, data []byte) error {
