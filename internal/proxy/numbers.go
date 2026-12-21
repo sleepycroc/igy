@@ -6,7 +6,6 @@ import (
 	"encoding/json/jsontext"
 	"maps"
 	"slices"
-	"strings"
 )
 
 // control holds a top-level scalar number of a request body (max_tokens,
@@ -50,12 +49,36 @@ type numberIndex struct {
 	owner func(string) string
 	load  func() (func(string) string, error)
 	saved func() (*matcher, error)
-	// pending maps each masked numeric document to the source of every
-	// string that masked to it, so distinct documents with equal masked text
-	// are each checked against their own source; unmasked lists the numbers
-	// of documents that took the text path.
-	pending  map[string][]string
+	// pending maps the exact string pass 2 will see for each masked numeric
+	// document, alone or with igy's own notices appended, to that document;
+	// unmasked lists the numbers of documents that took the text path.
+	pending  map[string]*pendingDoc
 	unmasked []string
+}
+
+// pendingDoc is one masked numeric document and the source of every string
+// that masked to it, so each is checked against its own source.
+type pendingDoc struct {
+	masked  string
+	sources []string
+}
+
+func (n *numberIndex) remember(source, masked string) {
+	doc := n.pending[masked]
+	if doc == nil {
+		doc = &pendingDoc{masked: masked}
+		n.pending[masked] = doc
+	}
+	doc.sources = append(doc.sources, source)
+}
+
+// appended records igy appending its own notices to a masked document, so
+// pass 2 finds the document in the result. Only igy calls this: text that
+// arrived in the request never counts as a document with notices.
+func (n *numberIndex) appended(masked, result string) {
+	if doc := n.pending[masked]; doc != nil {
+		n.pending[result] = doc
+	}
 }
 
 func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
@@ -65,7 +88,7 @@ func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
 		return nil, err
 	}
 	return &numberIndex{
-		owner: owner, load: load, pending: make(map[string][]string),
+		owner: owner, load: load, pending: make(map[string]*pendingDoc),
 		saved: func() (*matcher, error) { return x.savedMatcher(ctx) },
 	}, nil
 }
@@ -123,33 +146,39 @@ func (n *numberIndex) numbers(v any) (any, error) {
 }
 
 // documentNumbers is pass 2: saved numbers in a remembered document become
-// quoted handles, including in nested serialized members; notices appended
-// after the document are kept. A result whose shape differs from the source
-// (two names made equal, say) is refused. Any other string is untouched.
+// quoted handles, including in nested serialized members; notices igy
+// appended after the document are kept. A result that does not parse as
+// each of its sources does (two names made equal, say) is refused. Any
+// other string is untouched.
 func (n *numberIndex) documentNumbers(s string) (string, error) {
-	doc := ""
-	for candidate := range n.pending {
-		if len(candidate) > len(doc) && (s == candidate || strings.HasPrefix(s, candidate+"\n[igy] ")) {
-			doc = candidate
-		}
-	}
-	if doc == "" {
+	doc := n.pending[s]
+	if doc == nil {
 		return s, nil
 	}
-	edits, err := n.numberEdits(doc)
+	edits, err := numberEdits(doc.masked, n.savedNumber)
 	if err != nil {
 		return "", err
 	}
-	result := apply(doc, edits)
-	for _, source := range n.pending[doc] {
-		if shapeOf(source) != shapeOf(result) {
+	result := apply(doc.masked, edits)
+	for _, source := range doc.sources {
+		if !sameStructure(source, result, true) {
 			return "", errWire
 		}
 	}
-	return result + s[len(doc):], nil
+	return result + s[len(doc.masked):], nil
 }
 
-func (n *numberIndex) numberEdits(doc string) ([]edit, error) {
+// savedNumber spells a saved number as its quoted handle, any other as is.
+func (n *numberIndex) savedNumber(literal string) (string, error) {
+	if handle := n.lookup(literal); handle != "" {
+		return quote(handle)
+	}
+	return "", nil
+}
+
+// numberEdits rewrites the number tokens of a document, nested serialized
+// documents included, as spell says; an empty spelling keeps the number.
+func numberEdits(doc string, spell func(string) (string, error)) ([]edit, error) {
 	values, err := scalarsOf(doc)
 	if err != nil {
 		return nil, err
@@ -158,12 +187,12 @@ func (n *numberIndex) numberEdits(doc string) ([]edit, error) {
 	for _, v := range values {
 		switch v.kind {
 		case jsontext.KindNumber:
-			if handle := n.lookup(v.raw); handle != "" {
-				quoted, quoteErr := quote(handle)
-				if quoteErr != nil {
-					return nil, quoteErr
-				}
-				edits = append(edits, edit{quoted, v.start, v.end})
+			text, spellErr := spell(v.raw)
+			if spellErr != nil {
+				return nil, spellErr
+			}
+			if text != "" {
+				edits = append(edits, edit{text, v.start, v.end})
 			}
 		case jsontext.KindString:
 			content, offsets, unquoteErr := unquote(v.raw)
@@ -173,7 +202,7 @@ func (n *numberIndex) numberEdits(doc string) ([]edit, error) {
 			if !numericDocument(content) {
 				continue
 			}
-			inner, innerErr := n.numberEdits(content)
+			inner, innerErr := numberEdits(content, spell)
 			if innerErr != nil {
 				return nil, innerErr
 			}

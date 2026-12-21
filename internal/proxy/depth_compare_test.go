@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -24,11 +25,19 @@ func isDoc(s string) bool {
 		jsontext.Value(s).IsValid(jsontext.AllowDuplicateNames(true))
 }
 
+// splitNotices separates the notice lines igy appends from the text before
+// them. Only igy's own kinds of line count: a caller's "[igy] hello" is text.
 func splitNotices(s string) (string, string) {
-	if i := strings.Index(s, "\n[igy] "); i >= 0 {
-		return s[:i], s[i:]
+	lines := strings.Split(s, "\n")
+	end := len(lines)
+	for end > 1 && slices.ContainsFunc([]string{"masked: ", "token info: ", "restored: ", "blocked: "},
+		func(kind string) bool { return strings.HasPrefix(lines[end-1], "[igy] "+kind) }) {
+		end--
 	}
-	return s, ""
+	if end == len(lines) {
+		return s, ""
+	}
+	return strings.Join(lines[:end], "\n"), "\n" + strings.Join(lines[end:], "\n")
 }
 
 // holdsNumber reports whether a saved number is left as a number anywhere,
@@ -110,7 +119,7 @@ func sameText(got, want string, numbers map[string]string) bool {
 	}
 	gotDoc, gotRest := splitNotices(got)
 	wantDoc, wantRest := splitNotices(want)
-	if !sameLines(gotRest, wantRest) {
+	if !sameLines(gotDoc, gotRest, wantRest) {
 		return false
 	}
 	return gotDoc == wantDoc || isDoc(gotDoc) && isDoc(wantDoc) &&
@@ -118,13 +127,26 @@ func sameText(got, want string, numbers map[string]string) bool {
 }
 
 // sameLines compares notice lines as a set: head masks a document string by
-// string, so its lines can come in another order than f7a8f05's.
-func sameLines(got, want string) bool {
-	a, b := strings.Split(got, "\n"), strings.Split(want, "\n")
-	slices.Sort(a)
-	slices.Sort(b)
-	return slices.Equal(a, b)
+// string, so its lines can come in another order than f7a8f05's. f7a8f05
+// also claims notices in scans whose result it discards; a line of its own
+// may be missing only when its handle appears nowhere in head's text.
+func sameLines(gotText, got, want string) bool {
+	have := strings.Split(got, "\n")
+	for _, line := range have {
+		if !slices.Contains(strings.Split(want, "\n"), line) {
+			return false
+		}
+	}
+	for _, line := range strings.Split(want, "\n") {
+		if !slices.Contains(have, line) && slices.ContainsFunc(handleIn.FindAllString(line, -1),
+			func(h string) bool { return strings.Contains(gotText, h) }) {
+			return false
+		}
+	}
+	return true
 }
+
+var handleIn = regexp.MustCompile(`⟦[A-Z]+:[^⟦⟧]+⟧`)
 
 // sameMembers pairs every wanted member with its own got member; a name may
 // differ the way a value may, since names hold serialized documents too.
@@ -145,101 +167,155 @@ func sameMembers(got, want map[string]any, numbers map[string]string) bool {
 	return true
 }
 
-// messageShape is the shape of every generated message's content and
-// meta, as a sorted list: structure, literals, the number of distinct names
-// per object and nested documents, in values and in names, with member
-// order, scalar values and notices ignored.
-func messageShape(body string) string {
-	var shapes []string
-	for _, message := range generated(decodeAny(body)) {
-		content, _ := splitNotices(fmt.Sprint(message["content"]))
-		meta, err := json.Marshal(message["meta"])
-		if err != nil {
-			return "invalid"
-		}
-		shapes = append(shapes, skeleton(content)+"|"+skeleton(string(meta)))
+// structureKept checks every generated message of a forwarded body against
+// the request: a serialized document must parse as it did, with each object's
+// members paired one to one so that names are equal after masking exactly
+// when they were equal before, arrays as long, literals the same and numbers
+// kept or made handles. A document holding numbers keeps its member order
+// unless reorderable is set; f7a8f05 and the text path re-encode documents,
+// and Go re-encodes native meta, so those are paired in any order.
+func structureKept(in, out string, reorderable bool) error {
+	sent, got := generated(decodeAny(in)), generated(decodeAny(out))
+	if len(sent) != len(got) {
+		return fmt.Errorf("%d generated messages, %d forwarded", len(sent), len(got))
 	}
-	slices.Sort(shapes)
-	return strings.Join(shapes, ";")
+	for i := range sent {
+		before, _ := splitNotices(fmt.Sprint(sent[i]["content"]))
+		after, _ := splitNotices(fmt.Sprint(got[i]["content"]))
+		if isDoc(before) && !textKept(before, after, !reorderable) {
+			return fmt.Errorf("message %d content changed structure: %s", i, after)
+		}
+		metaIn, errIn := json.Marshal(sent[i]["meta"])
+		metaOut, errOut := json.Marshal(got[i]["meta"])
+		if errIn != nil || errOut != nil || !textKept(string(metaIn), string(metaOut), false) {
+			return fmt.Errorf("message %d meta changed structure: %s", i, metaOut)
+		}
+	}
+	return nil
 }
 
+func carries(m map[string]any) bool {
+	_, ok := m["meta"]
+	return ok
+}
+
+// generated lists the messages carrying "meta" in "messages" and "input"
+// order.
 func generated(v any) []map[string]any {
+	body, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
 	var found []map[string]any
-	switch t := v.(type) {
-	case map[string]any:
-		if _, ok := t["meta"]; ok {
-			return []map[string]any{t}
+	for _, key := range []string{"messages", "input"} {
+		list, isList := body[key].([]any)
+		if !isList {
+			continue
 		}
-		for _, item := range t {
-			found = append(found, generated(item)...)
-		}
-	case []any:
-		for _, item := range t {
-			found = append(found, generated(item)...)
+		for _, item := range list {
+			if m, isObject := item.(map[string]any); isObject && carries(m) {
+				found = append(found, m)
+			}
 		}
 	}
 	return found
 }
 
-func skeleton(doc string) string {
-	if !isDoc(doc) {
-		return "v"
-	}
-	out, err := skeletonValue(jsontext.NewDecoder(strings.NewReader(doc), jsontext.AllowDuplicateNames(true)))
-	if err != nil {
-		return "invalid"
-	}
-	return out
+var handlePattern = regexp.MustCompile(`^⟦[A-Z]+:[^⟦⟧]+⟧$`)
+
+// node is a parsed JSON value with member order and repeated names kept.
+type node struct {
+	text  string
+	keys  []string
+	items []node
+	kind  jsontext.Kind
 }
 
-func skeletonValue(d *jsontext.Decoder) (string, error) {
+func parseNode(doc string) (node, bool) {
+	if !isDoc(doc) {
+		return node{}, false
+	}
+	n, err := readNode(jsontext.NewDecoder(strings.NewReader(doc), jsontext.AllowDuplicateNames(true)))
+	return n, err == nil
+}
+
+func readNode(d *jsontext.Decoder) (node, error) {
 	tok, err := d.ReadToken()
 	if err != nil {
-		return "", err
+		return node{}, err
 	}
-	switch tok.Kind() {
-	case jsontext.KindBeginArray, jsontext.KindBeginObject:
-		return skeletonContainer(d, tok.Kind() == jsontext.KindBeginObject)
-	case jsontext.KindString:
-		if text := tok.String(); isDoc(text) {
-			return "(" + skeleton(text) + ")", nil
+	n := node{kind: tok.Kind(), text: tok.String()}
+	for n.kind == '{' || n.kind == '[' {
+		if k := d.PeekKind(); k == '}' || k == ']' {
+			_, err = d.ReadToken()
+			return n, err
 		}
-		return "v", nil
-	case jsontext.KindNumber:
-		return "v", nil
-	case jsontext.KindInvalid, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue,
-		jsontext.KindEndObject, jsontext.KindEndArray:
+		if n.kind == '{' {
+			key, keyErr := d.ReadToken()
+			if keyErr != nil {
+				return node{}, keyErr
+			}
+			n.keys = append(n.keys, key.String())
+		}
+		item, itemErr := readNode(d)
+		if itemErr != nil {
+			return node{}, itemErr
+		}
+		n.items = append(n.items, item)
 	}
-	return tok.Kind().String(), nil
+	return n, nil
 }
 
-func skeletonContainer(d *jsontext.Decoder, object bool) (string, error) {
-	names := make(map[string]bool)
-	var members []string
-	for d.PeekKind() != jsontext.KindEndArray && d.PeekKind() != jsontext.KindEndObject {
-		prefix := ""
-		if object {
-			name, err := d.ReadToken()
-			if err != nil {
-				return "", err
-			}
-			names[name.String()] = true
-			if isDoc(name.String()) {
-				prefix = "(" + skeleton(name.String()) + "):"
+// textKept: free text may change; a serialized document must still parse as
+// one of the same structure or be a whole handle.
+func textKept(before, after string, ordered bool) bool {
+	if !isDoc(before) || handlePattern.MatchString(after) {
+		return true
+	}
+	x, okX := parseNode(before)
+	y, okY := parseNode(after)
+	return okX && okY && nodeKept(x, y, ordered && hasNumber(before))
+}
+
+func nodeKept(x, y node, ordered bool) bool {
+	switch {
+	case x.kind == '0':
+		return y.kind == '0' && x.text == y.text || y.kind == '"' && handlePattern.MatchString(y.text)
+	case x.kind == '"':
+		return y.kind == '"' && textKept(x.text, y.text, ordered)
+	case x.kind != y.kind || len(x.items) != len(y.items):
+		return false
+	case x.kind == '[':
+		for i := range x.items {
+			if !nodeKept(x.items[i], y.items[i], ordered) {
+				return false
 			}
 		}
-		member, err := skeletonValue(d)
-		if err != nil {
-			return "", err
+	case x.kind == '{':
+		return membersKept(x, y, ordered, nil)
+	}
+	return true
+}
+
+// membersKept pairs x's members after pairing (pairing[i] is the member of
+// y taken by x's member i), trying every free member of y unless ordered.
+func membersKept(x, y node, ordered bool, pairing []int) bool {
+	i := len(pairing)
+	if i == len(x.items) {
+		return true
+	}
+	for j := range y.items {
+		if slices.Contains(pairing, j) || ordered && j != i || !textKept(x.keys[i], y.keys[j], ordered) ||
+			!nodeKept(x.items[i], y.items[j], ordered) {
+			continue
 		}
-		members = append(members, prefix+member)
+		consistent := true
+		for k, taken := range pairing {
+			consistent = consistent && (x.keys[k] == x.keys[i]) == (y.keys[taken] == y.keys[j])
+		}
+		if consistent && membersKept(x, y, ordered, append(slices.Clone(pairing), j)) {
+			return true
+		}
 	}
-	if _, err := d.ReadToken(); err != nil {
-		return "", err
-	}
-	if !object {
-		return "[" + strings.Join(members, ",") + "]", nil
-	}
-	slices.Sort(members)
-	return fmt.Sprintf("{%d:%s}", len(names), strings.Join(members, ",")), nil
+	return false
 }

@@ -48,6 +48,8 @@ var depthValues = [][][2]string{
 	{{"PW", " "}},
 	{{"PW", "fakeBreeze"}, {"PW", "42"}, {"PW", `""`}},
 	{{"PW", `fake\u0041Breeze`}, {"PW", "42"}},
+	{{"PW", `"fakeBreeze"`}},
+	{{"PW", `"fakeBreeze"`}, {"PW", "fakeBreeze"}},
 }
 
 var (
@@ -57,6 +59,7 @@ var (
 	}
 	depthNames = []string{
 		"a", "b", "n", "", "42", "[§42§]", `[\"42\"]`, "fakeBreeze", "%66akeBreeze", `fake\u0041Breeze`,
+		`\u0066akeBreeze`, `\"fakeBreeze\"`,
 	}
 )
 
@@ -104,8 +107,10 @@ func (g depthGen) document() string { return g.nest(g.container(0)) }
 // distinct but mask alike, beside one random member, nested like any
 // document.
 func (g depthGen) colliding() string {
-	return g.nest(`{"fakeBreeze":§` + g.pick(g.numbers) + `§,"%66akeBreeze":§` + g.pick(g.numbers) + `§,"a":` +
-		g.container(1) + `}`)
+	names := []string{"fakeBreeze", "%66akeBreeze", `\u0066akeBreeze`, `\"fakeBreeze\"`}
+	g.rng.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
+	return g.nest(`{"` + names[0] + `":§` + g.pick(g.numbers) + `§,"` + names[1] + `":` + g.container(1) +
+		`,"` + names[2] + `":§` + g.pick(g.numbers) + `§}`)
 }
 
 func (g depthGen) nest(doc string) string {
@@ -137,6 +142,17 @@ func depthRequest(docs ...string) string {
 	}
 	list := strings.Join(msgs, ",")
 	return `{"model":"fake","messages":[` + list + `],"input":[` + list + `]}`
+}
+
+// mimic pairs a document with caller text that starts with it and ends in
+// an "[igy]" line, in either order; that text must reach the provider as
+// sent.
+func (g depthGen) mimic(doc string) []string {
+	text := doc + "\n[igy] hello"
+	if g.rng.IntN(2) == 0 {
+		return []string{doc, text}
+	}
+	return []string{text, doc}
 }
 
 // siblings pairs a document with its respelling, in either order. With
@@ -179,7 +195,9 @@ func depthGroups() []depthGroup {
 					switch {
 					case row >= 14:
 						docs = g.siblings(g.colliding())
-					case row >= 12:
+					case row == 13:
+						docs = g.mimic(docs[0])
+					case row == 12:
 						docs = g.siblings(docs[0])
 					}
 					inputs, twins := make([]string, len(docs)), make([]string, len(docs))
@@ -262,23 +280,45 @@ func TestDocumentDepthParity(t *testing.T) {
 	}
 }
 
+// savedText returns a saved value that appears, in any serialized layer
+// of a forwarded body, as text. Values touching JSON structure and number
+// literals are left to the other checks.
+func savedText(body string, values [][2]string) string {
+	for _, v := range values {
+		if strings.ContainsAny(v[1], `"[]{}:,`) || strings.Trim(v[1], "0123456789 ") == "" {
+			continue
+		}
+		if inLayers(body, v[1]) {
+			return v[1]
+		}
+	}
+	return ""
+}
+
+// brokeDocument reports whether f7a8f05's forwarded body lost the request's
+// structure (a member dropped, a nested document made invalid).
+func brokeDocument(in, base string) bool {
+	return structureKept(in, base, true) != nil
+}
+
 // verdict names the class of one head outcome, or why it is not allowed.
 func (d depthGroup) verdict(j int, got string) (string, error) {
 	in, base, twin := d.Inputs[j], d.Base[j], d.BaseTwin[j]
 	numbers := savedNumbers(d.Values)
 	if got == "" {
+		broke := brokeDocument(in, base)
 		switch {
 		case base == "":
 			return "refused as f7a8f05", nil
 		case holdsNumber(decodeAny(base), numbers):
 			return "refused; f7a8f05 leaked a saved number", nil
-		case messageShape(in) != messageShape(base):
+		case broke:
 			return "refused; f7a8f05 broke the document", nil
 		}
 		return "", fmt.Errorf("refused; f7a8f05 forwarded %s", base)
 	}
-	if messageShape(in) != messageShape(got) {
-		return "", fmt.Errorf("shape changed: %s", got)
+	if err := structureKept(in, got, got == base); err != nil {
+		return "", err
 	}
 	if got == base {
 		return "byte-identical", nil
@@ -288,6 +328,12 @@ func (d depthGroup) verdict(j int, got string) (string, error) {
 	}
 	if twin != "" && sameUpTo(decodeAny(got), decodeAny(twin), numbers) {
 		return "saved numbers made handles (neutral twin)", nil
+	}
+	if base != "" && structureKept(in, base, true) != nil {
+		if leaked := savedText(got, d.Values); leaked != "" {
+			return "", fmt.Errorf("saved value %q forwarded: %s", leaked, got)
+		}
+		return "structure kept where f7a8f05 broke the document", nil
 	}
 	return "", fmt.Errorf("differs from f7a8f05 %q / twin %q: %s", base, twin, got)
 }

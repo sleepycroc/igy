@@ -11,8 +11,10 @@ import (
 )
 
 // errTextPath sends a whole document back to the text path: a saved value
-// without a letter or digit is structure as much as data (#53), so the
-// document path never replaces it and the request gets main's result.
+// that touches JSON structure (one without a letter or digit, #53, or one
+// holding a quote, bracket, brace, colon or comma) is structure as much as
+// data, so the document path never replaces it and the request gets main's
+// result.
 var errTextPath = errors.New("document holds a structural saved value")
 
 // documentStrings is pass 1 for one model-bound string. A numeric document
@@ -30,7 +32,7 @@ func (mask textMask) documentStrings(n *numberIndex, s string) (string, error) {
 		return "", err
 	}
 	result := apply(s, edits)
-	n.pending[result] = append(n.pending[result], s)
+	n.remember(s, result)
 	return result, nil
 }
 
@@ -46,7 +48,7 @@ func (mask textMask) textPath(n *numberIndex, s string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if shapeOf(s) != shapeOf(result) {
+	if !sameStructure(s, result, false) {
 		return "", errWire
 	}
 	n.unmasked = append(n.unmasked, numbers...)
@@ -60,12 +62,14 @@ func (mask textMask) stringEdits(n *numberIndex, doc string) ([]edit, error) {
 	if err != nil {
 		return nil, err
 	}
-	whole, err := n.spanning(doc, values)
-	if err != nil {
+	if err = mask.settled(n, doc); err != nil {
+		return nil, err
+	}
+	if err = n.spanning(doc, values); err != nil {
 		return nil, err
 	}
 	var edits []edit
-	for i, v := range values {
+	for _, v := range values {
 		if v.kind != jsontext.KindString {
 			continue
 		}
@@ -73,8 +77,6 @@ func (mask textMask) stringEdits(n *numberIndex, doc string) ([]edit, error) {
 		switch content, unquoteErr := jsontext.AppendUnquote(nil, v.raw); {
 		case unquoteErr != nil:
 			return nil, errWire
-		case whole[i]:
-			more, err = mask.wholeString(v)
 		case numericDocument(string(content)):
 			more, err = mask.nestedDocument(n, v)
 		default:
@@ -86,6 +88,32 @@ func (mask textMask) stringEdits(n *numberIndex, doc string) ([]edit, error) {
 		edits = append(edits, more...)
 	}
 	return edits, nil
+}
+
+// settled sends the document to the text path when a saved value touching
+// structure exists and the text path's own scan of this whole layer would
+// change anything: it may match across quotes (a percent spelling, say)
+// where string-by-string masking cannot, so only the text path's result is
+// f7a8f05's. Every number, at every depth, is written as 0 for this scan:
+// numbers are pass 2's, and nothing is ever detected from one.
+func (mask textMask) settled(n *numberIndex, doc string) error {
+	m, err := n.saved()
+	if err != nil || !m.structural {
+		return err
+	}
+	zeros, err := numberEdits(doc, func(string) (string, error) { return "0", nil })
+	if err != nil {
+		return err
+	}
+	blank := apply(doc, zeros)
+	scanned, err := mask.scan(blank)
+	if err != nil {
+		return err
+	}
+	if scanned != blank {
+		return errTextPath
+	}
+	return nil
 }
 
 // nestedDocument masks a string holding a numeric document. Its edits keep
@@ -161,8 +189,15 @@ func (mask textMask) stringToken(v scalar, decoded string) ([]edit, error) {
 		return nil, nil
 	}
 	candidate := `"` + scanned + `"`
-	if back, unquoteErr := jsontext.AppendUnquote(nil, candidate); unquoteErr == nil && string(back) == walked {
+	back, unquoteErr := jsontext.AppendUnquote(nil, candidate)
+	if unquoteErr == nil && string(back) == walked {
 		return []edit{{candidate, v.start, v.end}}, nil
+	}
+	if unquoteErr == nil {
+		keep, keepErr := mask.keepsSource(decoded, walked, string(back))
+		if keepErr != nil || keep {
+			return []edit{{candidate, v.start, v.end}}, keepErr
+		}
 	}
 	encoded, err := json.Marshal(walked)
 	if err != nil {
@@ -181,16 +216,16 @@ func (mask textMask) stringToken(v scalar, decoded string) ([]edit, error) {
 	return []edit{{final, v.start, v.end}}, nil
 }
 
-// A saved value spelled with its quotes covers the whole token.
-func (mask textMask) wholeString(v scalar) ([]edit, error) {
-	masked, err := mask.scan(v.raw)
-	if err != nil {
-		return nil, err
+// keepsSource reports whether a string's source scan should stand. Masking
+// a serialized document as text re-encodes it, which can merge names the
+// caller repeated; f7a8f05 keeps the source scan then. It stands when it
+// keeps the structure and nothing in it still matches.
+func (mask textMask) keepsSource(decoded, walked, scanned string) (bool, error) {
+	if sameStructure(decoded, walked, false) || !sameStructure(decoded, scanned, false) {
+		return false, nil
 	}
-	if _, parseErr := token.Parse(masked); parseErr != nil {
-		return nil, errWire
-	}
-	return mask.handleString(masked, v)
+	rescanned, err := mask.scan(scanned)
+	return err == nil && rescanned == scanned, err
 }
 
 func (mask textMask) handleString(handle string, v scalar) ([]edit, error) {
@@ -202,56 +237,51 @@ func (mask textMask) handleString(handle string, v scalar) ([]edit, error) {
 }
 
 // spanning checks saved values against the source bytes of a document
-// layer. A structural value sends the document to the text path. A value
-// inside one string or number is handled with it, and one covering a whole
-// quoted string replaces that string. A value mixing data with structure
-// cannot be masked without changing the document: refuse it.
-func (n *numberIndex) spanning(doc string, values []scalar) (map[int]bool, error) {
+// layer. A value touching structure sends the document to the text path. A
+// value inside one string or number is handled with it. Any other value
+// mixes data with structure and cannot be masked without changing the
+// document: refuse it.
+func (n *numberIndex) spanning(doc string, values []scalar) error {
 	m, err := n.saved()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	hits, err := m.find(doc, true)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	whole := make(map[int]bool)
 	for _, hit := range hits {
 		if structural(hit.value) {
-			return nil, errTextPath
+			return errTextPath
 		}
-		switch inside, token := locate(hit, values); {
-		case token >= 0:
-			whole[token] = true
-		case !inside:
-			return nil, errWire
+		if !inside(hit, values) {
+			return errWire
 		}
 	}
-	return whole, nil
+	return nil
 }
 
 func structural(value string) bool {
-	return !strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+	return strings.ContainsAny(value, `"[]{}:,`) ||
+		!strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
-// locate reports whether a hit lies inside one string's content or one
-// number, and which string it covers with its quotes (-1 for none).
-func locate(hit escapedMatch, values []scalar) (inside bool, whole int) {
-	whole = -1
-	for i, v := range values {
+// inside reports whether a hit lies inside one string's content or one
+// number.
+func inside(hit escapedMatch, values []scalar) bool {
+	for _, v := range values {
 		start, end := v.start, v.end
 		switch v.kind {
 		case jsontext.KindString:
-			if hit.start == v.start && hit.end == v.end {
-				whole = i
-			}
 			start, end = start+1, end-1
 		case jsontext.KindNumber:
 		case jsontext.KindInvalid, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue,
 			jsontext.KindBeginObject, jsontext.KindEndObject, jsontext.KindBeginArray, jsontext.KindEndArray:
 			continue
 		}
-		inside = inside || start <= hit.start && hit.end <= end
+		if start <= hit.start && hit.end <= end {
+			return true
+		}
 	}
-	return inside, whole
+	return false
 }

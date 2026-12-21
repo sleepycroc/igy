@@ -259,7 +259,15 @@ func (h *history) attach(m object, key string) {
 		}
 		m[key] = append(parts, block)
 	} else {
-		m[key] = appendLines(str(m[key]), lines)
+		m[key] = h.appendNotices(str(m[key]), lines)
 	}
 	h.lines = nil
+}
+
+// appendNotices adds igy's notice lines to a model-bound string and tells
+// the number pass where a masked document now ends.
+func (h *history) appendNotices(s string, lines []string) string {
+	result := appendLines(s, lines)
+	h.numbers.appended(s, result)
+	return result
 }

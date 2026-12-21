@@ -14,6 +14,8 @@ type matcher struct {
 	// Exact matching, plus collapsed whitespace when a Name is saved.
 	modes []bool
 	first [256]bool
+	// structural is set when a saved value touches JSON structure.
+	structural bool
 }
 
 type trieNode struct {
@@ -30,6 +32,7 @@ func newMatcher(values []detect.Registered) *matcher {
 		if v.Normalized == "" {
 			continue
 		}
+		m.structural = m.structural || structural(v.Normalized)
 		m.first[v.Normalized[0]] = true
 		n := &m.root
 		for i := range len(v.Normalized) {

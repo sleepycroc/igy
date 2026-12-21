@@ -87,7 +87,7 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 		if maskErr != nil {
 			return nil, maskErr
 		}
-		body[key] = appendLines(masked, h.lines)
+		body[key] = h.appendNotices(masked, h.lines)
 	case []any, nil:
 		body[key], err = h.messages(ctx, list(input))
 		if err != nil {
