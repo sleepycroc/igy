@@ -10,8 +10,9 @@
 // A credential field always requires masking and raises the occurrence to
 // at least password policy, independent of the original wire type.
 //
-// Existing vault handles are immutable, even if their stored value acquires
-// a stricter classification later. Restore checks the wire policy and then
+// Existing vault handles are immutable. Accepted KEY and PW aliases raise
+// the class of the stored bytes without changing the handle or recording
+// occurrence history. Restore checks the wire policy and then
 // classifies the actual resolved spelling, without ignore exemptions. Any
 // deletion or destination refusal vetoes the entire operation before Touch.
 package engine

@@ -69,6 +69,10 @@ func (e *Engine) info(ctx context.Context, session Session, m vault.Metadata) (s
 	default:
 		return "", vault.ErrSchema
 	}
+	m.Type, err = e.effectiveType(ctx, m, r.Value)
+	if err != nil {
+		return "", err
+	}
 	first, err := e.v.FirstNotice(ctx, vault.Notice{Session: string(session), Token: handle, Kind: "info"})
 	if err != nil || !first {
 		return "", err

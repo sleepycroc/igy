@@ -92,7 +92,11 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 		if r.Status != vault.Live {
 			return message{}, vault.ErrDenied
 		}
-		ignored, ignoreErr := e.v.Ignored(ctx, m.Type, r.Value)
+		effective, classErr := e.effectiveType(ctx, m, r.Value)
+		if classErr != nil {
+			return message{}, classErr
+		}
+		ignored, ignoreErr := e.v.Ignored(ctx, effective, r.Value)
 		if ignoreErr != nil {
 			return message{}, ignoreErr
 		}
@@ -108,8 +112,26 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 		if norm != r.Value {
 			msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: r.Value})
 		}
+		// Keep the wire type's normalization, but protect the actual stored
+		// bytes as a credential during both masking and restore inspection.
+		if effective != m.Type {
+			msg.opts.Registered = append(msg.opts.Registered, detect.Registered{
+				Type: detect.Kind(effective), Normalized: r.Value,
+			})
+		}
 	}
 	return msg, nil
+}
+
+func (e *Engine) effectiveType(ctx context.Context, m vault.Metadata, value string) (token.Type, error) {
+	if m.Type == token.KEY {
+		return m.Type, nil
+	}
+	kind, err := e.v.CredentialClass(ctx, m.Token, value)
+	if err != nil {
+		return "", fmt.Errorf("read credential class: %w", err)
+	}
+	return stricter(m.Type, kind), nil
 }
 
 func (e *Engine) replace(ctx context.Context, msg message, m match) (string, string, error) {
