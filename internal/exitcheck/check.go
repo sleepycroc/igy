@@ -97,7 +97,7 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 		return Result{}, []Block{*b}
 	}
 	spans := token.Scan(text)
-	input := inspection{Checker: c, positions: tokenize(text)}
+	input := inspection{Checker: c, positions: ScanFields(text).index}
 	values := make([]Value, len(spans))
 	var blocks []Block
 	offset := 0

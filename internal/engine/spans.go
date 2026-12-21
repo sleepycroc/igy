@@ -51,13 +51,19 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		denied[d] = true
 	}
 	found := detect.Candidates(msg.text, msg.opts)
-	positions := exitcheck.CredentialPositions(msg.text)
+	fields := exitcheck.ScanFields(msg.text)
 	all := make([]match, 0, len(hits)+len(found))
 	var handles []token.Span
 	if msg.source != "" {
 		handles = token.Scan(msg.text)
 	}
 	for _, f := range found {
+		if !f.Registered {
+			f.Start = fields.ContentStart(f.Start)
+			if f.Start >= f.End {
+				continue
+			}
+		}
 		if insideHandle(handles, f) {
 			continue
 		}
@@ -69,7 +75,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		if classifyErr != nil {
 			return nil, classifyErr
 		}
-		if kind, credential := positions[f.Start]; credential {
+		if kind := fields.Kind(f.Start); kind != "" {
 			m.Type = detect.Kind(stricter(token.Type(m.Type), kind))
 			m.required = true
 		}

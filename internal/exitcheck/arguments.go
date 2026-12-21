@@ -1,75 +1,27 @@
 package exitcheck
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
-)
-
-// Both the shell spelling and a JSON argv element use this exact list.
-// Never treat a short option or a suffix of an unlisted flag as a credential.
-const (
-	longFlag = `--(?:password|passwd|api-?key|token|secret|client-secret|access-key)`
-	space    = `(?:[ \t]|\\[tnr])`
+	"unicode/utf8"
 )
 
 var (
-	argument = regexp.MustCompile(`(?i)(?:^|[^\w-])((?:\\?["'])?` + longFlag +
-		`(?:\\?["'])?(?:` + space + `+|=)|bearer` + space + `+)`)
-	argvOption = regexp.MustCompile(`(?i)^` + longFlag + `$`)
-	jsonKey    = regexp.MustCompile(`(?i)^` + credentialName + `$`)
+	argvOption = regexp.MustCompile(`(?i)^--(?:password|passwd|api-?key|token|secret|client-secret|access-key)$`)
+	fieldName  = regexp.MustCompile(`(?i)^` + credentialName + `$`)
+	shellName  = regexp.MustCompile(`(?:^|/)(?:sh|bash|dash|zsh|ksh|ash)$`)
 )
 
-// Match escaped padding in serialized commands without decoding the whole
-// string: blocks and masks must retain the caller's original byte offsets.
-func argumentSpace(text string) int {
-	n := 0
-	for n < len(text) {
-		switch {
-		case text[n] == ' ' || text[n] == '\t':
-			n++
-		case text[n] == '\\' && n+1 < len(text) && strings.IndexByte("tnr", text[n+1]) >= 0:
-			n += 2
-		default:
-			return n
-		}
-	}
-	return n
-}
-
-func (s *fieldScanner) command(f fragment) {
-	for _, m := range argument.FindAllStringSubmatchIndex(f.text, -1) {
-		s.argument(f.drop(m[1]), hintFor(f.text[m[2]:m[3]]))
-	}
-}
-
-func (s *fieldScanner) argument(value fragment, hint fieldHint) {
-	value = value.drop(argumentSpace(value.text))
-	if value.text == "" {
-		return
-	}
-	switch {
-	case strings.HasPrefix(value.text, `\"`), strings.HasPrefix(value.text, `\'`):
-		endQuote := value.text[:2]
-		value = value.drop(2)
-		value.text, _, _ = strings.Cut(value.text, endQuote)
-		s.index.mark(value.drop(argumentSpace(value.text)), hint)
-	case value.text[0] == '"' || value.text[0] == '\'':
-		s.pending, s.quote = hint, value.text[0]
-		s.quoted(value.drop(1))
-	default:
-		if i := strings.IndexAny(value.text, " \t"); i >= 0 {
-			value.text = value.text[:i]
-		}
-		s.index.mark(value, hint)
-	}
-}
-
-// Track just the separators and strings needed for JSON fields and argv.
-// A quoted key and its colon, or two array elements, can be on different
-// lines. Hashes inside JSON strings never introduce comments.
+// A command string is shell source; an argv element is already one word.
+// Keep the surrounding container when a nested object or array closes.
 type jsonCursor struct {
-	key, option, value fieldHint
-	depth              int
+	next    fieldHint
+	stack   []byte
+	key     bool
+	script  bool
+	shell   bool
+	literal bool
 }
 
 func jsonStart(text string) bool {
@@ -83,52 +35,128 @@ func jsonStart(text string) bool {
 	return rest == "" || strings.ContainsRune(`"[{`, rune(rest[0]))
 }
 
+func (j jsonCursor) object() bool {
+	return len(j.stack) != 0 && j.stack[len(j.stack)-1] == '{'
+}
+
 func (s *fieldScanner) jsonLine(f fragment) {
 	j := &s.json
 	for i := 0; i < len(f.text); i++ {
 		switch f.text[i] {
-		case ' ', '\t':
+		case ' ', '\t', ':':
 			continue
 		case '{', '[':
-			*j = jsonCursor{depth: j.depth + 1}
+			*j = jsonCursor{stack: append(j.stack, f.text[i]), key: f.text[i] == '{'}
 		case '}', ']':
-			*j = jsonCursor{depth: max(0, j.depth-1)}
-		case ':':
-			*j = jsonCursor{depth: j.depth, value: j.key}
+			if len(j.stack) != 0 {
+				*j = jsonCursor{stack: j.stack[:len(j.stack)-1]}
+			}
 		case ',':
-			*j = jsonCursor{depth: j.depth, value: j.option}
+			j.key = j.object()
 		case '"':
 			part := f.drop(i + 1)
 			part.text = part.text[:quoteEnd(part.text, '"')]
 			s.jsonString(part)
 			i += len(part.text) + 1
 		default:
-			if j.value.kind != "" {
-				part := f.drop(i)
-				if end := strings.IndexAny(part.text, ",]}"); end >= 0 {
-					part.text = part.text[:end]
-				}
-				s.index.mark(part, j.value)
+			part := f.drop(i)
+			if end := strings.IndexAny(part.text, ",]}"); end >= 0 {
+				part.text = part.text[:end]
 			}
-			*j = jsonCursor{depth: j.depth}
+			s.index.mark(part, j.next)
+			*j = jsonCursor{stack: j.stack}
+			i += len(part.text) - 1
 		}
 	}
 }
 
 func (s *fieldScanner) jsonString(part fragment) {
-	j := &s.json
-	hint := j.value
-	*j = jsonCursor{depth: j.depth}
-	if hint.kind != "" {
-		s.index.mark(part, hint)
-		s.index.mark(part.drop(argumentSpace(part.text)), hint)
+	decoded := part.text
+	escaped := strings.ContainsRune(decoded, '\\')
+	if escaped {
+		if err := json.Unmarshal([]byte(`"`+part.text+`"`), &decoded); err != nil {
+			// An incomplete tool fragment may still contain literal flags.
+			decoded, escaped = part.text, false
+		}
 	}
+	j := &s.json
+	if j.key {
+		j.key = false
+		j.script = decoded == "command" || decoded == "cmd" || decoded == "script"
+		if fieldName.MatchString(decoded) {
+			j.next = hintFor(decoded)
+		}
+		return
+	}
+	value := fragment{text: decoded, base: part.base}
+	child := fieldScanner{Fields: s.Fields}
+	if escaped {
+		child.index = make(fieldIndex)
+		value.base = 0
+	}
+	hint, script := j.next, j.script
+	j.next, j.script = fieldHint{}, false
 	switch {
-	case jsonKey.MatchString(part.text):
-		j.key = hintFor(part.text)
-	case argvOption.MatchString(part.text):
-		j.option = hintFor(part.text)
-	default:
-		s.command(part)
+	case hint.kind != "":
+		child.index.mark(value, hint)
+		child.index.mark(value.trim(), hint)
+	case script:
+		child.script(value)
+	case !j.object() && !j.literal:
+		j.literal = decoded == "--"
+		j.script = j.shell && (decoded == "-c" || decoded == "-lc")
+		j.shell = shellName.MatchString(decoded)
+		j.next = child.option(value)
+	}
+	if escaped {
+		s.project(part, decoded, child.index)
+	}
+}
+
+func (s *fieldScanner) script(value fragment) {
+	for value.text != "" {
+		raw, _, more := strings.Cut(value.text, "\n")
+		line := fragment{text: strings.TrimSuffix(raw, "\r"), base: value.base}
+		if s.quote != 0 {
+			line = s.quoted(line)
+		}
+		line.text = withoutComment(line.text)
+		s.command(line)
+		if !more {
+			return
+		}
+		value = value.drop(len(raw) + 1)
+	}
+}
+
+// Advance one decoded rune and one JSON spelling together. Ordinary UTF-8
+// keeps its byte width; a supplementary escaped rune uses two \uXXXX units.
+func (s *fieldScanner) project(raw fragment, decoded string, offsets fieldIndex) {
+	at := 0
+	for i, r := range decoded {
+		if hint, ok := offsets[i]; ok {
+			s.index[raw.base+at] = hint
+		}
+		start := at
+		switch {
+		case raw.text[at] != '\\':
+			_, width := utf8.DecodeRuneInString(raw.text[at:])
+			at += width
+			continue
+		case raw.text[at+1] != 'u':
+			at += 2
+		case r > 0xffff:
+			at += 12
+		default:
+			at += 6
+		}
+		if strings.ContainsRune(" \t\r\n", r) {
+			if s.padding == nil {
+				s.padding = make(map[int]int)
+			}
+			for k := start + 1; k < at; k++ {
+				s.padding[raw.base+k] = raw.base + at
+			}
+		}
 	}
 }

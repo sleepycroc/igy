@@ -22,14 +22,15 @@ type credentialCase struct {
 // Literal cases exercise ordered refusals and references without substitution.
 func TestCredentialPositionCorpus(t *testing.T) {
 	t.Parallel()
-	const address = "agent@example.invalid"
+	runCases(t, corpus(t))
+}
+
+func corpus(t *testing.T) []credentialCase {
+	t.Helper()
 	email := handle(t, token.EMAIL, "")
 	wire := token.Format(email)
 	live := handle(t, token.KEY, "github")
 	dead := handle(t, token.PW, "old")
-	c := exitcheck.Checker{Resolver: vault{
-		email: exitcheck.Value(address), live: exitcheck.Value("fake-key"), dead: exitcheck.Deleted{},
-	}}
 	const (
 		pw   = token.PW
 		key  = token.KEY
@@ -183,7 +184,19 @@ func TestCredentialPositionCorpus(t *testing.T) {
 			[]exitcheck.Reason{fill, typo, exitcheck.Missing, fill, typo, exitcheck.Tombstone},
 		},
 	}
-	for _, tc := range slices.Concat(cases, commandCases(wire)) {
+	return slices.Concat(cases, commandCases(wire))
+}
+
+func runCases(t *testing.T, cases []credentialCase) {
+	t.Helper()
+	const address = "agent@example.invalid"
+	email := handle(t, token.EMAIL, "")
+	wire := token.Format(email)
+	c := exitcheck.Checker{Resolver: vault{
+		email: exitcheck.Value(address), handle(t, token.KEY, "github"): exitcheck.Value("fake-key"),
+		handle(t, token.PW, "old"): exitcheck.Deleted{},
+	}}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			before, _, field := strings.Cut(tc.text, "{value}")
 			if !field {
