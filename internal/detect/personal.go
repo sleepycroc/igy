@@ -1,7 +1,9 @@
 package detect
 
 import (
+	"encoding/base64"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,10 +24,12 @@ var (
 	rrnPattern    = regexp.MustCompile(`\b\d{6}[- ]?[1-4]\d{6}\b`)
 	digitGroup    = regexp.MustCompile(`\b\d+\b`)
 	uuid          = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
-	// Require alphabetic context before a possible embedded number: a
-	// slash separating two all-numeric phone numbers is not enough.
-	base64Run  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+/]{3,}[+/][A-Za-z0-9+/]{7,}={0,2}`)
-	separators = strings.NewReplacer("-", "", " ", "", ".", "")
+	// Consume URLs as a unit so a path fragment cannot pass for a payload.
+	// A data: URI has no // authority; its payload follows the comma.
+	encodedRun   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+|[a-z0-9+/]{8,}={0,2}`)
+	letter       = regexp.MustCompile(`[A-Za-z]`)
+	strictBase64 = base64.StdEncoding.Strict()
+	separators   = strings.NewReplacer("-", "", " ", "", ".", "")
 )
 
 func (s *scan) personal() {
@@ -59,13 +63,32 @@ func (s *scan) personal() {
 		}
 	}
 	s.cards()
+}
+
+// Run after registration so even a formatted value that needs normalization
+// gets a chance to match the vault before any heuristic can discard it.
+func (s *scan) excludeNumbers() {
+	if !slices.ContainsFunc(s.matches, numeric) {
+		return
+	}
 	// Word boundaries already exclude digits within contiguous hex. Dashes
 	// in UUIDs and the Base64 alphabet's + and / create false boundaries.
 	if strings.Contains(s.text, "-") {
-		s.exclude(uuid, numeric)
+		s.exclude(uuid.FindAllStringIndex(s.text, -1), numeric)
 	}
 	if strings.ContainsAny(s.text, "+/") {
-		s.exclude(base64Run, numeric)
+		runs := encodedRun.FindAllStringIndex(s.text, -1)
+		payloads := slices.DeleteFunc(runs, func(bounds []int) bool {
+			raw := s.text[bounds[0]:bounds[1]]
+			// Standalone numbers and slash-delimited numeric lists are not blobs.
+			if len(raw)%4 != 0 || strings.Contains(raw, "://") ||
+				!strings.ContainsAny(raw, "+/") || !letter.MatchString(raw) {
+				return true
+			}
+			_, err := strictBase64.DecodeString(raw)
+			return err != nil
+		})
+		s.exclude(payloads, numeric)
 	}
 }
 

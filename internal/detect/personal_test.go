@@ -91,3 +91,66 @@ func TestEmailApostrophePreservesRegisteredSpan(t *testing.T) {
 		})
 	}
 }
+
+func TestURLPathPreservesNumericValues(t *testing.T) {
+	t.Parallel()
+	const path = "https://example.invalid/contact/"
+	for _, tc := range []struct {
+		raw, normalized string
+		kind            detect.Kind
+	}{
+		{"010-0000-0000", "+821000000000", detect.Phone},
+		{"+82-10-0000-0000", "+821000000000", detect.Phone},
+		{"01000000000", "+821000000000", detect.Phone},
+		{"4111-1111-1111-1111", "4111111111111111", detect.Card},
+		{"900101-1000006", "9001011000006", detect.RRN},
+	} {
+		for _, mode := range []string{"automatic", "registered"} {
+			t.Run(mode+"/"+tc.raw, func(t *testing.T) {
+				var opts detect.Options
+				if mode == "registered" {
+					opts.Registered = []detect.Registered{{Type: tc.kind, Normalized: tc.normalized}}
+					opts.Normalize = func(kind detect.Kind, raw string) string {
+						digits := strings.ReplaceAll(raw, "-", "")
+						if kind == detect.Phone && strings.HasPrefix(digits, "0") {
+							return "+82" + digits[1:]
+						}
+						return digits
+					}
+				}
+				text := path + tc.raw
+				require.Equal(t, []detect.Finding{{
+					Start: len(path), End: len(text), Type: tc.kind, Registered: mode == "registered",
+				}}, detect.Detect(text, opts))
+			})
+		}
+	}
+}
+
+func TestBase64LeadingPhoneRequiresRegistration(t *testing.T) {
+	t.Parallel()
+	const (
+		phone = "+12345678"
+		blob  = phone + "/AAZGF0ZGF0ZGF0ZGF0ZGF0YQ=="
+	)
+	for _, prefix := range []string{"", "data:application/octet-stream;base64,"} {
+		t.Run("automatic/"+prefix, func(t *testing.T) {
+			text := prefix + blob + " " + phone
+			require.Equal(t, []detect.Finding{{
+				Type: detect.Phone, Start: len(prefix + blob + " "), End: len(text),
+			}}, detect.Detect(text, detect.Options{}))
+		})
+	}
+	t.Run("explicit", func(t *testing.T) {
+		opts := detect.Options{Registered: []detect.Registered{{Type: detect.Phone, Normalized: phone}}}
+		require.Equal(t, []detect.Finding{{Type: detect.Phone, End: len(phone), Registered: true}}, detect.Detect(blob, opts))
+	})
+	t.Run("normalized registration inside UUID", func(t *testing.T) {
+		opts := detect.Options{
+			Registered: []detect.Registered{{Type: detect.Card, Normalized: "4111111111114115"}},
+			Normalize:  func(_ detect.Kind, raw string) string { return strings.ReplaceAll(raw, "-", "") },
+		}
+		got := detect.Detect("41111111-1111-4115-8111-123456789abc", opts)
+		require.Equal(t, []detect.Finding{{Type: detect.Card, End: 18, Registered: true}}, got)
+	})
+}

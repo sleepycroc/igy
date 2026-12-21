@@ -2,7 +2,6 @@ package detect
 
 import (
 	"cmp"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -77,19 +76,16 @@ func Detect(text string, opts Options) []Finding {
 	s.keys()
 	s.personal()
 	s.registered()
+	s.excludeNumbers()
 	if strings.ContainsAny(text, "$%<") || strings.Contains(text, "⟦") {
-		s.exclude(reference, s.referenceCandidate)
+		s.exclude(reference.FindAllStringIndex(text, -1), s.referenceCandidate)
 	}
 	return s.resolve()
 }
 
 // Heuristics must never suppress registered values. The regex returns
 // ordered, disjoint spans, so the first one ending after Start suffices.
-func (s *scan) exclude(pattern *regexp.Regexp, applies func(candidate) bool) {
-	if len(s.matches) == 0 {
-		return
-	}
-	spans := pattern.FindAllStringIndex(s.text, -1)
+func (s *scan) exclude(spans [][]int, applies func(candidate) bool) {
 	if len(spans) == 0 {
 		return
 	}
