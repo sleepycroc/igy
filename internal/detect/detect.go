@@ -78,7 +78,7 @@ func Detect(text string, opts Options) []Finding {
 	s.registered()
 	s.excludeNumbers()
 	if strings.ContainsAny(text, "$%<") || strings.Contains(text, "⟦") {
-		s.exclude(reference.FindAllStringIndex(text, -1), s.referenceCandidate)
+		s.exclude(referenceSpans(text), func(m candidate) bool { return m.rank == generic || m.Type == Key })
 	}
 	return s.resolve()
 }

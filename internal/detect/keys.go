@@ -34,18 +34,42 @@ var (
 	reference   = regexp.MustCompile(`\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
 )
 
-func (s *scan) referenceCandidate(m candidate) bool {
-	if m.rank != generic {
-		return m.Type == Key
+// Determine shell quoting on the original line, before assignment trimming.
+// Both generic and provider matches then see the same protected spans.
+func referenceSpans(text string) [][]int {
+	matches := reference.FindAllStringIndex(text, -1)
+	protected := matches[:0]
+	var quote byte
+	cursor := 0
+	for _, bounds := range matches {
+		start := bounds[0]
+		for cursor < start {
+			c := text[cursor]
+			cursor++
+			switch {
+			case c == '\n' || c == quote:
+				quote = 0
+			case c == '\\' && quote != '\'':
+				cursor++
+			case quote == 0 && (c == '\'' || c == '"'):
+				quote = c
+			}
+		}
+		switch text[start] {
+		case '$':
+			if quote == '\'' || cursor > start {
+				continue
+			}
+			fallthrough
+		case '%':
+			name := strings.Trim(text[start:bounds[1]], "${}%")
+			if _, status := keyFormat(name); status.ExpectedLength {
+				continue
+			}
+		}
+		protected = append(protected, bounds)
 	}
-	// Single-quoted assignments contain literal dollars. Keep whole
-	// placeholders visible, but don't drop a literal containing a substring
-	// that would expand in an unquoted assignment.
-	if m.Start > 0 && s.text[m.Start-1] == '\'' {
-		value := s.text[m.Start:m.End]
-		return reference.FindString(value) == value
-	}
-	return true
+	return protected
 }
 
 func (s *scan) keys() {
@@ -111,8 +135,10 @@ func (s *scan) describe(f *Finding) {
 	value := s.text[f.Start:f.End]
 	if strings.HasPrefix(value, "-----BEGIN ") {
 		f.Status = KeyStatus{Prefix: "-----BEGIN", ExpectedLength: true}
-	} else if m := keyPattern.FindStringSubmatch(value); m != nil && m[0] == value {
-		f.identify(m)
+	} else if provider, status := keyFormat(value); provider != "" {
+		f.Provider, f.ProviderEvidence = provider, Prefix
+		f.Status = status
+		f.infer(status.Prefix, Prefix)
 	}
 	f.infer(s.opts.Label, Label)
 	after = strings.TrimSuffix(after, "\r")
@@ -125,22 +151,24 @@ func (s *scan) describe(f *Finding) {
 		(r == "" || rightQuote) && len(r) < len(after)
 }
 
-func (f *Finding) identify(match []string) {
+func keyFormat(value string) (string, KeyStatus) {
+	match := keyPattern.FindStringSubmatch(value)
+	if match == nil || match[0] != value {
+		return "", KeyStatus{}
+	}
 	for i, prefix := range match[1:] {
 		if prefix == "" {
 			continue
 		}
 		rule := keyRules[i]
 		body := match[0][len(prefix):]
-		f.Provider, f.ProviderEvidence = rule.provider, Prefix
-		f.infer(prefix, Prefix)
-		f.Status = KeyStatus{
+		return rule.provider, KeyStatus{
 			Prefix:         strings.Clone(prefix),
 			ExpectedLength: rule.length.MatchString(body),
 			Truncated:      len(body) < rule.minimum,
 		}
-		return
 	}
+	return "", KeyStatus{}
 }
 
 func (f *Finding) infer(source string, evidence Evidence) {
