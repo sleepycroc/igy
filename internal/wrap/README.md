@@ -19,13 +19,16 @@ Control keys delimit runs immediately. Terminal replies, mouse reports,
 and escape keys pass through outside the text detector, across read splits.
 After 50 ms of idle time, an incomplete report is treated as a shortcut.
 Its bytes have already been delivered. A possible paste opener retains
-its match, so a delayed continuation still enters masking.
+its match only for a delayed `ESC[200~`. A mismatch starts fresh input,
+including any matched bytes not already delivered. It cannot start a
+terminal report using the earlier shortcut's Escape.
 
 OSC, DCS, SOS, PM and APC strings bypass detection for at most 4,096
 payload bytes, even without a terminator or an idle gap. After that the
 next byte starts normal input again. Unmarked text arriving *inside* a
 still-open report before either bound can be indistinguishable from report
-data, so bracketed paste remains the preferred input path.
+data. This includes raw escape sequences inside unmarked clipboard
+text, so bracketed paste remains the preferred input path.
 
 This is a heuristic, not a guarantee for slow input. Short unmarked
 values and fragments separated by longer pauses can look like typing.

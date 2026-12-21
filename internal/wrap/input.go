@@ -74,6 +74,7 @@ type inputStream struct {
 	burst       []byte
 	prefix      int
 	sent        int
+	released    int
 	endPrefix   int
 	requested   atomic.Bool
 	stringBytes uint16
@@ -84,6 +85,16 @@ type inputStream struct {
 
 func (s *inputStream) write(ctx context.Context, data []byte) error {
 	for _, b := range data {
+		// After shortcut release only a complete delayed paste opener can
+		// continue the match. On mismatch replay any speculative bytes
+		// (e.g. the 2 in "2 ") as text, never as a report introducer.
+		if s.sent != 0 && b != pasteStart[s.prefix] {
+			s.released = s.sent
+			for i := s.sent; i < s.prefix; i++ {
+				s.bufferText(pasteStart[i])
+			}
+			s.prefix, s.sent = 0, 0
+		}
 		var err error
 		switch {
 		case s.phase != typing:

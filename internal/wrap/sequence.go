@@ -46,10 +46,10 @@ func (s *inputStream) escapeByte(b byte) error {
 		return nil
 	}
 
-	prefix, sent := s.prefix, s.sent
-	s.prefix, s.sent = 0, 0
-	if prefix > sent {
-		if _, err := io.WriteString(s.dest, pasteStart[sent:prefix]); err != nil {
+	prefix := s.prefix
+	s.prefix = 0
+	if prefix != 0 {
+		if _, err := io.WriteString(s.dest, pasteStart[:prefix]); err != nil {
 			return err
 		}
 	}
@@ -64,10 +64,6 @@ func (s *inputStream) escapeByte(b byte) error {
 	} else {
 		s.stringBytes = 0
 		s.sequence = afterPrefix(prefix, b)
-		if sent == prefix && s.sequence == ordinary && shortcutText(prefix, b) {
-			s.bufferText(b)
-			return nil
-		}
 	}
 	_, err := s.dest.Write([]byte{b})
 	return err
@@ -85,21 +81,33 @@ func (s *inputStream) openPaste() error {
 	return err
 }
 
-// A timed-out Escape or Alt+[ may be followed by fresh text rather than
-// a continuation. Keep ST, unparameterized cursor/function/focus keys,
-// and any CSI with parameters in the report, not in the next burst.
-func shortcutText(prefix int, b byte) bool {
-	if b < ' ' || b == 127 {
-		return false
-	}
-	switch prefix {
-	case 1:
-		return b != '\\'
-	case 2:
-		return !strings.ContainsRune("ABCDEFHIOPQRSZ", rune(b))
+// A completed burst may contain the tail of a split terminal report.
+// This is an additional scan boundary only; it never changes parser state
+// or permits any bytes to bypass masking.
+func reportBoundary(released int, text string) int {
+	switch {
+	case released == 0 || len(text) < 2:
+		return 0
+	case released == 1:
+		if text[0] == '\\' { // ST
+			return 1
+		}
+	case released == 2 && text[0] == 'M':
+		if len(text) > 4 { // X10 button and coordinates
+			return 4
+		}
+	case released == 2 && text[0] >= 0x40:
+		if strings.ContainsRune("ABCDEFHIOPQRSZ", rune(text[0])) {
+			return 1 // unparameterized cursor, function or focus key
+		}
 	default:
-		return false
+		for i := range len(text) - 1 {
+			if text[i] >= 0x40 && text[i] <= 0x7e {
+				return i + 1
+			}
+		}
 	}
+	return 0
 }
 
 func afterPrefix(prefix int, b byte) inputSequence {
