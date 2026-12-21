@@ -11,22 +11,35 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
-// Denied checks every candidate without reserving aliases. Password inputs
-// are compared byte-for-byte, never normalized as another type.
+// Denied checks the original, the requested spelling and all applicable
+// strict forms without claiming a live alias.
 func (v *Vault) Denied(ctx context.Context, kind token.Type, value string) (bool, error) {
 	id, err := v.identify(kind, value)
 	if err != nil {
 		return false, err
 	}
-	_, err = id.lookup(ctx, v.db)
-	switch {
-	case errors.Is(err, ErrDenied):
-		return true, nil
-	case errors.Is(err, ErrUnknown):
-		return false, nil
-	default:
-		return false, err
+	return id.denied(ctx, v.db)
+}
+
+type rowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (id identity) denied(ctx context.Context, q rowQuerier) (bool, error) {
+	var blocked bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM deny WHERE digest=? OR scan IN (?,?)
+	)`, id.exact.digest, id.exact.scan, id.typed.scan).Scan(&blocked)
+	if err != nil || blocked {
+		return blocked, err
 	}
+	for _, digest := range id.forms {
+		err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deny WHERE digest=?)`, digest).Scan(&blocked)
+		if err != nil || blocked {
+			return blocked, err
+		}
+	}
+	return false, nil
 }
 
 // Delete atomically erases the ciphertext, retaining the token and keyed

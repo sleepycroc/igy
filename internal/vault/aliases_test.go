@@ -83,14 +83,22 @@ func requireBlocked(t *testing.T, v *Vault, in Entry) {
 	require.Equal(t, []Span{{Start: 1, End: 1 + len(in.Value)}}, spans)
 }
 
-func TestLookupReservesSpellingFoundThroughAnotherType(t *testing.T) {
+func TestLookupReservesOnlyAcceptedSpellingsAcrossTypes(t *testing.T) {
 	v, _ := create(t, Options{})
 	ctx := t.Context()
 	first := add(t, v, Entry{Type: token.PHONE, Value: formatted})
 	got, err := v.Lookup(ctx, token.KEY, compact)
+	require.ErrorIs(t, err, ErrUnknown)
+	require.Empty(t, got)
+	got, err = v.Lookup(ctx, token.PHONE, compact)
 	require.NoError(t, err)
 	require.Equal(t, first, got)
-	require.Equal(t, first, add(t, v, Entry{Type: token.PW, Value: compact}))
+	require.Equal(t, first, add(t, v, Entry{Type: token.KEY, Value: compact}))
+	r, err := v.Resolve(ctx, got)
+	require.NoError(t, err)
+	require.Equal(t, Result{Status: Live, Value: formatted}, r)
+	_, err = v.Lookup(ctx, token.PW, compact)
+	require.ErrorIs(t, err, ErrUnknown)
 	require.NoError(t, v.Delete(ctx, first))
 	requireBlocked(t, v, Entry{Type: token.PW, Value: compact})
 }
@@ -107,12 +115,16 @@ func TestAlternateTypesCannotNormalizePasswordInputs(t *testing.T) {
 	}
 }
 
-func TestTypedMatchWinsWithoutStealingExactPassword(t *testing.T) {
+func TestExactPasswordOwnerWinsOverTypedMatch(t *testing.T) {
 	v, _ := create(t, Options{})
 	password := Entry{Type: token.PW, Value: " 'fake' "}
 	pw := add(t, v, password)
 	key := add(t, v, Entry{Type: token.KEY, Value: "fake"})
 	require.NotEqual(t, pw, key)
-	require.Equal(t, key, add(t, v, Entry{Type: token.KEY, Value: password.Value}))
+	require.Equal(t, pw, add(t, v, Entry{Type: token.KEY, Value: password.Value}))
 	require.Equal(t, pw, add(t, v, password))
+	require.Equal(t, key, add(t, v, Entry{Type: token.KEY, Value: "fake"}))
+	r, err := v.Resolve(t.Context(), pw)
+	require.NoError(t, err)
+	require.Equal(t, Result{Status: Live, Value: password.Value}, r)
 }

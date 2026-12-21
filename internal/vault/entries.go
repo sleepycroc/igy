@@ -69,6 +69,13 @@ func (v *Vault) claim(ctx context.Context, in Entry, create bool) (string, error
 	}
 	var handle string
 	err = transaction(ctx, v.db, func(tx *sql.Tx) error {
+		blocked, e := id.denied(ctx, tx)
+		if e != nil {
+			return e
+		}
+		if blocked {
+			return ErrDenied
+		}
 		found, e := id.lookup(ctx, tx)
 		if create && errors.Is(e, ErrUnknown) {
 			found, e = v.insert(ctx, tx, pending{Entry: in, identity: id})
