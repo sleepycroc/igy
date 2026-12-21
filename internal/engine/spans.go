@@ -51,11 +51,13 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		denied[d] = true
 	}
 	found := detect.Candidates(msg.text, msg.opts)
-	fields := exitcheck.ScanFields(msg.text)
+	fields := exitcheck.ScanLiveFields(msg.text, msg.metadata.live)
 	all := make([]match, 0, len(hits)+len(found))
 	var handles []token.Span
 	if msg.source != "" {
-		handles = token.Scan(msg.text)
+		handles = slices.DeleteFunc(token.Scan(msg.text), func(span token.Span) bool {
+			return span.Err != nil || !msg.metadata.live(span.Token)
+		})
 	}
 	for _, f := range found {
 		if !f.Registered {
@@ -91,13 +93,13 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	return merge(all), nil
 }
 
-// Candidates are in discovery order, not source order. Only valid wire
+// Candidates are in discovery order, not source order. Only live vault
 // handles protect their labels from being masked again on history replay.
 func insideHandle(handles []token.Span, f detect.Finding) bool {
 	i, _ := slices.BinarySearchFunc(handles, f.End, func(h token.Span, end int) int {
 		return cmp.Compare(h.End, end)
 	})
-	return i < len(handles) && handles[i].Err == nil && handles[i].Start <= f.Start
+	return i < len(handles) && handles[i].Start <= f.Start
 }
 
 func (e *Engine) classify(ctx context.Context, msg message, f detect.Finding) (match, error) {

@@ -26,7 +26,7 @@ func (e *Engine) Annotate(ctx context.Context, session Session, text string) ([]
 		return nil, fmt.Errorf("list token metadata: %w", err)
 	}
 	metadata := indexMetadata(list)
-	fields := exitcheck.ScanFields(text)
+	fields := exitcheck.ScanLiveFields(text, metadata.live)
 	lines := make([]string, 0, len(spans))
 	for _, s := range spans {
 		if s.Err != nil {
@@ -81,8 +81,15 @@ func (e *Engine) info(ctx context.Context, session Session, m vault.Metadata) (s
 	return "[igy] token info: " + handle + " = " + description(f) + keyStatus(f), nil
 }
 
-func indexMetadata(list []vault.Metadata) map[string]vault.Metadata {
-	byToken := make(map[string]vault.Metadata, len(list))
+type metadataIndex map[string]vault.Metadata
+
+func (entries metadataIndex) live(t token.Token) bool {
+	entry, ok := entries[token.Format(t)]
+	return ok && entry.DeletedAt.IsZero()
+}
+
+func indexMetadata(list []vault.Metadata) metadataIndex {
+	byToken := make(metadataIndex, len(list))
 	for _, m := range list {
 		byToken[m.Token] = m
 	}

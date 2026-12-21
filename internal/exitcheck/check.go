@@ -44,7 +44,8 @@ type Checker struct {
 // Preserve field context across the gaps between handles, without scanning
 // the handles themselves or interpreting restored values as placeholders.
 type inspection struct {
-	fields Fields
+	resolved map[token.Token]Resolution
+	fields   Fields
 	Checker
 }
 
@@ -98,7 +99,12 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 		return Result{}, []Block{*b}
 	}
 	spans := token.Scan(text)
-	input := inspection{Checker: c, fields: ScanFields(text)}
+	resolved := c.lookup(ctx, spans)
+	fields := ScanLiveFields(text, func(t token.Token) bool {
+		_, live := resolved[t].(Value)
+		return live
+	})
+	input := inspection{Checker: c, fields: fields, resolved: resolved}
 	values := make([]Value, len(spans))
 	var blocks, propagated []Block
 	offset := 0
@@ -117,7 +123,7 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 			offset = b.End
 			continue
 		}
-		value, b := c.resolve(ctx, dst, span.Token)
+		value, b := input.inspect(ctx, span.Token, dst)
 		indirect := b == nil && input.fields.index[span.Start].kind == ""
 		if kind := input.fields.Kind(span.Start); b == nil && kind != "" {
 			b = c.Policy.Check(dst, kind)
@@ -160,15 +166,28 @@ func unavailable() *Block {
 	return &Block{Reason: Unavailable, Guidance: "Check vault access before retrying."}
 }
 
-func (c Checker) resolve(ctx context.Context, dst Destination, t token.Token) (Value, *Block) {
+// Resolve once per distinct handle. Policy and substitution must use the
+// same result; a failed lookup cannot exempt an ID or permit a restore.
+func (c Checker) lookup(ctx context.Context, spans []token.Span) map[token.Token]Resolution {
 	if c.Resolver == nil {
-		return "", unavailable()
+		return nil
 	}
-	resolution, err := c.Resolver.Resolve(ctx, t)
-	if err != nil {
-		return "", unavailable()
+	results := make(map[token.Token]Resolution, len(spans))
+	for _, span := range spans {
+		if _, seen := results[span.Token]; seen || span.Err != nil {
+			continue
+		}
+		r, err := c.Resolver.Resolve(ctx, span.Token)
+		if err != nil {
+			r = nil
+		}
+		results[span.Token] = r
 	}
-	switch v := resolution.(type) {
+	return results
+}
+
+func (c inspection) inspect(ctx context.Context, t token.Token, dst Destination) (Value, *Block) {
+	switch v := c.resolved[t].(type) {
 	case Value:
 		if b := c.Policy.Check(dst, t.Type()); b != nil {
 			return "", b

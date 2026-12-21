@@ -18,7 +18,7 @@ const DeletedMarker = "⟦DELETED⟧"
 var ErrSource = errors.New("engine: invalid source")
 
 type message struct {
-	metadata map[string]vault.Metadata
+	metadata metadataIndex
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
 	encoded  map[string]string

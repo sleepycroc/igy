@@ -43,8 +43,14 @@ type Fields struct {
 // ScanFields considers literal text and each JSON- or percent-decoded spelling.
 // Decoding can introduce an indicator but cannot undo a literal match.
 func ScanFields(text string) Fields {
+	return ScanLiveFields(text, nil)
+}
+
+// ScanLiveFields trusts only valid handles confirmed live by the caller.
+// Without a vault view, all bytes remain credential evidence.
+func ScanLiveFields(text string, live func(token.Token) bool) Fields {
 	var fields Fields
-	for view := (sourceText{text: policyText(text)}); ; {
+	for view := (sourceText{text: policyText(text, live)}); ; {
 		fields.observe(view)
 		next, ok := view.unescape()
 		if !ok {
@@ -58,13 +64,13 @@ func ScanFields(text string) Fields {
 // Random IDs and their check characters can spell "pw", "sig", etc.
 // Neutralize only that suffix of validated handles. The type, label and
 // surrounding operation remain evidence, at their original byte offsets.
-func policyText(text string) string {
-	if !strings.Contains(text, "⟦") {
+func policyText(text string, live func(token.Token) bool) string {
+	if live == nil || !strings.Contains(text, "⟦") {
 		return text
 	}
 	var masked []byte
 	for _, span := range token.Scan(text) {
-		if span.Err != nil {
+		if span.Err != nil || !live(span.Token) {
 			continue
 		}
 		if masked == nil {
