@@ -57,6 +57,13 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals, unix.SIGWINCH, unix.SIGHUP, unix.SIGINT, unix.SIGTERM, unix.SIGQUIT)
 	defer signal.Stop(signals)
+	// Return the terminal to the shell before potentially slow exit hooks.
+	// A failed Start has no child to report.
+	defer func() {
+		if cmd.ProcessState != nil && r.Hook != nil {
+			err = errors.Join(err, r.Hook.AfterExit(context.WithoutCancel(ctx), code))
+		}
+	}()
 	stream := inputStream{runner: r, dest: master}
 	// File.Fd may restore blocking mode. Cache it before the relay makes
 	// output nonblocking: stdin and stdout can share a file description.
@@ -71,8 +78,7 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 			return 0, err
 		}
 		defer func() {
-			err = errors.Join(err, stream.discardTail(fd), writeMode(control, disablePaste),
-				flushInput(fd), unix.IoctlSetTermios(fd, setMode, original))
+			err = errors.Join(err, writeMode(control, disablePaste), unix.IoctlSetTermios(fd, setMode, original))
 		}()
 		if err = writeMode(control, enablePaste); err != nil {
 			return 0, err
@@ -85,9 +91,6 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	slave = nil
 	bridge := relay{input: fd, stream: &stream, master: master, stop: stop}
 	code, err = bridge.serve(lifetime, cmd, signals)
-	if r.Hook != nil {
-		err = errors.Join(err, r.Hook.AfterExit(context.WithoutCancel(ctx), code))
-	}
 	return code, errors.Join(err, closeErr)
 }
 

@@ -21,3 +21,12 @@ delimit runs immediately; ambiguous opener prefixes use the separate
 This is a heuristic, not a guarantee for slow input. Short unmarked
 values and fragments separated by longer pauses can look like typing.
 Already delivered keystrokes cannot be retracted.
+
+## Exit boundary
+
+On child exit, the wrapper discards its buffered burst, any unfinished
+bracketed payload, and any unsent opener bytes. It disables bracketed
+paste and restores the original terminal settings before running the
+exit hook. It does not wait for a missing marker or consume the shell's
+next line. Bytes arriving after exit, even a late continuation of a paste,
+belong to the shell and may be echoed by its line discipline.

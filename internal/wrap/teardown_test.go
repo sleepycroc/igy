@@ -31,33 +31,19 @@ func readable(f *os.File) error {
 	}
 }
 
-type pasteTail struct {
-	master, slave *os.File
-	written       chan error
-	closing       chan struct{}
-	sustained     bool
-}
-
-func (p pasteTail) AfterExit(context.Context, int) error {
-	// Force the last write to straddle teardown: the raw queue cannot
-	// accommodate it all, and the live relay has already joined.
-	go func() {
-		block := strings.Repeat(fakeKey+strings.Repeat(" ", 88), 1024)
-		// Keep a single paste active beyond the old absolute cutoff,
-		// independent of the host's PTY throughput.
-		until := time.Now().Add(2250 * time.Millisecond)
-		lines := strings.Repeat(block[:384]+"\n", 256)
-		for p.sustained && time.Now().Before(until) {
-			if _, err := io.WriteString(p.master, lines); err != nil {
-				p.written <- err
-				return
-			}
+func writePasteTail(m *os.File, sustained bool) error {
+	block := strings.Repeat(fakeKey+strings.Repeat(" ", 88), 1024)
+	until := time.Now().Add(2250 * time.Millisecond)
+	lines := strings.Repeat(block[:384]+"\n", 256)
+	for sustained && time.Now().Before(until) {
+		if _, err := io.WriteString(m, lines); err != nil {
+			return err
 		}
-		close(p.closing)
-		_, err := io.WriteString(p.master, block+"\n"+fakeKey+pasteEnd+"\n")
-		p.written <- err
-	}()
-	return readable(p.slave)
+	}
+	// Cancel the still-open paste. The child exits on this interrupt,
+	// not before the input is sent: post-exit writes belong to the shell.
+	_, err := io.WriteString(m, block+"\n"+fakeKey+"\x03")
+	return err
 }
 
 func TestExitDuringPasteNeverEchoesInFlightTail(t *testing.T) {
@@ -70,14 +56,13 @@ func TestExitDuringPasteNeverEchoesInFlightTail(t *testing.T) {
 			m, s, err := pty.Open()
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, m.Close()); require.NoError(t, s.Close()) })
-			tail := pasteTail{m, s, make(chan error, 1), make(chan struct{}), tc.name == "sustained"}
 			out := &recording{ready: make(chan struct{}), marker: "ready"}
-			r.Input, r.Output, r.Hook, r.MaxPasteBytes = s, out, tail, tc.limit
+			r.Input, r.Output, r.Hook, r.MaxPasteBytes = s, out, nil, tc.limit
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", `stty raw -echo; printf '\033[?2004hready'; exec dd bs=1 count=6 2>/dev/null`})
+				_, runErr := r.Run(ctx, "/bin/sh", []string{"-c", `stty raw -echo; printf '\033[?2004hready'; exec dd bs=1 count=13 2>/dev/null`})
 				done <- runErr
 			}()
 			select {
@@ -95,24 +80,21 @@ func TestExitDuringPasteNeverEchoesInFlightTail(t *testing.T) {
 			}()
 			_, err = io.WriteString(m, pasteStart+fakeKey)
 			require.NoError(t, err)
+			written := make(chan error, 1)
+			go func() { written <- writePasteTail(m, tc.name == "sustained") }()
+			select {
+			case err = <-written:
+				require.NoError(t, err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
 			select {
 			case err = <-done:
 				require.NoError(t, err)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			require.Equal(t, "ready"+pasteStart, out.String())
-			select {
-			case <-tail.closing:
-			default:
-				t.Fatal("restored before writer reached closing marker")
-			}
-			select {
-			case err = <-tail.written:
-				require.NoError(t, err)
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
+			require.Equal(t, "ready"+pasteStart+pasteEnd+"\x03", out.String())
 			_, err = s.Write([]byte{0})
 			require.NoError(t, err)
 			select {

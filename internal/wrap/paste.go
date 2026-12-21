@@ -106,7 +106,6 @@ func (s *inputStream) interrupt(b byte) error {
 	s.endPrefix = 0
 	if s.phase == cancelled {
 		if b == 3 {
-			s.aborted = true
 			return errPasteCancelled
 		}
 		_, err := s.dest.Write([]byte{b})
@@ -123,37 +122,16 @@ func (s *inputStream) interrupt(b byte) error {
 func (s *inputStream) finish() error {
 	s.clearText()
 	clear(s.line[:cap(s.line)])
-	if s.phase == collecting {
-		return s.discard("incomplete paste discarded; waiting for paste end (Ctrl-C twice to exit)")
+	s.line = nil
+	s.prefix, s.sent, s.endPrefix = 0, 0, 0
+	s.closer = ""
+	phase := s.phase
+	s.phase = typing
+	if phase == collecting {
+		return s.discard("incomplete paste discarded at session end")
 	}
 	// Mask or a notice writer may have panicked during closePaste.
 	clear(s.paste)
 	s.paste = nil
 	return nil
-}
-
-// After a relay failure or child exit only framing matters. Never buffer,
-// mask, or forward the discarded bytes. Keep partial markers across reads.
-func (s *inputStream) discardBytes(data []byte) {
-	for _, b := range data {
-		if s.phase == typing {
-			s.opening(b)
-			continue
-		}
-		if b == 3 {
-			if s.phase == cancelled {
-				s.aborted = true
-			}
-			s.phase = cancelled
-		}
-		if b != pasteEnd[s.endPrefix] {
-			s.endPrefix = 0
-		}
-		if b == pasteEnd[s.endPrefix] {
-			s.endPrefix++
-			if s.endPrefix == len(pasteEnd) {
-				s.phase, s.endPrefix, s.aborted = typing, 0, false
-			}
-		}
-	}
 }

@@ -77,17 +77,11 @@ type inputStream struct {
 	endPrefix int
 	requested atomic.Bool
 	phase     pastePhase
-	aborted   bool
 	overflow  bool
 }
 
 func (s *inputStream) write(ctx context.Context, data []byte) error {
-	// A failed write or notice can leave a closing marker in the portion
-	// already read from the terminal. Teardown cannot read those bytes again.
-	defer func() { s.discardBytes(data) }()
-	for len(data) != 0 {
-		b := data[0]
-		data = data[1:]
+	for _, b := range data {
 		if s.phase != typing {
 			if err := s.pasted(ctx, b); err != nil {
 				return err

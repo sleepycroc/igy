@@ -34,12 +34,11 @@ func (r *recording) Write(p []byte) (int, error) {
 	return n, err
 }
 
-type queueBeforeRestore struct{ master *os.File }
+type shellLine struct{ master *os.File }
 
-func (q queueBeforeRestore) AfterExit(context.Context, int) error {
-	// The child has exited and the input worker has joined. This input
-	// belongs to the rejected session, never to the caller's next read.
-	_, err := io.WriteString(q.master, "queued before restore\n")
+func (q shellLine) AfterExit(context.Context, int) error {
+	// The first shell input must survive even if the hook is still running.
+	_, err := io.WriteString(q.master, "next\n")
 	return err
 }
 
@@ -51,7 +50,7 @@ func TestRejectedPasteDoesNotReachChildOrRestoredTerminal(t *testing.T) {
 	out := &recording{ready: make(chan struct{}), marker: "ready"}
 	notices := &recording{ready: make(chan struct{}), marker: "discard"}
 	r.Input, r.Output, r.Notices = slave, out, notices
-	r.MaxPasteBytes, r.Hook = 32, queueBeforeRestore{master}
+	r.MaxPasteBytes, r.Hook = 32, shellLine{master}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -84,19 +83,17 @@ func TestRejectedPasteDoesNotReachChildOrRestoredTerminal(t *testing.T) {
 	}
 	require.Equal(t, "ready"+pasteStart+pasteEnd+keys, out.String())
 	require.NotContains(t, notices.String(), fakeKey)
-	require.Equal(t, outerOn+outerOff, terminalBytes(t, master, 0))
 	// The first new canonical line and its echo must contain only new
 	// input, not queued rejected bytes or a re-echoed paste suffix.
-	_, err = io.WriteString(master, "next\n")
-	require.NoError(t, err)
+	require.NoError(t, readable(slave))
 	var line [5]byte
 	_, err = io.ReadFull(slave, line[:])
 	require.NoError(t, err)
 	require.Equal(t, "next\n", string(line[:]))
-	var echo [6]byte
+	var echo [len(outerOn) + len(outerOff) + 6]byte
 	_, err = io.ReadFull(master, echo[:])
 	require.NoError(t, err)
-	require.Equal(t, "next\r\n", string(echo[:]))
+	require.Equal(t, outerOn+outerOff+"next\r\n", string(echo[:]))
 }
 
 func TestExitDuringPasteDiscardsAndNotifies(t *testing.T) {
@@ -127,9 +124,7 @@ func TestExitDuringPasteDiscardsAndNotifies(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	// Without a closing marker only an explicit abort releases the tty.
-	_, err = io.WriteString(master, "\x03\x03")
-	require.NoError(t, err)
+	// After child exit neither a closing marker nor a second Ctrl-C is needed.
 	select {
 	case err = <-done:
 		require.NoError(t, err)
