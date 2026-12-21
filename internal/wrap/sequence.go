@@ -6,7 +6,7 @@ import (
 )
 
 // Only a possible bracketed-paste opener needs buffering. Other terminal
-// reports stream straight to the child, even across reads and idle gaps.
+// reports stream straight to the child until completion or an idle gap.
 type inputSequence uint8
 
 const (
@@ -17,6 +17,20 @@ const (
 	mouseColumn
 	mouseRow
 )
+
+func (s *inputStream) releaseShortcut() error {
+	// Report bytes have already been forwarded. Replaying them would
+	// duplicate the keystroke; retaining the state would bypass masking.
+	s.sequence = ordinary
+	if s.sent == s.prefix {
+		return nil
+	}
+	_, err := io.WriteString(s.dest, pasteStart[s.sent:s.prefix])
+	if err == nil {
+		s.sent = s.prefix
+	}
+	return err
+}
 
 func (s *inputStream) escapeByte(b byte) error {
 	if s.prefix != 0 && b == pasteStart[s.prefix] {

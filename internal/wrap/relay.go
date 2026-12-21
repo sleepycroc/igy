@@ -153,9 +153,8 @@ func (r relay) pump(wake *os.File, drain bool, consume func([]byte) error) error
 	}
 }
 
-// Any partial opener may be a shortcut (e.g. Alt+[). After an idle gap
-// release only new bytes, retaining the match for a delayed paste. Even
-// an unframed child keeps keys already delivered; they cannot be retracted.
+// Both a partial opener and an incomplete report can be Alt shortcuts.
+// Retain only the opener match across an idle gap, for delayed pastes.
 func (r relay) poll(fds []unix.PollFd, drain bool, consume func([]byte) error) error {
 	s := r.stream
 	switch {
@@ -168,15 +167,14 @@ func (r relay) poll(fds []unix.PollFd, drain bool, consume func([]byte) error) e
 		if err = consume(nil); err != nil {
 			return err
 		}
-	case !drain && s.prefix > s.sent:
+	case !drain && (s.prefix > s.sent || s.sequence != ordinary):
 		n, err := unix.Poll(fds, 50)
 		if n != 0 || err != nil {
 			return err
 		}
-		if _, err = io.WriteString(s.dest, pasteStart[s.sent:s.prefix]); err != nil {
+		if err = s.releaseShortcut(); err != nil {
 			return err
 		}
-		s.sent = s.prefix
 	}
 	_, err := unix.Poll(fds, -1)
 	return err
