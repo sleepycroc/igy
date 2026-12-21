@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"reflect"
 	"strings"
@@ -44,6 +45,11 @@ func (h *history) envelopes(m object) []envelope {
 
 func (h *history) mask(ctx context.Context, m object, result bool) error {
 	fields := h.envelopes(m)
+	for _, f := range fields {
+		if f.key == "arguments" && !jsontext.Value(str(f.owner[f.key])).IsValid() {
+			return errWire
+		}
+	}
 	if _, err := walk(m, func(s string) (string, error) { return h.text(ctx, s, result) }); err != nil {
 		return err
 	}

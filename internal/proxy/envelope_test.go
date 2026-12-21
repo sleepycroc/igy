@@ -30,8 +30,11 @@ func TestInvalidEnvelopesNeverForwarded(t *testing.T) {
 	collision := fmt.Sprintf(`{%q:1,%q:2}`, quoted, h)
 	wrapper := fmt.Sprintf(`{"stdout":%q}`, "INFO "+collision)
 	for name, body := range map[string]string{
-		"wrapped": fmt.Sprintf(`{"input":[{"type":"function_call_output","output":%q}]}`, wrapper),
-		"unicode": fmt.Sprintf(`{"input":%q}`, "\u00a0"+collision+"\u00a0"),
+		"duplicate": `{"input":"one","input":"two"}`,
+		"nested":    `{"input":[{"content":[{"text":"one","te\u0078t":"two"}]}]}`,
+		"arguments": `{"input":[{"type":"function_call","arguments":"{\"a\":1,\"a\":2}"}]}`,
+		"wrapped":   fmt.Sprintf(`{"input":[{"type":"function_call_output","output":%q}]}`, wrapper),
+		"unicode":   fmt.Sprintf(`{"input":%q}`, "\u00a0"+collision+"\u00a0"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()

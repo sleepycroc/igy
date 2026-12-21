@@ -1,9 +1,12 @@
 package proxy
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -35,8 +38,18 @@ type history struct {
 	lines    []string
 }
 
+// Reject duplicate decoded names before converting any object to a map.
+// Strings containing tool output are data, not request structure.
+func decodeRequest(r io.Reader) (any, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxBody+1))
+	if err != nil || len(data) > maxBody || !jsontext.Value(data).IsValid() {
+		return nil, errWire
+	}
+	return decode(bytes.NewReader(data))
+}
+
 func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error) {
-	raw, err := decode(r.Body)
+	raw, err := decodeRequest(r.Body)
 	if err != nil || (x.known() && obj(raw) == nil) {
 		return nil, errWire
 	}
