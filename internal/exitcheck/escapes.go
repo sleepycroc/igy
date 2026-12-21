@@ -52,7 +52,7 @@ func DecodedViews(text string) iter.Seq2[string, func(int) int] {
 				break
 			}
 			for view := (sourceText{text: text}); ; {
-				next, ok := view.decode(pattern)
+				next, ok := view.decode(pattern, nil)
 				if !ok {
 					break
 				}
@@ -76,8 +76,9 @@ func (s sourceText) raw(i int) int {
 // DecodeJSONLayer decodes one layer of JSON string content, including
 // surrogate pairs. The returned function maps decoded byte boundaries
 // back to the input. It is nil when there are no escapes to decode.
-func DecodeJSONLayer(text string) (string, func(int) int) {
-	next, ok := (sourceText{text: text}).decode(jsonOnly)
+// Literal backslashes in already decoded registrations are not escapes.
+func DecodeJSONLayer(text string, literal map[int]bool) (string, func(int) int) {
+	next, ok := (sourceText{text: text}).decode(jsonOnly, literal)
 	if !ok {
 		return text, nil
 	}
@@ -85,10 +86,10 @@ func DecodeJSONLayer(text string) (string, func(int) int) {
 }
 
 func (s sourceText) unescape() (sourceText, bool) {
-	return s.decode(escape)
+	return s.decode(escape, nil)
 }
 
-func (s sourceText) decode(pattern *regexp.Regexp) (sourceText, bool) {
+func (s sourceText) decode(pattern *regexp.Regexp, literal map[int]bool) (sourceText, bool) {
 	if !strings.ContainsAny(s.text, `\%`) {
 		return sourceText{}, false
 	}
@@ -100,6 +101,9 @@ func (s sourceText) decode(pattern *regexp.Regexp) (sourceText, bool) {
 	offsets := make([]int, 0, len(s.text)+1)
 	start := 0
 	for _, m := range matches {
+		if literal[m[0]] {
+			continue
+		}
 		decoded, err := decodeEscape(s.text[m[0]:m[1]])
 		if err != nil {
 			continue

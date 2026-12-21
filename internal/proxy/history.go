@@ -172,8 +172,8 @@ func (h *history) record(ctx context.Context, call object) error {
 	if id == "" {
 		return nil
 	}
-	index := textMask{numbers: h.saved, scan: func(s string) ([]engine.Edit, error) {
-		m, maskErr := h.engine.Mask(ctx, "", engine.SavedText, s)
+	index := textMask{numbers: h.saved, scan: func(s engine.ModelText) ([]engine.Edit, error) {
+		m, maskErr := h.engine.Mask(ctx, "", engine.SavedText, s.Text)
 		if maskErr != nil {
 			return nil, maskErr
 		}

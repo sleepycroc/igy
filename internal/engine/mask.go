@@ -29,10 +29,21 @@ type message struct {
 	text     string
 	opts     detect.Options
 	decoded  bool
+	boundary StringBoundary
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
 func (e *Engine) Mask(ctx context.Context, session Session, source Source, text string) (Result, error) {
+	return e.mask(ctx, session, source, ModelText{Text: text})
+}
+
+// MaskDecoded reports replacements relative to the decoded text.
+func (e *Engine) MaskDecoded(ctx context.Context, session Session, input ModelText) (Result, error) {
+	return e.mask(ctx, session, Decoded, input)
+}
+
+func (e *Engine) mask(ctx context.Context, session Session, source Source, input ModelText) (Result, error) {
+	text := input.Text
 	savedOnly := source == SavedText
 	decoded := source == Decoded || savedOnly
 	switch source {
@@ -48,6 +59,7 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 	}
 	msg.session, msg.text = session, text
 	msg.decoded = decoded
+	msg.boundary = input.StringBoundary
 	msg.opts.SavedNumbersOnly = source == ModelBound && !decoded
 	msg.opts.RegisteredOnly = savedOnly
 	if err = e.claimedNumbers(ctx, &msg); err != nil {
@@ -191,12 +203,13 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 		return handle, "", err
 	}
 	f := m.Finding
+	status := msg.keyStatus(f, handle)
 	if metadata, ok := msg.metadata[handle]; ok {
 		metadata.Type = stricter(metadata.Type, kind)
 		f = describeEntry(metadata, value)
-		f.Status = m.Status
 	} else {
 		msg.metadata[handle] = vault.Metadata{Type: kind, Provider: entry.Provider, Label: entry.Label}
 	}
+	f.Status = status
 	return handle, maskedNotice(f, msg.source, handle), nil
 }

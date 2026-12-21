@@ -50,6 +50,18 @@ const (
 // Session is the caller's harness session ID. Empty disables deduplication.
 type Session string
 
+// StringBoundary describes the context outside decoded detector input.
+// It affects key notices only, never which bytes the detector can match.
+type StringBoundary struct {
+	Quoted, Padding bool
+}
+
+// ModelText keeps presentation context alongside a decoded string.
+type ModelText struct {
+	Text string
+	StringBoundary
+}
+
 // Result contains only notices and a block on refusal. Text can contain
 // plaintext after successful Restore and is for execution only.
 type Result struct {

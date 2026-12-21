@@ -93,17 +93,11 @@ func RegisteredValues(source Source, kind token.Type, value string) ([]detect.Re
 	switch kind {
 	case token.PHONE, token.CARD, token.RRN:
 		raw := strings.Trim(value, " ")
-		if !numericSpelling.MatchString(raw) {
-			return values, nil
-		}
-		if source == ModelBound {
+		if source == ModelBound && numericSpelling.MatchString(raw) {
 			literal := separators.Replace(strings.TrimPrefix(raw, "+"))
 			if literal != value {
 				values = append(values, detect.Registered{Type: detect.Kind(kind), Normalized: literal})
 			}
-		}
-		if strings.Contains(raw, ".") {
-			return values, nil
 		}
 	case token.KEY, token.PW, token.EMAIL, token.NAME:
 		// Separators are data, not display formatting.

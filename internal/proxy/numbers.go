@@ -12,9 +12,26 @@ import (
 
 // The same request-local index gates native and embedded numeric slots.
 type matcher struct {
-	exact      func(string) string
-	forms      map[string]bool
-	pathStarts map[byte][]string
+	exact       func(string) string
+	forms       map[string]bool
+	pathStarts  map[byte][]string
+	backslashes []detect.Registered
+}
+
+func (m *matcher) literalSlashes(text string) map[int]bool {
+	if len(m.backslashes) == 0 || !strings.Contains(text, `\`) {
+		return nil
+	}
+	literal := make(map[int]bool)
+	opts := detect.Options{RegisteredOnly: true, Registered: m.backslashes}
+	for _, hit := range detect.Detect(text, opts) {
+		for i := hit.Start; i < hit.End; i++ {
+			if text[i] == '\\' {
+				literal[i] = true
+			}
+		}
+	}
+	return literal
 }
 
 // In unquoted logs a path separator can look like a control escape at
@@ -73,18 +90,25 @@ func (x *exchange) savedMatcher(ctx context.Context) (*matcher, error) {
 			return nil, normErr
 		}
 		for _, form := range forms {
-			if detect.JSONNumber(form.Normalized) {
-				m.forms[form.Normalized] = true
-			}
-			s := form.Normalized
-			if s == "" {
-				continue
-			}
-			control, _ := exitcheck.DecodeJSONLayer(`\` + s[:1])
-			if len(control) == 1 && control[0] < ' ' {
-				m.pathStarts[control[0]] = append(m.pathStarts[control[0]], s)
-			}
+			m.index(form)
 		}
 	}
 	return m, nil
+}
+
+func (m *matcher) index(form detect.Registered) {
+	s := form.Normalized
+	if s == "" {
+		return
+	}
+	if detect.JSONNumber(s) {
+		m.forms[s] = true
+	}
+	if strings.Contains(s, `\`) {
+		m.backslashes = append(m.backslashes, form)
+	}
+	control, _ := exitcheck.DecodeJSONLayer(`\`+s[:1], nil)
+	if len(control) == 1 && control[0] < ' ' {
+		m.pathStarts[control[0]] = append(m.pathStarts[control[0]], s)
+	}
 }

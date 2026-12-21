@@ -59,8 +59,8 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	}
 	body := obj(raw)
 	if !x.known() {
-		scan := textMask{numbers: x.saved, scan: func(s string) ([]engine.Edit, error) {
-			m, e := x.engine.Mask(ctx, "", engine.Decoded, s)
+		scan := textMask{numbers: x.saved, scan: func(s engine.ModelText) ([]engine.Edit, error) {
+			m, e := x.engine.MaskDecoded(ctx, "", s)
 			return m.Edits, e
 		}}
 		masked, maskErr := walk(raw, x.saved, scan.text)
@@ -136,9 +136,9 @@ func prefix(line, text string) string {
 func (h *history) text(ctx context.Context, s string) (string, error) {
 	// Identical decoded fragments can have different raw spellings.
 	// Cache decoded offsets only, and never share them across results.
-	scanned := make(map[string][]engine.Edit)
+	scanned := make(map[engine.ModelText][]engine.Edit)
 	shown := make(map[string]bool)
-	mask := func(input string) ([]engine.Edit, error) {
+	mask := func(input engine.ModelText) ([]engine.Edit, error) {
 		if safe, ok := scanned[input]; ok {
 			return safe, nil
 		}
@@ -152,8 +152,10 @@ func (h *history) text(ctx context.Context, s string) (string, error) {
 	return scan.text(s)
 }
 
-func (h *history) maskDecoded(ctx context.Context, input string, shown map[string]bool) ([]engine.Edit, error) {
-	m, err := h.engine.Mask(ctx, "", engine.Decoded, input)
+func (h *history) maskDecoded(
+	ctx context.Context, input engine.ModelText, shown map[string]bool,
+) ([]engine.Edit, error) {
+	m, err := h.engine.MaskDecoded(ctx, "", input)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +174,7 @@ func (h *history) maskDecoded(ctx context.Context, input string, shown map[strin
 		}
 	}
 	if h.session != "" && len(m.Notices) > 0 {
-		m, err = h.engine.Mask(ctx, h.session, engine.Decoded, input)
+		m, err = h.engine.MaskDecoded(ctx, h.session, input)
 		if err != nil {
 			return nil, err
 		}
