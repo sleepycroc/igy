@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sleepycroc/igy/internal/engine"
+	"github.com/sleepycroc/igy/internal/wrap"
 )
 
 func transcript(t *testing.T, session string) string {
@@ -68,18 +69,23 @@ func TestRunClaudeScrubsTranscriptsWrittenDuringTheSession(t *testing.T) {
 	require.NoError(t, os.Chtimes(before, old, old))
 	start := time.Now()
 	during := transcript(t, "during")
-	root := NewRootCommand()
-	root.SetContext(t.Context())
-	require.NoError(t, withScrubEngine(root, func(e *engine.Engine) error {
-		hook, err := newExitScrub(e, &bytes.Buffer{}, start)
-		if err != nil {
-			return err
-		}
-		return hook.AfterExit(t.Context(), 0)
-	}))
+	runExitScrub(t, "claude", start)
 	for path, raw := range map[string]bool{before: true, during: false} {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, raw, bytes.Contains(data, []byte(fakeClaudeKey)), path)
 	}
+}
+
+func runExitScrub(t *testing.T, program string, start time.Time) {
+	t.Helper()
+	root := NewRootCommand()
+	root.SetContext(t.Context())
+	require.NoError(t, withScrubEngine(root, func(e *engine.Engine) error {
+		r := wrap.Runner{Engine: e, Notices: &bytes.Buffer{}}
+		if err := bindExitScrub(&r, program, start); err != nil {
+			return err
+		}
+		return r.Hook.AfterExit(t.Context(), 0)
+	}))
 }
