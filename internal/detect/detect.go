@@ -32,6 +32,8 @@ type Options struct {
 	Registered []Registered
 	// SavedNumbersOnly excludes JSON numbers from heuristic discovery.
 	SavedNumbersOnly bool
+	// RegisteredOnly scans opaque wire data without discovering values.
+	RegisteredOnly bool
 }
 
 // Finding identifies text[Start:End] by byte offset. Only keys have status
@@ -95,8 +97,10 @@ func collect(text string, opts Options) scan {
 	if opts.SavedNumbersOnly {
 		s.hideNumbers()
 	}
-	s.keys()
-	s.personal()
+	if !opts.RegisteredOnly {
+		s.keys()
+		s.personal()
+	}
 	s.text = text
 	s.registered()
 	s.excludeNumbers()

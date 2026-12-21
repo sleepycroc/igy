@@ -41,6 +41,8 @@ const (
 	UserInput  Source = "input"
 	ToolOutput Source = "tool output"
 	ModelBound Source = "model-bound text"
+	// Serialized is the saved-only pass before decoding nested model data.
+	Serialized Source = "serialized model data"
 )
 
 // Session is the caller's harness session ID. Empty disables deduplication.

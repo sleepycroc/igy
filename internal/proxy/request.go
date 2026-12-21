@@ -204,7 +204,7 @@ func (m *matcher) maskNumber(n json.Number, visit func(string) (string, error)) 
 	if m == nil {
 		return n, nil
 	}
-	if value, _, _ := m.walk(&units{text: raw}, 0, 0, false); value != raw {
+	if value, _, _ := m.walk(&units{text: raw}, 0, 0, false); value != raw && m.exact(raw) == "" {
 		return n, nil
 	}
 	safe, err := visit(raw)

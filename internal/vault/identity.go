@@ -30,6 +30,29 @@ type identity struct {
 	password     bool
 }
 
+// ExactAliases snapshots accepted spellings without reserving new ones.
+// Only exact-domain digests can match, never speculative typed forms.
+func (v *Vault) ExactAliases(ctx context.Context) (lookup func(string) string, err error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT digest,token FROM aliases`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	owners := make(map[string]string)
+	for rows.Next() {
+		var digest []byte
+		var handle string
+		if err = rows.Scan(&digest, &handle); err != nil {
+			return nil, err
+		}
+		owners[string(digest)] = handle
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return func(value string) string { return owners[string(v.digest("exact", value))] }, nil
+}
+
 // CredentialClass reports the strongest live credential alias for a handle
 // and its resolved value (KEY before PW), or "" if neither was claimed.
 // Unlike Lookup it never reserves a spelling. SQL receives only keyed

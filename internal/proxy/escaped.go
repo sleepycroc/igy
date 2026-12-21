@@ -89,6 +89,10 @@ func (x *exchange) savedMatcher(ctx context.Context) (*matcher, error) {
 		}
 		values = append(values, forms...)
 	}
-	x.saved = newMatcher(values)
+	exact, err := x.vault.ExactAliases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	x.saved = newMatcher(values, exact)
 	return x.saved, nil
 }

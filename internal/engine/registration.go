@@ -1,29 +1,67 @@
 package engine
 
 import (
+	"context"
 	"regexp"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/token"
+	"github.com/sleepycroc/igy/internal/vault"
 )
 
 var (
+	numberRun       = regexp.MustCompile(`-?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?`)
 	numericSpelling = regexp.MustCompile(`^\+?(?:[0-9]+|\([0-9]+\))(?:[ -]*(?:[0-9]+|\([0-9]+\)))*(?:\.[0-9]+)?$`)
 	separators      = strings.NewReplacer("(", "", ")", "", " ", "", "-", "")
 )
+
+// A deduplicated entry retains only its first plaintext. Test literals
+// in the input against the vault's exact reservations, not a guess about
+// which variants of the first spelling were subsequently accepted.
+func (e *Engine) claimedNumbers(ctx context.Context, msg *message) error {
+	if msg.source != ModelBound || !strings.ContainsAny(msg.text, "0123456789") {
+		return nil
+	}
+	exact, err := e.v.ExactAliases(ctx)
+	if err != nil {
+		return err
+	}
+	for _, raw := range numberRun.FindAllString(msg.text, -1) {
+		handle := exact(raw)
+		if handle == "" || msg.numbers[raw].handle == handle {
+			continue
+		}
+		r, resolveErr := e.v.Resolve(ctx, handle)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if r.Status != vault.Live || msg.metadata[handle].Token == "" {
+			return vault.ErrDenied
+		}
+		msg.numbers[raw] = savedNumber{original: r.Value, handle: handle}
+		msg.opts.Registered = append(msg.opts.Registered, detect.Registered{
+			Type: detect.Kind(msg.metadata[handle].Type), Normalized: raw,
+		})
+	}
+	return nil
+}
 
 type savedNumber struct {
 	original string
 	handle   string
 }
 
-// Numeric matches reuse the saved handle without claiming a new spelling
-// in the vault. An exact registration wins over a separated alias.
-func (msg message) indexNumbers(forms []detect.Registered, n savedNumber) {
+// Raw matches reuse a handle without claiming a new spelling. An exact
+// registration wins over a separated alias.
+func (msg message) indexForms(forms []detect.Registered, n savedNumber) {
 	for _, form := range forms {
 		raw := form.Normalized
-		if detect.JSONNumber(raw) && (raw == n.original || msg.saved[raw] == "") {
+		if raw != n.original && msg.saved[raw] != "" {
+			continue
+		}
+		msg.handles[raw] = n.handle
+		if detect.JSONNumber(raw) {
 			msg.numbers[raw] = n
 		}
 	}
@@ -34,18 +72,23 @@ func (msg message) indexNumbers(forms []detect.Registered, n savedNumber) {
 // must never register just the digits it happens to contain.
 func RegisteredValues(source Source, kind token.Type, value string) ([]detect.Registered, error) {
 	values := []detect.Registered{{Type: detect.Kind(kind), Normalized: value}}
-	raw := strings.Trim(value, " ")
-	numeric := numericSpelling.MatchString(raw)
-	if source == ModelBound && numeric {
-		// A decimal point is part of the literal. Never project a value
-		// through a type normalizer that drops punctuation or adds digits.
-		literal := separators.Replace(strings.TrimPrefix(raw, "+"))
-		if literal != value {
-			values = append(values, detect.Registered{Type: detect.Kind(kind), Normalized: literal})
+	switch kind {
+	case token.PHONE, token.CARD, token.RRN:
+		raw := strings.Trim(value, " ")
+		if !numericSpelling.MatchString(raw) {
+			return values, nil
 		}
-	}
-	if (!numeric || strings.Contains(raw, ".")) && (kind == token.PHONE || kind == token.CARD || kind == token.RRN) {
-		return values, nil
+		if source == ModelBound {
+			literal := separators.Replace(strings.TrimPrefix(raw, "+"))
+			if literal != value {
+				values = append(values, detect.Registered{Type: detect.Kind(kind), Normalized: literal})
+			}
+		}
+		if strings.Contains(raw, ".") {
+			return values, nil
+		}
+	case token.KEY, token.PW, token.EMAIL, token.NAME:
+		// Separators are data, not display formatting.
 	}
 	norm, err := token.Normalize(kind, value)
 	if err != nil {

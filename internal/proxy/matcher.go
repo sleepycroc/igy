@@ -10,7 +10,8 @@ import (
 // enumerating them: candidate bytes are decoded lazily from every raw
 // offset, so a preceding escape can never hide a value starting there.
 type matcher struct {
-	root trieNode
+	root  trieNode
+	exact func(string) string
 	// Exact matching, plus collapsed whitespace when a Name is saved.
 	modes []bool
 	first [256]bool
@@ -24,8 +25,8 @@ type trieNode struct {
 	end, name bool
 }
 
-func newMatcher(values []detect.Registered) *matcher {
-	m := &matcher{modes: []bool{false}}
+func newMatcher(values []detect.Registered, exact func(string) string) *matcher {
+	m := &matcher{modes: []bool{false}, exact: exact}
 	for _, v := range values {
 		if v.Normalized == "" {
 			continue

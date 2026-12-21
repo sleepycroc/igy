@@ -21,6 +21,7 @@ type message struct {
 	metadata metadataIndex
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
+	handles  map[string]string
 	numbers  map[string]savedNumber
 	encoded  map[vault.Span]string
 	session  Session
@@ -31,8 +32,11 @@ type message struct {
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
 func (e *Engine) Mask(ctx context.Context, session Session, source Source, text string) (Result, error) {
+	savedOnly := source == Serialized
 	switch source {
 	case UserInput, ToolOutput, ModelBound:
+	case Serialized:
+		source = ModelBound
 	default:
 		return Result{}, ErrSource
 	}
@@ -41,6 +45,10 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
 	msg.session, msg.text = session, text
+	msg.opts.RegisteredOnly = savedOnly
+	if err = e.claimedNumbers(ctx, &msg); err != nil {
+		return Result{}, fmt.Errorf("read numeric aliases: %w", err)
+	}
 	msg.encoded = make(map[vault.Span]string)
 	spans, err := e.components(ctx, msg)
 	if err != nil {
@@ -86,6 +94,7 @@ func (e *Engine) catalog(ctx context.Context, source Source) (message, error) {
 	msg := message{
 		source: source, metadata: indexMetadata(list), ignored: make(map[string]bool),
 		saved: make(map[string]detect.Kind), numbers: make(map[string]savedNumber),
+		handles: make(map[string]string),
 	}
 	msg.opts.Normalize = normalize
 	msg.opts.SavedNumbersOnly = source == ModelBound
@@ -118,7 +127,7 @@ func (e *Engine) catalog(ctx context.Context, source Source) (message, error) {
 		}
 		msg.opts.Registered = append(msg.opts.Registered, forms...)
 		if source == ModelBound {
-			msg.indexNumbers(forms, savedNumber{original: r.Value, handle: m.Token})
+			msg.indexForms(forms, savedNumber{original: r.Value, handle: m.Token})
 		}
 		// Keep the wire type's normalization, but protect the actual stored
 		// bytes as a credential during both masking and restore inspection.
@@ -154,6 +163,12 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	}
 	handle := msg.numbers[msg.text[m.Start:m.End]].handle
 	var err error
+	if msg.opts.RegisteredOnly && handle == "" {
+		handle = msg.handles[value]
+		if handle == "" {
+			return "", "", vault.ErrUnknown
+		}
+	}
 	if handle == "" {
 		handle, err = e.v.GetOrCreate(ctx, entry)
 	}
