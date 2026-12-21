@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/exitcheck"
 	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
@@ -54,7 +55,7 @@ func (e *Engine) Restore(ctx context.Context, _ Session, dst exitcheck.Destinati
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	checker := exitcheck.Checker{Resolver: resolver{e.v}, Policy: e.policy}
+	checker := exitcheck.Checker{Resolver: resolver{e.v}, Policy: e.policy, Inspect: e.inspector(dst)}
 	checked, blocks := checker.CheckAll(ctx, dst, text)
 	if len(blocks) != 0 {
 		result := Result{Block: &blocks[0], Notices: make([]string, len(blocks))}
@@ -80,4 +81,39 @@ func (e *Engine) Restore(ctx context.Context, _ Session, dst exitcheck.Destinati
 		notices = append(notices, "[igy] restored: "+handle+" was replaced with the real value for this run")
 	}
 	return Result{Text: checked.Text, Notices: notices}, nil
+}
+
+// Keep the catalog local to one synchronous CheckAll. The vault supplies
+// the bytes to inspect; a normalized input alias can have different bytes.
+func (e *Engine) inspector(dst exitcheck.Destination) func(context.Context, exitcheck.Value) *exitcheck.Block {
+	var msg message
+	return func(ctx context.Context, value exitcheck.Value) *exitcheck.Block {
+		var err error
+		if msg.metadata == nil {
+			msg, err = e.catalog(ctx)
+			if err != nil {
+				return &exitcheck.Block{Reason: exitcheck.Unavailable, Guidance: "Check vault access before retrying."}
+			}
+		}
+		msg.text = string(value)
+		spans, err := e.components(ctx, msg)
+		if err != nil {
+			return &exitcheck.Block{Reason: exitcheck.Unavailable, Guidance: "Check vault access before retrying."}
+		}
+		var strictest detect.Kind
+		for _, span := range spans {
+			if span.denials > 0 {
+				return &exitcheck.Block{
+					Reason: exitcheck.Tombstone, Guidance: "Value contains deleted data. Request a new token.",
+				}
+			}
+			if priority(span.Type) > priority(strictest) {
+				strictest = span.Type
+			}
+		}
+		if priority(strictest) > 0 {
+			return e.policy.Check(dst, token.Type(strictest))
+		}
+		return nil
+	}
 }

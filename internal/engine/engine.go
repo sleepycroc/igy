@@ -1,5 +1,17 @@
 // Package engine masks model-bound text and restores handles at execution.
 // Callers must discard the operation on error and never log restored text.
+//
+// Mask combines format, registration, and deletion matches as half-open
+// byte ranges. In start order, extend the current component while the next
+// start is strictly before its end. Touching ranges remain independent.
+// Replace the entire union once, selecting deleted > KEY > PW > personal.
+// Each deleted window produces a notice. An ignore must cover the whole
+// component and cannot exempt a distinct, unignored credential inside it.
+//
+// Existing vault handles are immutable, even if their stored value acquires
+// a stricter classification later. Restore checks the wire policy and then
+// classifies the actual resolved spelling, without ignore exemptions. Any
+// deletion or destination refusal vetoes the entire operation before Touch.
 package engine
 
 import (

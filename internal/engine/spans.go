@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"context"
 	"slices"
 
 	"github.com/sleepycroc/igy/internal/detect"
@@ -11,95 +12,118 @@ import (
 
 type match struct {
 	detect.Finding
-	denials int
+	denials  int
+	ignored  bool
+	required bool
 }
 
-type selection struct {
-	denied map[vault.Span]bool
-	found  []detect.Finding
+func (m match) visible() bool {
+	return m.denials == 0 && m.ignored && !m.required
 }
 
-func secret(kind detect.Kind) bool {
-	return kind == detect.Key || kind == detect.Password
+func priority(kind detect.Kind) int {
+	switch kind {
+	case detect.Key:
+		return 2
+	case detect.Password:
+		return 1
+	case detect.Email, detect.Card, detect.Phone, detect.RRN, detect.Name:
+		return 0
+	}
+	return -1 // Deleted windows have no detector kind and override all live matches.
 }
 
-// Detect ranks registrations above format rules and longer registrations
-// above shorter ones. Keep the two policy classes independent so a registered
-// address cannot hide a registered key, and retain full format matches even
-// when a shorter prefix was registered.
-func findings(text string, opts detect.Options) []detect.Finding {
-	var secrets, personal []detect.Registered
-	for _, r := range opts.Registered {
-		if secret(r.Type) {
-			secrets = append(secrets, r)
+func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
+	hits, err := e.v.ScanDeniedOccurrences(ctx, msg.text)
+	if err != nil {
+		return nil, err
+	}
+	denied := make(map[vault.Span]bool, len(hits))
+	for _, d := range hits {
+		denied[d] = true
+	}
+	found := detect.Candidates(msg.text, msg.opts)
+	all := make([]match, 0, len(hits)+len(found))
+	var handles []token.Span
+	if msg.source != "" {
+		handles = token.Scan(msg.text)
+	}
+	for _, f := range found {
+		if insideHandle(handles, f) {
+			continue
+		}
+		window := vault.Span{Start: f.Start, End: f.End}
+		if denied[window] {
+			continue
+		}
+		m, classifyErr := e.classify(ctx, msg, f)
+		if classifyErr != nil {
+			return nil, classifyErr
+		}
+		if m.denials != 0 {
+			denied[window] = true
 		} else {
-			personal = append(personal, r)
+			all = append(all, m)
 		}
 	}
-	var found []detect.Finding
-	for _, group := range [][]detect.Registered{secrets, personal} {
-		if len(group) == 0 {
-			continue
-		}
-		for _, f := range detect.Detect(text, detect.Options{Registered: group, Normalize: opts.Normalize}) {
-			if f.Registered {
-				found = append(found, f)
-			}
-		}
-	}
-	found = append(found, detect.Detect(text, detect.Options{})...)
-	slices.SortStableFunc(found, func(a, b detect.Finding) int {
-		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(b.End, a.End))
-	})
-	return found
-}
-
-// A contained credential keeps its own handle and restore policy. Selecting
-// the surrounding personal span instead could reuse an existing EMAIL token.
-func separate(findings []detect.Finding) []detect.Finding {
-	kept := make([]detect.Finding, 0, len(findings))
-	next := 0
-	for _, f := range findings {
-		for next < len(findings) && (findings[next].Start < f.Start || !secret(findings[next].Type)) {
-			next++
-		}
-		if !secret(f.Type) && next < len(findings) && findings[next].End <= f.End {
-			continue
-		}
-		kept = append(kept, f)
-	}
-	return kept
-}
-
-// Redact the union of overlapping ranges. Never store a larger value
-// containing a denial, or restore a crossing match as personal data.
-func merge(denied map[vault.Span]bool, findings []detect.Finding, handles []token.Span) []match {
-	all := make([]match, 0, len(denied)+len(findings))
 	for d := range denied {
 		all = append(all, match{Finding: detect.Finding{Start: d.Start, End: d.End}, denials: 1})
 	}
-	for _, f := range findings {
-		// A registered word may also occur in an existing token label.
-		for len(handles) > 0 && handles[0].End <= f.Start {
-			handles = handles[1:]
-		}
-		if len(handles) > 0 && handles[0].Start <= f.Start && f.End <= handles[0].End && handles[0].Err == nil {
-			continue
-		}
-		all = append(all, match{Finding: f})
+	return merge(all), nil
+}
+
+// Candidates are in discovery order, not source order. Only valid wire
+// handles protect their labels from being masked again on history replay.
+func insideHandle(handles []token.Span, f detect.Finding) bool {
+	i, _ := slices.BinarySearchFunc(handles, f.End, func(h token.Span, end int) int {
+		return cmp.Compare(h.End, end)
+	})
+	return i < len(handles) && handles[i].Err == nil && handles[i].Start <= f.Start
+}
+
+func (e *Engine) classify(ctx context.Context, msg message, f detect.Finding) (match, error) {
+	value := msg.text[f.Start:f.End]
+	kind := token.Type(f.Type)
+	denied, err := e.v.Denied(ctx, kind, value)
+	if err != nil {
+		return match{}, err
 	}
-	slices.SortStableFunc(all, func(a, b match) int { return cmp.Compare(a.Start, b.Start) })
+	if denied {
+		return match{Finding: f, denials: 1}, nil
+	}
+	m := match{Finding: f}
+	if msg.source != "" {
+		ignored, ignoreErr := e.v.Ignored(ctx, kind, value)
+		if ignoreErr != nil {
+			return match{}, ignoreErr
+		}
+		m.ignored = ignored || msg.ignored[value]
+		m.required = !m.ignored && priority(f.Type) > 0
+	}
+	return m, nil
+}
+
+func merge(all []match) []match {
+	slices.SortStableFunc(all, func(a, b match) int {
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(b.End, a.End))
+	})
 	merged := all[:0]
 	for _, m := range all {
 		last := len(merged) - 1
-		if last >= 0 && merged[last].End > m.Start {
-			if m.End > merged[last].End {
-				merged[last].Finding = detect.Finding{Type: detect.Password, Start: merged[last].Start, End: m.End}
-			}
-			merged[last].denials += m.denials
-		} else {
+		if last < 0 || merged[last].End <= m.Start {
 			merged = append(merged, m)
+			continue
 		}
+		group := &merged[last]
+		start, end := group.Start, max(group.End, m.End)
+		// A prefix exemption expires if a later overlap extends the union.
+		group.ignored = (group.ignored && group.End == end) || (m.ignored && m.Start == start && m.End == end)
+		group.required = group.required || m.required
+		group.denials += m.denials
+		if priority(m.Type) > priority(group.Type) {
+			group.Finding = m.Finding
+		}
+		group.Start, group.End = start, end
 	}
 	return merged
 }
