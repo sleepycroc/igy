@@ -2,6 +2,7 @@ package exitcheck
 
 import (
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -9,7 +10,8 @@ import (
 // Decode escape sequences even in a JSON fragment embedded in a command.
 // Each successful pass shortens the text. Keep original byte boundaries
 // so a refusal points to the actual spelling supplied by the caller.
-var escape = regexp.MustCompile(`\\(?:["\\/bfnrt]|u[[:xdigit:]]{4})`)
+var escape = regexp.MustCompile(`%[[:xdigit:]]{2}|\\(?:["\\/bfnrt]|` +
+	`u[dD][89aAbB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2}|u[[:xdigit:]]{4})`)
 
 type sourceText struct {
 	text    string
@@ -24,7 +26,7 @@ func (s sourceText) raw(i int) int {
 }
 
 func (s sourceText) unescape() (sourceText, bool) {
-	if !strings.Contains(s.text, `\`) {
+	if !strings.ContainsAny(s.text, `\%`) {
 		return sourceText{}, false
 	}
 	matches := escape.FindAllStringIndex(s.text, -1)
@@ -35,8 +37,8 @@ func (s sourceText) unescape() (sourceText, bool) {
 	offsets := make([]int, 0, len(s.text)+1)
 	start := 0
 	for _, m := range matches {
-		var decoded string
-		if err := json.Unmarshal([]byte(`"`+s.text[m[0]:m[1]]+`"`), &decoded); err != nil {
+		decoded, err := decodeEscape(s.text[m[0]:m[1]])
+		if err != nil {
 			continue
 		}
 		out = append(out, s.text[start:m[0]]...)
@@ -54,6 +56,15 @@ func (s sourceText) unescape() (sourceText, bool) {
 		offsets = append(offsets, s.raw(i))
 	}
 	return sourceText{text: string(out), offsets: offsets}, len(out) < len(s.text)
+}
+
+func decodeEscape(raw string) (string, error) {
+	if raw[0] == '%' {
+		return url.PathUnescape(raw)
+	}
+	var decoded string
+	err := json.Unmarshal([]byte(`"`+raw+`"`), &decoded)
+	return decoded, err
 }
 
 func (f *Fields) recordPadding(s sourceText) {

@@ -11,7 +11,16 @@ import (
 // exemptions. "cred" includes credential; "pw" retains PW_TEST and pwd.
 // Surrounding name characters are only for provider and type suggestions.
 var indicator = regexp.MustCompile(`(?i)[\w-]*(?:pass|pw|secret|token|key|auth|bearer|` +
-	`cred|cookie|session|private|cert|signature|sig=)[\w-]*`)
+	`cred|cookie|session|private|cert|sig)[\w-]*`)
+
+// A colon in a wire label is not a username/password separator. Look only
+// in the authority of a URL or the argument of a curl user option.
+var (
+	wireLabel    = regexp.MustCompile(`⟦[^⟦⟧\r\n]*⟧`)
+	passwordSlot = regexp.MustCompile(`://[^:/?#@\s"']*:[^/?#\s"']*@|` +
+		`(?:^|[\s"',\[])(?:-u|--user\b)(?:["']?\s*,\s*|\s*=?\s*)` +
+		`(?:"[^"\r\n]*:|'[^'\r\n]*:|[^\s"',]*:)`)
+)
 
 type fieldHint struct {
 	kind    token.Type
@@ -31,7 +40,7 @@ type Fields struct {
 	operation fieldHint
 }
 
-// ScanFields considers both literal text and each JSON-unescaped spelling.
+// ScanFields considers literal text and each JSON- or percent-decoded spelling.
 // Decoding can introduce an indicator but cannot undo a literal match.
 func ScanFields(text string) Fields {
 	var fields Fields
@@ -47,6 +56,9 @@ func ScanFields(text string) Fields {
 }
 
 func (f *Fields) observe(view sourceText) {
+	if f.operation.kind == "" && passwordSlot.MatchString(wireLabel.ReplaceAllString(view.text, "value")) {
+		f.operation = fieldHint{kind: token.PW}
+	}
 	start := 0
 	for _, m := range indicator.FindAllStringIndex(view.text, -1) {
 		hint := hintFor(view.text[m[0]:m[1]])
