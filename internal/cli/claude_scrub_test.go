@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,9 +15,14 @@ import (
 
 func transcript(t *testing.T, session string) string {
 	t.Helper()
+	return transcriptWith(t, session, fakeClaudeKey)
+}
+
+func transcriptWith(t *testing.T, session, value string) string {
+	t.Helper()
 	path := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "-tmp-project", session+".jsonl")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	line := `{"type":"attachment","attachment":{"type":"hook_success","stdout":"printf ` + fakeClaudeKey + `"}}` + "\n"
+	line := `{"type":"attachment","attachment":{"type":"hook_success","stdout":"printf ` + value + `"}}` + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(line), 0o600))
 	return path
 }
@@ -35,6 +41,22 @@ func TestClaudeScrubHookMasksTheNamedSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(data), fakeClaudeKey)
 	require.Empty(t, igy(t, `{"session_id":"not-written-yet"}`, "scrub", "claude", "--hook"))
+}
+
+func TestClaudeScrubHookRedactsValuesShorterThanTheirToken(t *testing.T) {
+	claudeEnv(t)
+	igy(t, "", "init")
+	const short = "mock-abcd913"
+	igy(t, short, "add", "--type", "KEY", "--label", "live fake key")
+	path := transcriptWith(t, "short-session", short)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	igy(t, `{"session_id":"short-session"}`, "scrub", "claude", "--hook")
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotContains(t, string(after), short)
+	require.Len(t, after, len(before))
+	require.True(t, json.Valid(after))
 }
 
 func TestRunClaudeScrubsTranscriptsWrittenDuringTheSession(t *testing.T) {

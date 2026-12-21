@@ -67,7 +67,8 @@ func TestEmptySessionNeverSelectsAll(t *testing.T) {
 func TestReportsNeverExposeLocatorOrWrappedError(t *testing.T) {
 	p := project(t)
 	path := filepath.Join(p, "RESTORED.jsonl")
-	raw := "\"ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE\"\n" + "\"RESTORED\"\nnot-json\n"
+	// The unterminated last record is deferred to the appender.
+	raw := "\"ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE\"\n" + "\"RESTORED\"\nnot-json\n\"RESTORED"
 	require.NoError(t, os.WriteFile(path, []byte(raw), 0o600))
 	out, err := invoke(t)
 	require.NoError(t, err)

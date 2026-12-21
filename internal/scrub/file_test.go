@@ -151,7 +151,9 @@ func TestLiveAppendBeforeAndAfterPwriteUsesSameInode(t *testing.T) {
 	}
 	var r Report
 	require.NoError(t, j.jsonl(t.Context(), target{path: path, label: "test transcript"}, &r))
-	require.Len(t, r.Deferred, 2)
+	// Only the incomplete record waits; the phone's token would grow the
+	// line, so live mode redacts it to the same length instead.
+	require.Len(t, r.Deferred, 1)
 	require.Equal(t, []string{"test transcript"}, r.Changed)
 	require.Empty(t, r.Unscrubbed)
 	_, err = f.WriteString("false\n")
@@ -161,7 +163,7 @@ func TestLiveAppendBeforeAndAfterPwriteUsesSameInode(t *testing.T) {
 	require.NotContains(t, string(after), key)
 	require.True(t, json.Valid(after[:len(first)]))
 	require.True(t, bytes.HasSuffix(after[:len(first)], []byte(" \n")))
-	require.Equal(t, short+partial+"true}\nfalse\n", string(after[len(first):]))
+	require.Equal(t, `"*************"`+"\n"+partial+"true}\nfalse\n", string(after[len(first):]))
 	files, err := os.ReadDir(o.Home)
 	require.NoError(t, err)
 	require.Len(t, files, 1)
