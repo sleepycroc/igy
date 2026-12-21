@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Evidence records why an attribution was made, never the surrounding text.
@@ -29,8 +30,8 @@ type KeyStatus struct {
 var (
 	assignment  = regexp.MustCompile(`^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=`)
 	secretName  = regexp.MustCompile(`(?i)(^|_)(?:api_?key|key|token|secret|password|passwd)(?:_|$)`)
-	placeholder = regexp.MustCompile(`(?i)^(?:your[_-].*|x+|<[^>]*>|change_?me|\$\{?\w+\}?|` +
-		`example|placeholder|replace_?me|⟦.*⟧|\*+)$`)
+	placeholder = regexp.MustCompile(`(?i)^(?:your[_-].*|x+|<[^>]*>|change_?me|example|placeholder|replace_?me|\*+)$`)
+	reference   = regexp.MustCompile(`\$\{\w+\}|\B\$\w+|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
 )
 
 func (s *scan) keys() {
@@ -59,7 +60,7 @@ func (s *scan) environment(name, raw string, offset int) {
 	if !secretName.MatchString(name) {
 		return
 	}
-	value := strings.TrimLeft(raw, " \t")
+	value := strings.TrimLeftFunc(raw, unicode.IsSpace)
 	start := offset + len(raw) - len(value)
 	if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`) {
 		start++
@@ -71,9 +72,9 @@ func (s *scan) environment(name, raw string, offset int) {
 	if strings.Contains(strings.ToLower(name), "passw") {
 		kind = Password
 	} else {
-		trimmed := strings.TrimLeft(value, " \t")
+		trimmed := strings.TrimLeftFunc(value, unicode.IsSpace)
 		start += len(value) - len(trimmed)
-		value = strings.TrimRight(trimmed, " \t")
+		value = strings.TrimRightFunc(trimmed, unicode.IsSpace)
 	}
 	if clean := strings.TrimSpace(value); clean != "" && !placeholder.MatchString(clean) {
 		s.add(kind, span{start, start + len(value)}, generic)
@@ -100,15 +101,14 @@ func (s *scan) describe(f *Finding) {
 		f.identify(m)
 	}
 	f.infer(s.opts.Label, Label)
-	f.Status.Whitespace = strings.Trim(before, " \t") == "" && before != "" ||
-		strings.Trim(after, " \t\r") == "" && strings.TrimSuffix(after, "\r") != ""
-	f.Status.Quoted = strings.HasSuffix(strings.TrimRight(before, " \t"), `"`) ||
-		strings.HasSuffix(strings.TrimRight(before, " \t"), `'`) ||
-		strings.HasPrefix(strings.TrimLeft(after, " \t"), `"`) ||
-		strings.HasPrefix(strings.TrimLeft(after, " \t"), `'`)
-	if f.Status.Quoted {
-		f.Status.Whitespace = f.Status.Whitespace || strings.HasSuffix(before, " ") || strings.HasPrefix(after, " ")
-	}
+	after = strings.TrimSuffix(after, "\r")
+	l := strings.TrimRightFunc(before, unicode.IsSpace)
+	r := strings.TrimLeftFunc(after, unicode.IsSpace)
+	leftQuote := strings.HasSuffix(l, `"`) || strings.HasSuffix(l, `'`)
+	rightQuote := strings.HasPrefix(r, `"`) || strings.HasPrefix(r, `'`)
+	f.Status.Quoted = leftQuote || rightQuote
+	f.Status.Whitespace = (l == "" || leftQuote) && len(l) < len(before) ||
+		(r == "" || rightQuote) && len(r) < len(after)
 }
 
 func (f *Finding) identify(match []string) {

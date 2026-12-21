@@ -113,3 +113,38 @@ func TestDetectAttributionAndStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestKeyReferencesAndHandlesStayVisible(t *testing.T) {
+	t.Parallel()
+	key := "ghp_" + strings.Repeat("A", 36)
+	for _, ref := range []string{
+		"TOKEN=${github_pat_token}", "API_KEY=${npm_lifecycle_script}",
+		"TOKEN=$github_pat_token", "⟦KEY:github_pat_1234T⟧", "TOKEN=<github_pat_token>",
+		"TOKEN=⟦KEY:github_pat_1234T⟧", "TOKEN=prefix-${github_pat_token}",
+	} {
+		t.Run(ref, func(t *testing.T) {
+			text := ref + " # use " + key
+			got := detect.Detect(text, detect.Options{})
+			require.Len(t, got, 1)
+			require.Equal(t, detect.Key, got[0].Type)
+			require.Equal(t, len(text)-len(key), got[0].Start)
+			require.Equal(t, len(text), got[0].End)
+		})
+	}
+}
+
+func TestQuotedKeyWhitespace(t *testing.T) {
+	t.Parallel()
+	key := "ghp_" + strings.Repeat("A", 36)
+	for _, pad := range []string{"", "\t", "\u00a0", "\u2003"} {
+		t.Run("padding="+pad, func(t *testing.T) {
+			text := "KEY=\"" + pad + key + pad + "\""
+			got := detect.Detect(text, detect.Options{})
+			require.Len(t, got, 1)
+			require.Equal(t, key, text[got[0].Start:got[0].End])
+			require.Equal(t, detect.KeyStatus{
+				Prefix: "ghp_", ExpectedLength: true, Quoted: true, Whitespace: pad != "",
+			}, got[0].Status)
+		})
+	}
+}

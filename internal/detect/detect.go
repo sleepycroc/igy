@@ -2,7 +2,9 @@ package detect
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
+	"strings"
 )
 
 // Kind uses the token vocabulary without depending on the token package.
@@ -75,7 +77,33 @@ func Detect(text string, opts Options) []Finding {
 	s.keys()
 	s.personal()
 	s.registered()
+	if strings.ContainsAny(text, "$<") || strings.Contains(text, "⟦") {
+		s.exclude(reference, func(m candidate) bool {
+			return m.Type == Key || m.Type == Password && m.rank == generic
+		})
+	}
 	return s.resolve()
+}
+
+// Exclude only candidates intersecting a protected span. The regex returns
+// ordered, disjoint spans, so the first one ending after Start suffices.
+func (s *scan) exclude(pattern *regexp.Regexp, applies func(candidate) bool) {
+	if len(s.matches) == 0 {
+		return
+	}
+	spans := pattern.FindAllStringIndex(s.text, -1)
+	if len(spans) == 0 {
+		return
+	}
+	s.matches = slices.DeleteFunc(s.matches, func(m candidate) bool {
+		if !applies(m) {
+			return false
+		}
+		i, _ := slices.BinarySearchFunc(spans, m.Start+1, func(bounds []int, start int) int {
+			return cmp.Compare(bounds[1], start)
+		})
+		return i < len(spans) && spans[i][0] < m.End
+	})
 }
 
 func (s *scan) add(kind Kind, pos span, rank priority) {
