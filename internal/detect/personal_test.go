@@ -174,7 +174,7 @@ func TestEncodedFieldBoundaries(t *testing.T) {
 		{"short media type", "data:text/plain;base64," + slash},
 		{"label", "b64=" + suffix},
 		{"quoted label", `{"Base64": "` + slash + `"}`},
-		{"numeric value", "base64: 4111111111111111"},
+		{"labeled encoded card", "base64: QUJD/4111111111111111/AA"},
 		{"query", url + "?blob=" + slash},
 		{"fragment", url + "#" + suffix},
 		{"second parameter", url + "?lang=en&blob=" + suffix},

@@ -43,6 +43,7 @@ func TestReviewCorpus(t *testing.T) {
 	cases = append(cases, providerCases(pat)...)
 	cases = append(cases, reviewFourCases(pat)...)
 	cases = append(cases, reviewFiveCases()...)
+	cases = append(cases, reviewSixCases()...)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := detect.Options{Registered: tc.registry, Normalize: normalizeReviewValue}

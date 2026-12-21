@@ -19,7 +19,8 @@ const (
 var (
 	encodedRun = regexp.MustCompile(`(?i)(?:(` + label + `)|` + parameter + `)(` + fieldValue + `)|` +
 		pathStart + fieldValue + `|[a-z0-9+/]{8,}={0,2}`)
-	routeNumber     = regexp.MustCompile(`/(?:\+)?\d{7,19}(?:/|$)`)
+	plainNumber     = regexp.MustCompile(`^\+?[\d().[:space:]-]+$`)
+	routeNumber     = regexp.MustCompile(`/\+?\d{7,19}(?:/|$)`)
 	numberSuffix    = regexp.MustCompile(`[+/]\d{7,19}$`)
 	letter          = regexp.MustCompile(`[A-Za-z]`)
 	strictBase64    = base64.StdEncoding.Strict()
@@ -36,18 +37,22 @@ func encodedSpans(text string) [][]int {
 		}
 		value := text[bounds[0]:bounds[1]]
 		switch {
+		case plainNumber.MatchString(value):
+			// Entire decimal numbers can round-trip as Base64, even cards
+			// with valid checksums. A label alone must not hide them.
+			continue
 		case m[2] >= 0:
 			// A named payload may start with '/' or end in a whole number.
+		case !letter.MatchString(value):
+			continue
 		case m[4] >= 0:
-			// Slash-rooted hash routes and redirects can also decode cleanly.
-			if strings.HasPrefix(value, "/") && routeNumber.MatchString(value) {
+			// Hash routes and redirects can be relative or slash-rooted.
+			if routeNumber.MatchString(value) {
 				continue
 			}
 		default:
-			if strings.HasPrefix(value, "/") || strings.Contains(value, "://") || numberSuffix.MatchString(value) {
-				continue
-			}
-			if !strings.ContainsAny(value, "+/") || !letter.MatchString(value) {
+			if strings.HasPrefix(value, "/") || strings.Contains(value, "://") ||
+				numberSuffix.MatchString(value) || !strings.ContainsAny(value, "+/") {
 				continue
 			}
 		}
