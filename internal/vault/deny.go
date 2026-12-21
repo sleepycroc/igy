@@ -42,8 +42,9 @@ func (id identity) denied(ctx context.Context, q rowQuerier) (bool, error) {
 	return false, nil
 }
 
-// Delete atomically erases the ciphertext, retaining the token and keyed
-// lookup. Repeating a deletion preserves the original tombstone time.
+// Delete retires the target and all originals equivalent under its own
+// type. The retire_aliases trigger moves each affected token's aliases in
+// the same statement. Repeating a deletion preserves the tombstone time.
 func (v *Vault) Delete(ctx context.Context, handle string) error {
 	return transaction(ctx, v.db, func(tx *sql.Tx) error {
 		r, err := v.resolve(tx.QueryRowContext(ctx, selectCiphertext, handle), handle)
@@ -56,16 +57,11 @@ func (v *Vault) Delete(ctx context.Context, handle string) error {
 		case Deleted:
 			return nil
 		case Live:
-			_, err = tx.ExecContext(ctx, `INSERT INTO deny(digest,size,fingerprint,scan)
-				SELECT digest,size,fingerprint,scan FROM aliases WHERE token=?`, handle)
-			if err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, `DELETE FROM aliases WHERE token=?`, handle); err != nil {
-				return err
-			}
+			_, err = tx.ExecContext(ctx, `UPDATE entries SET sealed=NULL,deleted=?1
+				WHERE deleted IS NULL AND (token=?2 OR token IN (
+					SELECT token FROM original_forms WHERE digest=(SELECT lookup FROM entries WHERE token=?2)
+				))`, v.now(), handle)
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE entries SET sealed=NULL,deleted=? WHERE token=?`, v.now(), handle)
 		return err
 	})
 }

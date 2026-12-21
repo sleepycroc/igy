@@ -1,5 +1,19 @@
 // Package vault stores encrypted original values. Tokens, labels, provider
 // evidence and timestamps are public metadata; never put secrets in them.
+//
+// Lookup and GetOrCreate prefer the exact spelling's owner, regardless of
+// type. Only the requested type's normalized form may supply a second
+// match. Normalization requires a whole-value shape match; otherwise the
+// input is opaque. Both operations reserve accepted spellings atomically
+// without transferring a previous owner's alias or changing its token.
+//
+// Passwords are byte-exact (D38): they may reuse an original of any type,
+// but never an alternate alias that would restore different bytes.
+//
+// Denial is broader than live lookup. It checks exact bytes and every
+// applicable strict typed form. Delete denies the entry's aliases and
+// typed identity and tombstones any other original equivalent under the
+// deleted entry's type, transferring its aliases in the same transaction.
 package vault
 
 import (
@@ -34,10 +48,22 @@ CREATE TABLE aliases (
  fingerprint BLOB NOT NULL, scan BLOB NOT NULL
 ) STRICT;
 CREATE INDEX aliases_by_token ON aliases(token);
+CREATE TABLE original_forms (
+ digest BLOB NOT NULL, token TEXT NOT NULL, PRIMARY KEY(digest,token)
+) STRICT;
+CREATE INDEX forms_by_token ON original_forms(token);
 CREATE TABLE deny (
  digest BLOB PRIMARY KEY, size INTEGER NOT NULL CHECK(size>0), fingerprint BLOB NOT NULL, scan BLOB NOT NULL
 ) STRICT;
 CREATE INDEX deny_by_scan ON deny(scan);
+CREATE TRIGGER retire_aliases AFTER UPDATE OF deleted ON entries
+WHEN OLD.deleted IS NULL AND NEW.deleted IS NOT NULL
+BEGIN
+ INSERT INTO deny(digest,size,fingerprint,scan)
+ SELECT digest,size,fingerprint,scan FROM aliases WHERE token=NEW.token;
+ DELETE FROM aliases WHERE token=NEW.token;
+ DELETE FROM original_forms WHERE token=NEW.token;
+END;
 CREATE TABLE ignored (digest BLOB PRIMARY KEY) STRICT;
 CREATE TABLE notices (
  session TEXT NOT NULL, token TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(session,token,kind)

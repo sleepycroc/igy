@@ -128,9 +128,21 @@ func (v *Vault) insert(ctx context.Context, tx *sql.Tx, in pending) (string, err
 			VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
 			handle, in.Type, in.typed.digest, in.exact.digest, sealed,
 			in.Provider, in.Evidence, in.Label, v.now()).Scan(&stored)
-		if !errors.Is(err, sql.ErrNoRows) {
-			return stored, err
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
 		}
+		if err != nil {
+			return "", err
+		}
+		// Only originals participate in deletion cascades, never later
+		// aliases. Index their strict forms without storing the spellings.
+		for _, digest := range in.forms {
+			_, err = tx.ExecContext(ctx, `INSERT INTO original_forms(digest,token) VALUES(?,?)`, digest, stored)
+			if err != nil {
+				return "", err
+			}
+		}
+		return stored, nil
 	}
 	return "", ErrCollision
 }
