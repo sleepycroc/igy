@@ -84,6 +84,13 @@ func (x *exchange) savedMatcher(ctx context.Context) (*matcher, error) {
 			return nil, vault.ErrDenied
 		}
 		values = append(values, detect.Registered{Type: detect.Kind(entry.Type), Normalized: r.Value})
+		normalized, normErr := token.Normalize(entry.Type, r.Value)
+		if normErr != nil {
+			return nil, normErr
+		}
+		if normalized != r.Value {
+			values = append(values, detect.Registered{Type: detect.Kind(entry.Type), Normalized: normalized})
+		}
 	}
 	x.saved = newMatcher(values)
 	return x.saved, nil

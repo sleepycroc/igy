@@ -50,7 +50,7 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 			return errWire
 		}
 	}
-	if _, err := walk(m, func(s string) (string, error) { return h.text(ctx, s, result) }); err != nil {
+	if _, err := walk(m, h.saved, func(s string) (string, error) { return h.text(ctx, s, result) }); err != nil {
 		return err
 	}
 	for _, f := range fields {
@@ -83,7 +83,9 @@ func (mask textMask) text(text string) (string, error) {
 
 func (mask textMask) document(text, raw string, value any) (string, error) {
 	changed := false
-	safe, err := walk(value, func(child string) (string, error) {
+	// The raw scan already covers numeric literals in serialized text.
+	// An unquoted handle makes the document unsafe and is refused below.
+	safe, err := walk(value, nil, func(child string) (string, error) {
 		next, maskErr := mask.text(child)
 		changed = changed || next != child
 		return next, maskErr

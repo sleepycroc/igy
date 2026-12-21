@@ -100,7 +100,7 @@ func (x *exchange) restoreArgs(ctx context.Context, targets []exitcheck.Destinat
 	if line == "" {
 		return args, "", true
 	}
-	result, err := walk(args, func(s string) (string, error) {
+	result, err := walk(args, nil, func(s string) (string, error) {
 		if !strings.ContainsAny(s, "⟦⟧") {
 			return s, nil
 		}

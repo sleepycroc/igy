@@ -53,6 +53,10 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	if err != nil || (x.known() && obj(raw) == nil) {
 		return nil, errWire
 	}
+	saved, err := x.savedMatcher(ctx)
+	if err != nil {
+		return nil, err
+	}
 	body := obj(raw)
 	if !x.known() {
 		mask := func(s string) (string, error) {
@@ -60,7 +64,7 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 			return m.Text, e
 		}
 		scan := textMask{scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) }}
-		masked, maskErr := walk(raw, scan.text)
+		masked, maskErr := walk(raw, saved, scan.text)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -193,16 +197,35 @@ func (h *history) showNotices(lines []string, shown map[string]bool) {
 	}
 }
 
+// Only saved literals opt a number into text masking. Keep the original
+// lexeme otherwise, even if it resembles a new card.
+func (m *matcher) maskNumber(n json.Number, visit func(string) (string, error)) (any, error) {
+	raw := string(n)
+	if m == nil || !m.containsLiteral(raw) {
+		return n, nil
+	}
+	safe, err := visit(raw)
+	if err != nil {
+		return nil, err
+	}
+	if safe == raw {
+		return nil, errWire
+	}
+	return safe, nil
+}
+
 // Member names can contain user data too. Never overwrite a different
 // member when two names would map to the same handle.
-func walk(v any, visit func(string) (string, error)) (any, error) {
+func walk(v any, numbers *matcher, visit func(string) (string, error)) (any, error) {
 	var err error
 	switch t := v.(type) {
 	case string:
 		return visit(t)
+	case json.Number:
+		return numbers.maskNumber(t, visit)
 	case []any:
 		for i, item := range t {
-			t[i], err = walk(item, visit)
+			t[i], err = walk(item, numbers, visit)
 			if err != nil {
 				return nil, err
 			}
@@ -213,7 +236,7 @@ func walk(v any, visit func(string) (string, error)) (any, error) {
 			if keyErr != nil {
 				return nil, keyErr
 			}
-			value, valueErr := walk(t[k], visit)
+			value, valueErr := walk(t[k], numbers, visit)
 			if valueErr != nil {
 				return nil, valueErr
 			}

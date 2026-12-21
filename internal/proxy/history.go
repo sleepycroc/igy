@@ -173,7 +173,7 @@ func (h *history) record(ctx context.Context, call object) error {
 	if id == "" {
 		return nil
 	}
-	_, err := walk(h.arguments(call).value, func(s string) (string, error) {
+	_, err := walk(h.arguments(call).value, nil, func(s string) (string, error) {
 		m, maskErr := h.engine.Mask(ctx, "", engine.ModelBound, s)
 		if maskErr != nil {
 			return "", maskErr
