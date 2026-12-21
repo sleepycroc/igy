@@ -12,15 +12,14 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 )
 
 type relay struct {
-	input  *os.File
 	stream *inputStream
 	master *os.File
 	stop   context.CancelCauseFunc
+	input  int
 }
 
 var errWorkerPanic = errors.New("igy run: terminal relay failed")
@@ -39,7 +38,7 @@ func (r relay) worker(work func() error) {
 }
 
 func (r relay) readInput(ctx context.Context, wake *os.File) (err error) {
-	if r.input == nil {
+	if r.input < 0 {
 		return nil
 	}
 	defer func() { err = errors.Join(err, r.stream.finish()) }()
@@ -64,6 +63,10 @@ func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signa
 			return exitStatus(cmd.Wait(), errors.Join(setupErr, killErr, wakeWriter.Close()))
 		}
 		defer func() { err = errors.Join(err, restore()) }()
+	}
+	if tty, ok := local.Notices.(terminalWriter); ok {
+		tty.notice = true
+		local.Notices = tty
 	}
 	var workers sync.WaitGroup
 	workers.Go(func() { r.worker(func() error { return r.readInput(ctx, wake) }) })
@@ -99,17 +102,21 @@ func (r relay) forward(process *os.Process, sig os.Signal) error {
 	if sig != unix.SIGWINCH {
 		return process.Signal(sig)
 	}
-	if r.input == nil {
+	if r.input < 0 {
 		return nil
 	}
-	return pty.InheritSize(r.input, r.master)
+	size, err := unix.IoctlGetWinsize(r.input, unix.TIOCGWINSZ)
+	if err != nil {
+		return err
+	}
+	return unix.IoctlSetWinsize(int(r.master.Fd()), unix.TIOCSWINSZ, size)
 }
 
 // Closing wake's writer interrupts an idle terminal read without closing
 // the caller's stdin. Drain already readable child output after Wait.
-func pump(src, wake *os.File, drain bool, consume func([]byte) error) error {
-	fd, stop := src.Fd(), wake.Fd()
-	if fd > math.MaxInt32 || stop > math.MaxInt32 {
+func pump(fd int, wake *os.File, drain bool, consume func([]byte) error) error {
+	stop := wake.Fd()
+	if fd < 0 || fd > math.MaxInt32 || stop > math.MaxInt32 {
 		return unix.EBADF
 	}
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: int32(stop), Events: unix.POLLIN}}
@@ -125,18 +132,27 @@ func pump(src, wake *os.File, drain bool, consume func([]byte) error) error {
 		case fds[1].Revents != 0 && (!drain || fds[0].Revents == 0):
 			return nil
 		}
-		n, err := src.Read(buf[:])
+		n, err := readChunk(fd, buf[:], drain)
+		if err != nil || n == 0 {
+			return err
+		}
 		if n > 0 {
 			if consumeErr := consume(buf[:n]); consumeErr != nil {
 				return consumeErr
 			}
 		}
-		switch {
-		case errors.Is(err, io.EOF), drain && errors.Is(err, unix.EIO):
-			return nil
-		case err != nil:
-			return err
-		}
+	}
+}
+
+func readChunk(fd int, data []byte, drain bool) (int, error) {
+	n, err := unix.Read(fd, data)
+	switch {
+	case errors.Is(err, unix.EINTR), errors.Is(err, unix.EAGAIN):
+		return -1, nil // retry poll, not EOF
+	case drain && errors.Is(err, unix.EIO):
+		return 0, nil
+	default:
+		return n, err
 	}
 }
 

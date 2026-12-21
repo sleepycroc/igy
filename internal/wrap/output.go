@@ -24,7 +24,7 @@ func (r relay) startOutput(workers *sync.WaitGroup, wake *os.File, dest io.Write
 	if !ok {
 		workers.Go(func() {
 			r.worker(func() error {
-				return pump(r.master, wake, true, func(data []byte) error {
+				return pump(int(r.master.Fd()), wake, true, func(data []byte) error {
 					_, err := dest.Write(data)
 					return err
 				})
@@ -38,7 +38,7 @@ func (r relay) startOutput(workers *sync.WaitGroup, wake *os.File, dest io.Write
 	workers.Go(func() {
 		defer close(queue)
 		r.worker(func() error {
-			return pump(r.master, wake, true, tty.enqueue(queue))
+			return pump(int(r.master.Fd()), wake, true, tty.enqueue(queue))
 		})
 	})
 	workers.Go(func() {
@@ -82,6 +82,7 @@ var errOutputStopped = errors.New("igy run: terminal output stalled during shutd
 type terminalWriter struct {
 	stopped <-chan struct{}
 	fd      int32
+	notice  bool
 }
 
 // stdout and stderr may share a file description. Only the first change
@@ -121,6 +122,11 @@ func (w terminalWriter) Write(p []byte) (int, error) {
 		case errors.Is(err, unix.EINTR):
 			continue
 		case errors.Is(err, unix.EAGAIN):
+			// Notices are best effort on a saturated terminal. Waiting here
+			// would prevent the input worker from reading a second Ctrl-C.
+			if w.notice {
+				return len(p), nil
+			}
 			if waitErr := w.wait(); waitErr != nil {
 				return written, waitErr
 			}

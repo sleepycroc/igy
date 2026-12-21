@@ -58,12 +58,15 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	signal.Notify(signals, unix.SIGWINCH, unix.SIGHUP, unix.SIGINT, unix.SIGTERM, unix.SIGQUIT)
 	defer signal.Stop(signals)
 	stream := inputStream{runner: r, dest: master}
+	// File.Fd may restore blocking mode. Cache it before the relay makes
+	// output nonblocking: stdin and stdout can share a file description.
+	fd := -1
 	if input != nil {
-		if _, err = term.MakeRaw(int(input.Fd())); err != nil {
+		fd = int(input.Fd())
+		if _, err = term.MakeRaw(fd); err != nil {
 			return 0, err
 		}
 		defer func() {
-			fd := int(input.Fd())
 			err = errors.Join(err, stream.discardTail(fd),
 				flushInput(fd), unix.IoctlSetTermios(fd, setMode, original))
 		}()
@@ -76,7 +79,7 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	}
 	closeErr := slave.Close()
 	slave = nil
-	bridge := relay{input: input, stream: &stream, master: master, stop: stop}
+	bridge := relay{input: fd, stream: &stream, master: master, stop: stop}
 	code, err = bridge.serve(lifetime, cmd, signals)
 	if r.Hook != nil {
 		err = errors.Join(err, r.Hook.AfterExit(context.WithoutCancel(ctx), code))
