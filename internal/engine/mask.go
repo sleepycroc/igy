@@ -20,9 +20,10 @@ const DeletedMarker = "⟦DELETED⟧"
 var ErrSource = errors.New("engine: invalid source")
 
 type message struct {
-	session Session
-	source  Source
-	text    string
+	metadata map[string]vault.Metadata
+	session  Session
+	source   Source
+	text     string
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
@@ -46,8 +47,8 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 	if err != nil {
 		return Result{}, fmt.Errorf("load registrations: %w", err)
 	}
-	spans := merge(denied, detect.Detect(text, opts), token.Scan(text))
-	msg := message{session, source, text}
+	spans := merge(denied, findings(text, opts), token.Scan(text))
+	msg := message{indexMetadata(list), session, source, text}
 	parts := make([]string, 0, 2*len(spans)+1)
 	var notices []string
 	offset := 0
@@ -91,6 +92,13 @@ func (e *Engine) registrations(ctx context.Context, list []vault.Metadata) (dete
 			// A deletion raced the scan. Do not pass an opaque value through.
 			return detect.Options{}, vault.ErrDenied
 		}
+		ignored, ignoreErr := e.v.Ignored(ctx, m.Type, r.Value)
+		if ignoreErr != nil {
+			return detect.Options{}, ignoreErr
+		}
+		if ignored {
+			continue
+		}
 		norm, normErr := token.Normalize(m.Type, r.Value)
 		if normErr != nil {
 			return detect.Options{}, normErr
@@ -109,8 +117,22 @@ type match struct {
 	denials int
 }
 
-// Both inputs are internally disjoint. Any overlap therefore involves a
-// denial: redact the union, never store a larger value containing the hit.
+// Registrations win ties, but a short registration can displace an entire
+// credential in Detect. Recover the unranked coverage only on such hits.
+func findings(text string, opts detect.Options) []detect.Finding {
+	found := detect.Detect(text, opts)
+	if !slices.ContainsFunc(found, func(f detect.Finding) bool { return f.Registered }) {
+		return found
+	}
+	found = append(found, detect.Detect(text, detect.Options{})...)
+	slices.SortStableFunc(found, func(a, b detect.Finding) int {
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(b.End, a.End))
+	})
+	return found
+}
+
+// Redact the union of overlapping ranges. Never store a larger value
+// containing a denial, or restore a crossing match as personal data.
 func merge(denied []vault.Span, findings []detect.Finding, handles []token.Span) []match {
 	all := make([]match, 0, len(denied)+len(findings))
 	for _, d := range denied {
@@ -126,12 +148,14 @@ func merge(denied []vault.Span, findings []detect.Finding, handles []token.Span)
 		}
 		all = append(all, match{Finding: f})
 	}
-	slices.SortFunc(all, func(a, b match) int { return cmp.Compare(a.Start, b.Start) })
+	slices.SortStableFunc(all, func(a, b match) int { return cmp.Compare(a.Start, b.Start) })
 	merged := all[:0]
 	for _, m := range all {
 		last := len(merged) - 1
 		if last >= 0 && merged[last].End > m.Start {
-			merged[last].End = max(merged[last].End, m.End)
+			if m.End > merged[last].End {
+				merged[last].Finding = detect.Finding{Type: detect.Password, Start: merged[last].Start, End: m.End}
+			}
 			merged[last].denials += m.denials
 		} else {
 			merged = append(merged, m)
@@ -180,5 +204,12 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	if err != nil || !first {
 		return handle, "", err
 	}
-	return handle, maskedNotice(m.Finding, msg.source, handle), nil
+	f := m.Finding
+	if metadata, ok := msg.metadata[handle]; ok {
+		f = describeEntry(metadata, value)
+		f.Status = m.Status
+	} else {
+		msg.metadata[handle] = vault.Metadata{Type: kind, Provider: entry.Provider, Label: entry.Label}
+	}
+	return handle, maskedNotice(f, msg.source, handle), nil
 }

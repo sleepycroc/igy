@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/token"
@@ -16,6 +17,14 @@ func (e *Engine) Annotate(ctx context.Context, session Session, text string) ([]
 		return nil, err
 	}
 	spans := token.Scan(text)
+	if len(spans) == 0 {
+		return nil, nil
+	}
+	list, err := e.v.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list token metadata: %w", err)
+	}
+	metadata := indexMetadata(list)
 	lines := make([]string, 0, len(spans))
 	for _, s := range spans {
 		if s.Err != nil {
@@ -26,9 +35,10 @@ func (e *Engine) Annotate(ctx context.Context, session Session, text string) ([]
 			lines = append(lines, line)
 			continue
 		}
-		line, err := e.info(ctx, session, s.Token)
-		if err != nil {
-			return nil, fmt.Errorf("annotate token: %w", err)
+		handle := token.Format(s.Token)
+		line, infoErr := e.info(ctx, session, metadata[handle])
+		if infoErr != nil {
+			return nil, fmt.Errorf("annotate token: %w", infoErr)
 		}
 		if line != "" {
 			lines = append(lines, line)
@@ -37,15 +47,18 @@ func (e *Engine) Annotate(ctx context.Context, session Session, text string) ([]
 	return lines, nil
 }
 
-func (e *Engine) info(ctx context.Context, session Session, t token.Token) (string, error) {
-	handle := token.Format(t)
+func (e *Engine) info(ctx context.Context, session Session, m vault.Metadata) (string, error) {
+	handle := m.Token
+	if handle == "" {
+		return "[igy] blocked: unknown token. Request a registered token.", nil
+	}
 	r, err := e.v.Resolve(ctx, handle)
 	if err != nil {
 		return "", err
 	}
 	switch r.Status {
 	case vault.Unknown:
-		return "[igy] blocked: unknown token. Request a registered token.", nil
+		return "", vault.ErrUnknown
 	case vault.Deleted:
 		return deletedNotice, nil
 	case vault.Live:
@@ -56,20 +69,31 @@ func (e *Engine) info(ctx context.Context, session Session, t token.Token) (stri
 	if err != nil || !first {
 		return "", err
 	}
-	f := detect.Finding{Type: detect.Kind(t.Type())}
-	if t.Type() == token.KEY {
-		// Give even opaque keys a bounded match. The detector infers only
-		// recognized providers and purposes; raw metadata is never printed.
+	f := describeEntry(m, r.Value)
+	return "[igy] token info: " + handle + " = " + description(f) + keyStatus(f), nil
+}
+
+func indexMetadata(list []vault.Metadata) map[string]vault.Metadata {
+	byToken := make(map[string]vault.Metadata, len(list))
+	for _, m := range list {
+		byToken[m.Token] = m
+	}
+	return byToken
+}
+
+// Only the detector's bounded vocabulary reaches notices. Feed the current
+// label last so it can override the provider without changing the wire token.
+func describeEntry(m vault.Metadata, value string) detect.Finding {
+	if m.Type == token.KEY {
 		opts := detect.Options{
-			Label:      t.Label(),
-			Registered: []detect.Registered{{Type: detect.Key, Normalized: normalize(detect.Key, r.Value)}},
+			Label:      strings.Join(strings.Fields(m.Provider+" "+m.Label), " "),
+			Registered: []detect.Registered{{Type: detect.Key, Normalized: normalize(detect.Key, value)}},
 		}
-		for _, key := range detect.Detect(r.Value, opts) {
+		for _, key := range detect.Detect(value, opts) {
 			if key.Registered {
-				f = key
-				break
+				return key
 			}
 		}
 	}
-	return "[igy] token info: " + handle + " = " + description(f) + keyStatus(f), nil
+	return detect.Finding{Type: detect.Kind(m.Type)}
 }

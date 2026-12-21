@@ -55,25 +55,19 @@ func (e *Engine) Restore(ctx context.Context, _ Session, dst exitcheck.Destinati
 		return Result{}, err
 	}
 	checker := exitcheck.Checker{Resolver: resolver{e.v}, Policy: e.policy}
-	checked, block := checker.Check(ctx, dst, text)
-	if block != nil {
-		result := Result{Block: block}
-		// Check reports only the first offense. Collect subsequent notices
-		// without releasing or recording any partial restoration.
-		for b := block; b != nil; {
+	checked, blocks := checker.CheckAll(ctx, dst, text)
+	if len(blocks) != 0 {
+		result := Result{Block: &blocks[0], Notices: make([]string, len(blocks))}
+		for i := range blocks {
+			b := &blocks[i]
 			if b.Reason == exitcheck.NearMiss && text[b.Start:b.End] == DeletedMarker {
 				b.Reason = exitcheck.Tombstone
 				b.Guidance = "Request a new token."
 				b.Candidates = nil
-				result.Notices = append(result.Notices, deletedNotice)
+				result.Notices[i] = deletedNotice
 			} else {
-				result.Notices = append(result.Notices, blockedNotice(b))
+				result.Notices[i] = blockedNotice(b)
 			}
-			if b.Reason == exitcheck.Unavailable || b.End <= 0 || b.End == len(text) {
-				break
-			}
-			text = text[b.End:]
-			_, b = checker.Check(ctx, dst, text)
 		}
 		return result, nil
 	}
