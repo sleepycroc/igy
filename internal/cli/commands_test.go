@@ -139,7 +139,7 @@ func TestImportOnlyDetectedAssignmentValuesAndLeaveFileIntact(t *testing.T) {
 	require.NoError(t, err)
 	email, err := v.Lookup(t.Context(), token.EMAIL, "fake@example.org")
 	require.NoError(t, err)
-	require.Equal(t, "DB_PASSWORD -> "+pw+"\nMAIL -> "+email, out)
+	require.Equal(t, "DB_PASSWORD -> "+pw+"\nMAIL -> "+email+"\nAPI_KEY: skipped (placeholder)", out)
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, data, string(after))

@@ -19,32 +19,44 @@ func newImportCommand() *cobra.Command {
 	return &cobra.Command{
 		Use: "import <file.env>", Short: "Register detected values without changing the file",
 		Args: cobra.ExactArgs(1),
-		RunE: unlocked(func(cmd *cobra.Command, v *vault.Vault, args []string) (err error) {
-			file, err := os.Open(args[0])
-			if err != nil {
+		RunE: unlocked(runImport),
+	}
+}
+
+func runImport(cmd *cobra.Command, v *vault.Vault, args []string) (err error) {
+	file, err := os.Open(args[0])
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	lines := bufio.NewScanner(file)
+	for n := 1; lines.Scan(); n++ {
+		a, parseErr := assignment(lines.Text())
+		if parseErr != nil {
+			return fmt.Errorf("import line %d: %w", n, parseErr)
+		}
+		if a.value == "" {
+			continue
+		}
+		if detect.IsPlaceholderOrReference(a.value, a.literal) {
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: skipped (placeholder)\n", a.name); err != nil {
 				return err
 			}
-			defer func() { err = errors.Join(err, file.Close()) }()
-			lines := bufio.NewScanner(file)
-			for n := 1; lines.Scan(); n++ {
-				name, entry, parseErr := assignment(lines.Text(), args[0])
-				if parseErr != nil {
-					return fmt.Errorf("import line %d: %w", n, parseErr)
-				}
-				if entry.Type == "" {
-					continue
-				}
-				handle, saveErr := v.GetOrCreate(cmd.Context(), entry)
-				if saveErr != nil {
-					return fmt.Errorf("import line %d: %w", n, saveErr)
-				}
-				if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s -> %s\n", name, handle); err != nil {
-					return err
-				}
-			}
-			return lines.Err()
-		}),
+			continue
+		}
+		entry := a.classify(detect.Options{Filename: args[0]})
+		if entry.Type == "" {
+			continue
+		}
+		handle, saveErr := v.GetOrCreate(cmd.Context(), entry)
+		if saveErr != nil {
+			return fmt.Errorf("import line %d: %w", n, saveErr)
+		}
+		if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s -> %s\n", a.name, handle); err != nil {
+			return err
+		}
 	}
+	return lines.Err()
 }
 
 var (
@@ -53,24 +65,20 @@ var (
 	errQuoting   = errors.New("invalid dotenv quoting or escape")
 )
 
-// Findings classify an assignment; only the dotenv parser determines its bytes.
-func assignment(line, filename string) (string, vault.Entry, error) {
-	m := envName.FindStringSubmatch(line)
-	if m == nil {
-		return "", vault.Entry{}, nil
-	}
-	value, literal, err := dotenvValue(line[len(m[0]):])
-	if err != nil || value == "" {
-		return "", vault.Entry{}, err
-	}
-	a := envAssignment{name: m[1], value: value, literal: literal}
-	return a.name, a.classify(detect.Options{Filename: filename}), nil
-}
-
 type envAssignment struct {
 	name, value, literal string
 }
 
+func assignment(line string) (envAssignment, error) {
+	m := envName.FindStringSubmatch(line)
+	if m == nil {
+		return envAssignment{}, nil
+	}
+	value, literal, err := dotenvValue(line[len(m[0]):])
+	return envAssignment{name: m[1], value: value, literal: literal}, err
+}
+
+// Findings classify an assignment; only the dotenv parser determines its bytes.
 func (a envAssignment) classify(opts detect.Options) vault.Entry {
 	trimmed := strings.TrimSpace(a.value)
 	// Escaped padding (e.g. \t) can hide a key boundary in the source.
