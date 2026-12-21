@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,35 @@ func TestRepeatedEscapedRecordsWithLargeStore(t *testing.T) {
 	// 3000; repeated records may add only a bounded scan, not store loads.
 	one := elapsed(1)
 	require.Less(t, elapsed(3000), 2*one+time.Second)
+}
+
+// Name parts are separated by any space the raw detector accepts, whether
+// it is escaped or literal next to another escape.
+func TestEscapedNameWithUnicodeSpace(t *testing.T) {
+	for _, space := range []string{"\u00a0", "\u2007", "\u202f", "\u3000"} {
+		escaped := strings.TrimPrefix(strconv.QuoteToASCII(space), `"`)[:6]
+		for kind, spelling := range map[string]string{
+			"escaped": `Jane` + escaped + `Fakeperson`,
+			"double":  `Jane\` + escaped + `Fakeperson`,
+			"raw":     `Jane` + space + `Fakeperso\u006e`,
+		} {
+			for _, path := range []string{anth, chat, resp} {
+				t.Run(escaped+kind+path, func(t *testing.T) {
+					f := setup(t)
+					h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.NAME, Value: "Jane Fakeperson"})
+					require.NoError(t, err)
+					text := `INFO {"user":"` + spelling + `"} [ok]`
+					body := fmt.Sprintf(`{"messages":[{"role":"user","content":%q}]}`, text)
+					if path == resp {
+						body = fmt.Sprintf(`{"input":%q}`, text)
+					}
+					sent, _ := f.post(exchange{path: path, body: body, reply: `{}`})
+					require.NotContains(t, sent, "Fakeperso")
+					require.Contains(t, sent, `INFO {\"user\":\"`+h+`\"} [ok]`)
+				})
+			}
+		}
+	}
 }
 
 // Clients send deeply nested tool schemas and tool output that was JSON

@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"unicode/utf8"
+
 	"github.com/sleepycroc/igy/internal/detect"
 )
 
@@ -114,13 +116,13 @@ func (m *matcher) walk(d *units, depth, pos int, collapse bool) (string, int, bo
 		char := u.bytes[:u.size]
 		backslash = backslash || char[0] == '\\'
 		if collapse {
-			if u.size == 1 && isASCIISpace(char[0]) {
-				if space {
-					continue
-				}
+			r, _ := utf8.DecodeRune(char)
+			if detect.IsNameSpace(r) && space {
+				continue
+			}
+			if space = detect.IsNameSpace(r); space {
 				char = []byte{' '}
 			}
-			space = char[0] == ' '
 		}
 		for _, b := range char {
 			if n = n.next[b]; n == nil {
@@ -131,8 +133,4 @@ func (m *matcher) walk(d *units, depth, pos int, collapse bool) (string, int, bo
 			value, end = n.value, pos
 		}
 	}
-}
-
-func isASCIISpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
 }
