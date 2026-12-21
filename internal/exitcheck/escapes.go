@@ -2,6 +2,7 @@ package exitcheck
 
 import (
 	"encoding/json"
+	"iter"
 	"net/url"
 	"regexp"
 	"strings"
@@ -16,6 +17,20 @@ var escape = regexp.MustCompile(`%[[:xdigit:]]{2}|\\(?:["\\/bfnrt]|` +
 type sourceText struct {
 	text    string
 	offsets []int
+}
+
+// DecodedViews yields each decoded layer and a mapping from its byte
+// boundaries to the original input. The caller still scans literal text.
+func DecodedViews(text string) iter.Seq2[string, func(int) int] {
+	return func(yield func(string, func(int) int) bool) {
+		for view := (sourceText{text: text}); ; {
+			next, ok := view.unescape()
+			if !ok || !yield(next.text, next.raw) {
+				return
+			}
+			view = next
+		}
+	}
 }
 
 func (s sourceText) raw(i int) int {

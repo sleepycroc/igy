@@ -20,6 +20,8 @@ var ErrSource = errors.New("engine: invalid source")
 type message struct {
 	metadata map[string]vault.Metadata
 	ignored  map[string]bool
+	saved    map[string]detect.Kind
+	encoded  map[string]string
 	session  Session
 	source   Source
 	text     string
@@ -38,6 +40,9 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
 	msg.session, msg.source, msg.text = session, source, text
+	if err = msg.addSpellings(); err != nil {
+		return Result{}, err
+	}
 	spans, err := e.components(ctx, msg)
 	if err != nil {
 		return Result{}, fmt.Errorf("filter findings: %w", err)
@@ -79,7 +84,7 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 	if err != nil {
 		return message{}, err
 	}
-	msg := message{metadata: indexMetadata(list), ignored: make(map[string]bool)}
+	msg := message{metadata: indexMetadata(list), ignored: make(map[string]bool), saved: make(map[string]detect.Kind)}
 	msg.opts.Normalize = normalize
 	for _, m := range list {
 		if !m.DeletedAt.IsZero() {
@@ -96,6 +101,7 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 		if classErr != nil {
 			return message{}, classErr
 		}
+		msg.saved[r.Value] = detect.Kind(effective)
 		ignored, ignoreErr := e.v.Ignored(ctx, effective, r.Value)
 		if ignoreErr != nil {
 			return message{}, ignoreErr
@@ -138,7 +144,7 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	if m.denials > 0 {
 		return DeletedMarker, deletedNotice, nil
 	}
-	value := msg.text[m.Start:m.End]
+	value := msg.value(m.Finding)
 	kind := token.Type(m.Type)
 	entry := vault.Entry{Type: kind, Value: value, Provider: m.Provider, Evidence: string(m.ProviderEvidence)}
 	if m.Purpose != "" && m.Purpose != "unknown" {

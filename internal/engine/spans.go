@@ -101,7 +101,7 @@ func insideHandle(handles []token.Span, f detect.Finding) bool {
 }
 
 func (e *Engine) classify(ctx context.Context, msg message, f detect.Finding) (match, error) {
-	value := msg.text[f.Start:f.End]
+	value := msg.value(f)
 	kind := token.Type(f.Type)
 	denied, err := e.v.Denied(ctx, kind, value)
 	if err != nil {
