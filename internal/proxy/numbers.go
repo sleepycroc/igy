@@ -3,22 +3,16 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"strings"
-
-	"github.com/sleepycroc/igy/internal/detect"
-	"github.com/sleepycroc/igy/internal/token"
-	"github.com/sleepycroc/igy/internal/vault"
+	"maps"
+	"slices"
 )
 
-// Only scalar generation controls at the request root stay outside
-// masking; they are never rewritten. One equal to a saved value refuses
-// the request. The same names elsewhere carry model data and are masked.
+// Every top-level scalar number of a request body is a request control
+// (max_tokens, seed, top_logprobs, ...). Controls are never rewritten: one
+// equal to a saved value refuses the request, any other passes unchanged.
 func (n *numberIndex) takeControls(body object) (object, error) {
 	controls := make(object)
-	for _, key := range []string{
-		"frequency_penalty", "max_completion_tokens", "max_output_tokens", "max_tokens", "n",
-		"presence_penalty", "seed", "temperature", "top_k", "top_p",
-	} {
+	for _, key := range slices.Sorted(maps.Keys(body)) {
 		number, ok := body[key].(json.Number)
 		if !ok {
 			continue
@@ -32,8 +26,8 @@ func (n *numberIndex) takeControls(body object) (object, error) {
 	return controls, nil
 }
 
-// controlError refuses a request whose root generation control equals a
-// saved value. Controls are never rewritten, so it cannot be masked.
+// controlError refuses a request whose top-level control equals a saved
+// value. Controls are never rewritten, so it cannot be masked.
 type controlError struct{ field string }
 
 func (e *controlError) Error() string { return "saved value in request field " + e.field }
@@ -41,16 +35,12 @@ func (e *controlError) Error() string { return "saved value in request field " +
 // numberIndex maps complete JSON number literals to saved handles. It is a
 // read-only view of the store: numbers are never detected or registered.
 type numberIndex struct {
-	exact   func(string) string
-	aliases map[string]string
-	saved   func() (*matcher, error)
+	owner func(string) string
+	saved func() (*matcher, error)
 }
 
 func (n *numberIndex) lookup(literal string) string {
-	if h := n.exact(literal); h != "" {
-		return h
-	}
-	return n.aliases[literal]
+	return n.owner(literal)
 }
 
 // number replaces a saved native number with its handle. The handle alone
@@ -73,7 +63,7 @@ func (n *numberIndex) number(visit func(string) (string, error)) func(json.Numbe
 // byte is treated exactly as before; the numbers then return unchanged or,
 // when saved, as quoted handles.
 func (mask textMask) documentValue(n *numberIndex, s string) (string, error) {
-	doc, ok, err := neutralize(s)
+	doc, ok, err := n.neutralize(s)
 	if err != nil || !ok {
 		if err != nil {
 			return "", err
@@ -125,78 +115,9 @@ func (n *numberIndex) crossesNumber(s string, numbers []edit) error {
 }
 
 func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
-	exact, err := x.vault.ExactAliases(ctx)
+	owner, err := x.vault.SavedNumbers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	list, err := x.vault.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	n := &numberIndex{
-		exact: exact, aliases: make(map[string]string),
-		saved: func() (*matcher, error) { return x.savedMatcher(ctx) },
-	}
-	for _, entry := range list {
-		switch entry.Type {
-		case token.PHONE, token.CARD, token.RRN:
-		case token.KEY, token.PW, token.EMAIL, token.NAME:
-			continue
-		}
-		if !entry.DeletedAt.IsZero() {
-			continue
-		}
-		r, resolveErr := x.vault.Resolve(ctx, entry.Token)
-		if resolveErr != nil {
-			return nil, resolveErr
-		}
-		if r.Status != vault.Live {
-			continue
-		}
-		if alias := numericAlias(entry.Type, r.Value); alias != "" {
-			n.aliases[alias] = entry.Token
-		}
-	}
-	return n, nil
-}
-
-var separators = strings.NewReplacer("(", "", ")", "", " ", "", "-", "")
-
-// A separator-stripped spelling is an alias only when the whole saved value
-// has its type's shape and the digits pass that type's validator. A phone's
-// decimal point is not a separator, so it stays in the number literal.
-func numericAlias(kind token.Type, value string) string {
-	raw := strings.TrimSpace(value)
-	if !vault.NumericShape(kind, raw) {
-		return ""
-	}
-	literal := separators.Replace(strings.TrimPrefix(raw, "+"))
-	digits := strings.ReplaceAll(literal, ".", "")
-	switch kind {
-	case token.PHONE:
-		if len(digits) >= 8 && strings.Count(literal, ".") <= 1 {
-			return literal
-		}
-	case token.CARD:
-		if len(digits) >= 13 && len(digits) <= 19 && detect.Luhn(digits) {
-			return digits
-		}
-	case token.RRN:
-		if validRRN(digits) {
-			return digits
-		}
-	case token.KEY, token.PW, token.EMAIL, token.NAME:
-	}
-	return ""
-}
-
-func validRRN(digits string) bool {
-	if len(digits) != 13 {
-		return false
-	}
-	sum := 0
-	for i := range 12 {
-		sum += int(digits[i]-'0') * (i%8 + 2)
-	}
-	return (11-sum%11)%10 == int(digits[12]-'0')
+	return &numberIndex{owner: owner, saved: func() (*matcher, error) { return x.savedMatcher(ctx) }}, nil
 }

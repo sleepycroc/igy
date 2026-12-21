@@ -38,7 +38,7 @@ func TestSavedJSONNumbersMaskedUpstream(t *testing.T) {
 			},
 			{
 				"extension", "/unknown",
-				`{"card":4111111111111111,"id":5555555555554444}`,
+				`{"payload":{"card":4111111111111111,"id":5555555555554444}}`,
 				`"card":"`, `"id":5555555555554444`,
 			},
 		} {

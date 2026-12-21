@@ -190,7 +190,7 @@ func (h *history) record(ctx context.Context, call object) error {
 	}
 	_, err := walk(h.arguments(call).value, number, func(s string) (string, error) {
 		text := s
-		doc, numeric, docErr := neutralize(s)
+		doc, numeric, docErr := h.numbers.neutralize(s)
 		if docErr != nil {
 			return "", docErr
 		}

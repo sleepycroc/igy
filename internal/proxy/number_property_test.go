@@ -23,7 +23,6 @@ func TestNumericHistoryProperty(t *testing.T) {
 	rng := rand.New(rand.NewPCG(49, 52))
 	fillers := []string{`"x[]y"`, `"{}"`, `"%25%5B"`, `"a\"b"`, `"\u005b\\"`, `"\uD83D\uDE80"`}
 	spaces := []string{" ", "\t", "\n", "\r\n", "\r", ""}
-	roots := []string{"max_tokens", "max_output_tokens", "max_completion_tokens", "temperature", "top_p", "top_k", "n", "seed", "frequency_penalty", "presence_penalty"}
 	for _, kind := range []token.Type{token.KEY, token.PW, token.PHONE, token.EMAIL, token.RRN, token.CARD, token.NAME} {
 		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 			for _, path := range []string{anth, chat, resp} {
@@ -31,7 +30,7 @@ func TestNumericHistoryProperty(t *testing.T) {
 				control := fmt.Sprintf("%d.00e-%d", 1701011000000+rng.IntN(99999), 1+rng.IntN(9))
 				space := spaces[rng.IntN(len(spaces))]
 				filler := fillers[rng.IntN(len(fillers))]
-				root := roots[rng.IntN(len(roots))]
+				root := fieldName(rng)
 				t.Run(string(kind)+"/"+string(mode)+path, func(t *testing.T) {
 					f := setup(t)
 					handle, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: kind, Value: digits})
@@ -149,6 +148,61 @@ func textMember(t *testing.T, doc string, nested bool) any {
 		return value[0]
 	}
 	return nil
+}
+
+// Short saved values, several spellings per handle and arbitrarily named
+// top-level fields: saved numbers are replaced (or refused at the top
+// level) and every other number passes unchanged.
+func TestNumberIndexProperty(t *testing.T) {
+	rng := rand.New(rand.NewPCG(49, 9))
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		for _, path := range []string{anth, chat, resp} {
+			for range 3 {
+				short := []string{"0", "1", "42"}[rng.IntN(3)]
+				area, line := 200+rng.IntN(800), 1000000+rng.IntN(9000000)
+				phone := fmt.Sprintf("1%03d%07d", area, line)
+				spellings := []string{
+					fmt.Sprintf("+1 (%03d) %03d.%04d", area, line/10000, line%10000),
+					fmt.Sprintf("1-%03d-%03d-%04d", area, line/10000, line%10000),
+				}
+				unrelated := strconv.Itoa(100 + rng.IntN(900))
+				field := fieldName(rng)
+				t.Run(string(mode)+path+short+phone+field, func(t *testing.T) {
+					f := setup(t)
+					pw, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: short})
+					require.NoError(t, err)
+					var number string
+					for _, spelling := range spellings {
+						number, err = f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: spelling})
+						require.NoError(t, err)
+					}
+					doc := `{"a":[%s,` + unrelated + `,` + unrelated + `0],"p":%s}`
+					want := fmt.Sprintf(doc, strconv.Quote(pw), strconv.Quote(number))
+					require.Equal(t, want, forwarded(t, f, path, fmt.Sprintf(doc, short, phone)))
+					body := `{"model":"fake","messages":[{"role":"user","content":"hi"}],"input":"hi","` + field + `":%s}`
+					sent, _ := f.post(exchange{mode: mode, path: path, body: fmt.Sprintf(body, unrelated), reply: `{}`})
+					require.Contains(t, sent, `"`+field+`":`+unrelated)
+					for _, saved := range []string{short, phone} {
+						refusal := f.refused(exchange{mode: mode, path: path, body: fmt.Sprintf(body, saved)})
+						require.Contains(t, refusal, "Field "+field+" holds a saved value")
+					}
+				})
+			}
+		}
+	}
+}
+
+// fieldName draws a top-level field: a documented control or any other name.
+func fieldName(rng *rand.Rand) string {
+	documented := []string{"max_tokens", "seed", "top_logprobs", "max_tool_calls", "temperature"}
+	if rng.IntN(2) == 0 {
+		return documented[rng.IntN(len(documented))]
+	}
+	name := []byte("x_")
+	for range 3 + rng.IntN(6) {
+		name = append(name, byte('a'+rng.IntN(26)))
+	}
+	return string(name)
 }
 
 func findObject(v any, key string) map[string]any {

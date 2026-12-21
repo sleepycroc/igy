@@ -106,6 +106,13 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 
 // An unknown endpoint has no message structure: mask every value.
 func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
+	controls := make(object)
+	if body := obj(raw); body != nil {
+		var err error
+		if controls, err = x.numbers.takeControls(body); err != nil {
+			return nil, err
+		}
+	}
 	mask := func(s string) (string, error) {
 		m, err := x.engine.Mask(ctx, "", engine.ModelBound, s)
 		return m.Text, err
@@ -115,6 +122,9 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 	masked, err := walk(raw, x.numbers.number(visit), visit)
 	if err != nil {
 		return nil, err
+	}
+	if body := obj(masked); body != nil {
+		maps.Copy(body, controls)
 	}
 	return json.Marshal(masked)
 }

@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"encoding/json/jsontext"
-	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -18,10 +17,11 @@ import (
 // sees every other byte exactly as sent but never a number: nothing can be
 // detected or registered from one.
 type numericDoc struct {
+	source  string
 	text    string
-	marker  string
 	numbers []string
 	spans   []edit
+	base    rune
 }
 
 // An edit replaces source bytes [start,end) with text.
@@ -30,38 +30,40 @@ type edit struct {
 	start, end int
 }
 
+// Shadowed members still carry data: a document with repeated names is
+// walked like any other, never left to raw text scanning.
+var duplicates = jsontext.AllowDuplicateNames(true)
+
 func isDocument(s string) bool {
 	body := strings.TrimLeft(s, " \t\r\n")
-	return body != "" && (body[0] == '{' || body[0] == '[') && jsontext.Value(s).IsValid()
+	return body != "" && (body[0] == '{' || body[0] == '[') && jsontext.Value(s).IsValid(duplicates)
 }
 
 // neutralize reports false for any string that is not a numeric document.
-func neutralize(s string) (numericDoc, bool, error) {
+func (n *numberIndex) neutralize(s string) (numericDoc, bool, error) {
 	if !isDocument(s) {
 		return numericDoc{}, false, nil
 	}
-	d := numericDoc{marker: unusedMarker(s)}
-	edits, err := d.placeholders(s)
-	if err != nil || len(edits) == 0 {
+	m, err := n.saved()
+	if err != nil {
 		return numericDoc{}, false, err
 	}
-	d.text, d.spans = apply(s, edits), edits
-	return d, true, nil
-}
-
-// A private-use rune absent from the text, raw or escaped, delimits
-// placeholders so they cannot collide with data.
-func unusedMarker(s string) string {
 	lower := strings.ToLower(s)
-	for r := rune(0xE000); ; r++ {
-		if !strings.ContainsRune(s, r) && !strings.Contains(lower, fmt.Sprintf("u%04x", r)) {
-			return string(r)
+	for base := rune(0x100000); base+placeholderRunes <= 0x10FFFE; base += placeholderRunes {
+		if !unused(s, lower, base) {
+			continue
+		}
+		d := numericDoc{source: s, base: base}
+		edits, placeErr := d.placeholders(s)
+		if placeErr != nil || len(edits) == 0 {
+			return numericDoc{}, false, placeErr
+		}
+		d.text, d.spans = apply(s, edits), edits
+		if free, matchErr := d.matchesNoPlaceholder(m); matchErr != nil || free {
+			return d, matchErr == nil, matchErr
 		}
 	}
-}
-
-func (d *numericDoc) placeholder(i int) string {
-	return d.marker + strconv.FormatInt(int64(i), 26) + d.marker
+	return numericDoc{}, false, errWire
 }
 
 func (d *numericDoc) placeholders(doc string) ([]edit, error) {
@@ -102,7 +104,9 @@ func (d *numericDoc) restore(masked string, number func(literal string) (string,
 			return "", errWire
 		}
 	}
-	if strings.Contains(result, d.marker) || !jsontext.Value(result).IsValid() {
+	// A masked member name must not collide with another member.
+	strict := jsontext.Value(result).IsValid() || !jsontext.Value(d.source).IsValid()
+	if strings.ContainsRune(result, d.base) || !strict || !jsontext.Value(result).IsValid(duplicates) {
 		return "", errWire
 	}
 	return result, nil
@@ -110,7 +114,7 @@ func (d *numericDoc) restore(masked string, number func(literal string) (string,
 
 func (d *numericDoc) restorations(doc string, seen []bool, number func(string) (string, error)) ([]edit, error) {
 	return scalars(doc, func(kind jsontext.Kind, raw string, at edit) ([]edit, error) {
-		if kind == jsontext.KindNumber || !strings.Contains(raw, d.marker) {
+		if kind == jsontext.KindNumber || !strings.ContainsRune(raw, d.base) {
 			return nil, nil
 		}
 		content, err := jsontext.AppendUnquote(nil, raw)
@@ -131,23 +135,10 @@ func (d *numericDoc) restorations(doc string, seen []bool, number func(string) (
 	})
 }
 
-func (d *numericDoc) index(content string) (int, bool) {
-	inner, prefixed := strings.CutPrefix(content, d.marker)
-	digits, suffixed := strings.CutSuffix(inner, d.marker)
-	if !prefixed || !suffixed {
-		return 0, false
-	}
-	i, err := strconv.ParseInt(digits, 26, 0)
-	if err != nil || i < 0 || int(i) >= len(d.numbers) || d.placeholder(int(i)) != content {
-		return 0, false
-	}
-	return int(i), true
-}
-
 // scalars calls visit for every number and string value or name of a
 // valid document, with the token's source range.
 func scalars(doc string, visit func(jsontext.Kind, string, edit) ([]edit, error)) ([]edit, error) {
-	dec := jsontext.NewDecoder(strings.NewReader(doc))
+	dec := jsontext.NewDecoder(strings.NewReader(doc), duplicates)
 	var edits []edit
 	for {
 		switch kind := dec.PeekKind(); kind {

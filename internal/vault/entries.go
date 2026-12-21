@@ -165,13 +165,21 @@ func (v *Vault) resolve(row *sql.Row, handle string) (Result, error) {
 	if sealed == nil {
 		return Result{Status: Deleted}, nil
 	}
+	value, err := v.open(sealed, handle)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Status: Live, Value: value}, nil
+}
+
+func (v *Vault) open(sealed []byte, handle string) (string, error) {
 	n := v.aead.NonceSize()
 	if len(sealed) < n {
-		return Result{}, ErrIntegrity
+		return "", ErrIntegrity
 	}
 	value, err := v.aead.Open(nil, sealed[:n], sealed[n:], []byte(handle))
 	if err != nil {
-		return Result{}, ErrIntegrity
+		return "", ErrIntegrity
 	}
-	return Result{Status: Live, Value: string(value)}, nil
+	return string(value), nil
 }

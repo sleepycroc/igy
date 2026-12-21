@@ -26,31 +26,9 @@ func (v *Vault) alias(domain, value string) alias {
 
 type identity struct {
 	forms        [][]byte
+	number       *alias
 	typed, exact alias
 	password     bool
-}
-
-// ExactAliases snapshots accepted spellings without reserving new ones.
-// Only exact-domain digests can match, never speculative typed forms.
-func (v *Vault) ExactAliases(ctx context.Context) (lookup func(string) string, err error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT digest,token FROM aliases`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
-	owners := make(map[string]string)
-	for rows.Next() {
-		var digest []byte
-		var handle string
-		if err = rows.Scan(&digest, &handle); err != nil {
-			return nil, err
-		}
-		owners[string(digest)] = handle
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	return func(value string) string { return owners[string(v.digest("exact", value))] }, nil
 }
 
 // CredentialClass reports the strongest live credential alias for a handle
@@ -83,6 +61,10 @@ func (v *Vault) identify(kind token.Type, value string) (identity, error) {
 		return identity{}, err
 	}
 	id := identity{typed: v.alias(string(kind), norm), exact: v.alias("exact", value), password: kind == token.PW}
+	if form := numericForm(kind, value); form != "" {
+		number := v.alias(numberDomain, form)
+		id.number = &number
+	}
 	for _, candidate := range kinds {
 		if form, ok := strictForm(candidate, value); ok {
 			id.forms = append(id.forms, v.digest(string(candidate), form))
@@ -112,9 +94,15 @@ func (id identity) lookup(ctx context.Context, tx *sql.Tx) (string, error) {
 // Only accepted identities are reserved, not speculative fallback forms.
 // A later classification must never steal an existing reservation.
 func (id identity) reserve(ctx context.Context, tx *sql.Tx, handle string) error {
-	a, b := id.typed, id.exact
-	_, err := tx.ExecContext(ctx, `INSERT INTO aliases(digest,token,size,fingerprint,scan)
-		VALUES (?,?,?,?,?),(?,?,?,?,?) ON CONFLICT(digest) DO NOTHING`,
-		a.digest, handle, a.size, a.fingerprint, a.scan, b.digest, handle, b.size, b.fingerprint, b.scan)
-	return err
+	for _, a := range []*alias{&id.typed, &id.exact, id.number} {
+		if a == nil {
+			continue
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO aliases(digest,token,size,fingerprint,scan)
+			VALUES (?,?,?,?,?) ON CONFLICT(digest) DO NOTHING`, a.digest, handle, a.size, a.fingerprint, a.scan)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
