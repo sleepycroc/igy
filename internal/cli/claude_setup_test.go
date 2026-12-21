@@ -56,6 +56,13 @@ func TestClaudeSetupInstallsHooksRouteAndShimReversibly(t *testing.T) {
 	require.Contains(t, igy(t, "", "status"), "wrapper=off")
 	t.Setenv("PATH", filepath.Dir(shim)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	require.Contains(t, igy(t, "", "status"), "wrapper=on")
+	genuine, err := os.ReadFile(shim)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(shim, []byte("#!/bin/sh\necho unwrapped-control\n"), 0o700))
+	status := igy(t, "", "status")
+	require.Contains(t, status, "wrapper=changed")
+	require.NotContains(t, status, "wrapper=on")
+	require.NoError(t, os.WriteFile(shim, genuine, 0o700))
 
 	igy(t, "", "setup", "--harness", "claude", "--remove")
 	assertContents(t, settings, original)

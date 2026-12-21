@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -30,6 +31,13 @@ func wrapperState(h adapter.Harness) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	genuine, err := isLauncher(h, shim)
+	if err != nil {
+		return "", err
+	}
+	if !genuine {
+		return "; wrapper=changed (" + shim + " is not the igy launcher; rerun igy setup)", nil
+	}
 	name := h.Profile().Name
 	found, err := exec.LookPath(name)
 	if err == nil {
@@ -39,6 +47,17 @@ func wrapperState(h adapter.Harness) (string, error) {
 		}
 	}
 	return "; wrapper=off (" + wrapperHint(shim, name) + ")", nil
+}
+
+// isLauncher compares the file with the shim the harness renders; PATH
+// identity alone cannot tell igy's launcher from a replacement.
+func isLauncher(h adapter.Harness, shim string) (bool, error) {
+	want, err := h.Configure(adapter.File{Path: shim}, adapter.Route{})
+	if err != nil {
+		return false, err
+	}
+	got, err := os.ReadFile(shim)
+	return err == nil && bytes.Equal(got, want), err
 }
 
 func launcherHint(h adapter.Harness) (string, error) {
