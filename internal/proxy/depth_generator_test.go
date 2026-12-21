@@ -1,0 +1,231 @@
+package proxy_test
+
+import (
+	"encoding/json/jsontext"
+	"fmt"
+	"math/rand/v2"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sleepycroc/igy/internal/proxy"
+)
+
+var depthValues = [][][2]string{
+	nil,
+	{{"PW", `fake\u0041Breeze`}},
+	{{"PW", `fake\/Breeze`}},
+	{{"PW", `\u0034\u0032`}},
+	{{"PW", "fakeBreeze"}},
+	{{"PW", "42"}},
+	{{"CARD", "4111 1111 1111 1111"}},
+	{{"PW", `""`}},
+	{{"PW", "["}},
+	{{"PW", ","}},
+	{{"PW", `":`}},
+	{{"PW", " "}},
+	{{"PW", "fakeBreeze"}, {"PW", "42"}, {"PW", `""`}},
+	{{"PW", `fake\u0041Breeze`}, {"PW", "42"}},
+	{{"PW", `"fakeBreeze"`}},
+	{{"PW", `"fakeBreeze"`}, {"PW", "fakeBreeze"}},
+	{{"PW", "0]"}},
+	{{"PW", "fake,Breeze"}},
+	{{"PW", "0"}, {"PW", "fake,Breeze"}},
+	{{"PW", "[42]"}},
+}
+
+var (
+	depthTexts = []string{
+		"fakeBreeze", "%66akeBreeze", `fake\u0041Breeze`, `fake\\u0041Breeze`, `fake\/Breeze`, `fake\\/Breeze`,
+		"", "x", `\u0034\u0032`, "[§42§]", "call 42 now", "a,b", "fake,Breeze",
+	}
+	depthNames = []string{
+		"a", "b", "n", "", "42", "[§42§]", `[\"42\"]`, "fakeBreeze", "%66akeBreeze", `fake\u0041Breeze`,
+		`\u0066akeBreeze`, `\"fakeBreeze\"`,
+	}
+)
+
+type depthGen struct {
+	rng     *rand.Rand
+	numbers []string
+}
+
+func (g depthGen) pick(from []string) string { return from[g.rng.IntN(len(from))] }
+
+// container writes an array or object of scalars and nested containers;
+// object names are drawn without repeats.
+func (g depthGen) container(depth int) string {
+	n := 1 + g.rng.IntN(3)
+	items := make([]string, n)
+	for i := range items {
+		switch pick := g.rng.IntN(7); {
+		case pick < 3:
+			items[i] = "§" + g.pick(g.numbers) + "§"
+		case pick < 5:
+			items[i] = `"` + g.pick(depthTexts) + `"`
+		case pick == 5 || depth > 1:
+			items[i] = g.pick([]string{"true", "null", "false"})
+		default:
+			items[i] = g.container(depth + 1)
+		}
+	}
+	if g.rng.IntN(2) == 0 {
+		return "[" + strings.Join(items, ",") + "]"
+	}
+	names := slices.Clone(depthNames)
+	g.rng.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
+	for i := range items {
+		items[i] = `"` + names[i] + `":` + items[i]
+	}
+	return "{" + strings.Join(items, ",") + "}"
+}
+
+// document nests a container one to four layers deep in serialized strings.
+// Number tokens are written §literal§, which every layer quotes unchanged,
+// so render can spell them for the request and for its twin.
+func (g depthGen) document() string { return g.nest(g.container(0)) }
+
+// colliding is an object whose names fakeBreeze and %66akeBreeze are
+// distinct but mask alike, beside one random member, nested like any
+// document.
+func (g depthGen) colliding() string {
+	names := []string{"fakeBreeze", "%66akeBreeze", `\u0066akeBreeze`, `\"fakeBreeze\"`}
+	g.rng.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
+	return g.nest(`{"` + names[0] + `":§` + g.pick(g.numbers) + `§,"` + names[1] + `":` + g.container(1) +
+		`,"` + names[2] + `":§` + g.pick(g.numbers) + `§}`)
+}
+
+func (g depthGen) nest(doc string) string {
+	for range g.rng.IntN(4) {
+		doc = fmt.Sprintf(`{%q:%s,"n":§%s§}`, g.pick(depthNames[:3]), jsonQuote(doc), g.pick(g.numbers))
+	}
+	return doc
+}
+
+// jsonQuote quotes generated text, which the fixed lists keep valid UTF-8.
+func jsonQuote(s string) string {
+	quoted, err := jsontext.AppendQuote(nil, s)
+	if err != nil {
+		panic(err)
+	}
+	return string(quoted)
+}
+
+// depthRequest sends one document as a message's content and native meta,
+// or several as sibling messages without meta (their names may repeat).
+func depthRequest(docs ...string) string {
+	msgs := make([]string, len(docs))
+	for i, doc := range docs {
+		meta := "null"
+		if len(docs) == 1 {
+			meta = doc
+		}
+		msgs[i] = `{"role":"user","content":` + jsonQuote(doc) + `,"meta":` + meta + `}`
+	}
+	list := strings.Join(msgs, ",")
+	return `{"model":"fake","messages":[` + list + `],"input":[` + list + `]}`
+}
+
+// large writes an array of thousands of numbers, nested like any document.
+func (g depthGen) large() string {
+	items := make([]string, 2048)
+	for i := range items {
+		items[i] = "§" + g.pick(g.numbers) + "§"
+	}
+	return g.nest("[" + strings.Join(items, ",") + "]")
+}
+
+// mimic pairs a document with caller text that starts with it and ends in
+// "[igy]" lines (any text, or exactly igy's own notice lines), in either
+// order; that text must reach the provider as sent.
+func (g depthGen) mimic(doc string) []string {
+	text := doc + "\n[igy] hello"
+	if g.rng.IntN(2) == 0 {
+		text = doc + "\n[igy] masked: password in model-bound text -> ⟦PW:abcde⟧\n[igy] token info: ⟦PW:abcde⟧ = password"
+	}
+	if g.rng.IntN(2) == 0 {
+		return []string{doc, text}
+	}
+	return []string{text, doc}
+}
+
+// siblings pairs a document with its respelling, in either order. With
+// fakeBreeze saved both mask to the same text, though the respelling may
+// repeat names the original kept distinct.
+func (g depthGen) siblings(doc string) []string {
+	respelled := strings.ReplaceAll(doc, "%66akeBreeze", "fakeBreeze")
+	if g.rng.IntN(2) == 0 {
+		return []string{doc, respelled}
+	}
+	return []string{respelled, doc}
+}
+
+// savedNumbers maps each saved number literal to its normalized handle.
+func savedNumbers(values [][2]string) map[string]string {
+	out := make(map[string]string)
+	for i, v := range values {
+		digits := strings.ReplaceAll(v[1], " ", "")
+		if _, err := strconv.ParseUint(digits, 10, 64); err == nil {
+			out[digits] = fmt.Sprintf("⟦%s:#%d⟧", v[0], i)
+		}
+	}
+	return out
+}
+
+func depthGroups() []depthGroup {
+	g := depthGen{rng: rand.New(rand.NewPCG(49, 12))}
+	groups := make([]depthGroup, 0, 6*len(depthValues))
+	for _, values := range depthValues {
+		numbers := savedNumbers(values)
+		g.numbers = []string{"42", "43", "7", "-0", "1.5e3", "2E-03"}
+		if _, card := numbers["4111111111111111"]; card {
+			g.numbers = append(g.numbers, "4111111111111111")
+		}
+		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+			for _, path := range []string{anth, chat, resp} {
+				group := depthGroup{Mode: mode, Values: values, Path: path}
+				for row := range 16 {
+					docs := []string{g.document()}
+					switch {
+					case row == 11:
+						// Row 10 again: a request after a refused one must
+						// see the vault as if the refusal never happened.
+						group.Inputs = append(group.Inputs, group.Inputs[10])
+						group.Twins = append(group.Twins, group.Twins[10])
+						continue
+					case row == 9:
+						docs = []string{g.large()}
+					case row >= 14:
+						docs = g.siblings(g.colliding())
+					case row == 13:
+						docs = g.mimic(docs[0])
+					case row == 12:
+						docs = g.siblings(docs[0])
+					}
+					inputs, twins := make([]string, len(docs)), make([]string, len(docs))
+					for k, doc := range docs {
+						inputs[k], twins[k] = render(doc, nil), render(doc, numbers)
+					}
+					group.Inputs = append(group.Inputs, depthRequest(inputs...))
+					group.Twins = append(group.Twins, depthRequest(twins...))
+				}
+				groups = append(groups, group)
+			}
+		}
+	}
+	return groups
+}
+
+var numberMark = regexp.MustCompile(`§([^§]+)§`)
+
+// render spells every marked number; a saved one becomes the neutral number.
+func render(doc string, saved map[string]string) string {
+	return numberMark.ReplaceAllStringFunc(doc, func(mark string) string {
+		literal := strings.Trim(mark, "§")
+		if _, ok := saved[literal]; ok {
+			return neutral
+		}
+		return literal
+	})
+}

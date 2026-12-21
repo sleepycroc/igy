@@ -27,6 +27,9 @@ type wireGroup struct {
 	Mode   proxy.Mode
 	Values [][2]string
 	Rows   []wireCase
+	// checkVault requires every refused row to leave the vault database as
+	// it was; f7a8f05, which recorded the expected bodies, does not.
+	checkVault bool
 }
 
 type wireCase struct {
@@ -74,11 +77,18 @@ func (g wireGroup) capture(t *testing.T, cfg config.Config) []string {
 	require.NoError(t, err)
 	out := make([]string, len(g.Rows))
 	for i, row := range g.Rows {
+		var before string
+		if g.checkVault {
+			before = vaultState(t, cfg.Paths.VaultDB)
+		}
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, row.Path, strings.NewReader(row.Input)))
 		if rec.Code == http.StatusBadRequest {
 			require.Empty(t, wire)
 			require.Contains(t, rec.Body.String(), "cannot mask request")
+			if g.checkVault {
+				require.Equal(t, before, vaultState(t, cfg.Paths.VaultDB), "refused request changed the vault: %s", row.Input)
+			}
 			continue
 		}
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -112,6 +122,7 @@ func TestStringWireParity(t *testing.T) {
 	require.NotEmpty(t, groups)
 	for _, i := range wireSample(groups) {
 		group := groups[i]
+		group.checkVault = true
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			t.Parallel()
 			for j, got := range group.capture(t, cfg) {
