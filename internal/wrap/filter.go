@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	privateModes = "\x1b[?"
-	softReset    = "\x1b[!p"
-	fullReset    = "\x1bc"
+	csi       = "\x1b["
+	utf8CSI   = "\u009b"
+	fullReset = "\x1bc"
 )
 
 var errModeLimit = errors.New("igy run: terminal mode sequence exceeds limit")
@@ -26,16 +26,24 @@ type pasteFilter struct {
 }
 
 func (f *pasteFilter) filter(data []byte) ([]byte, error) {
-	if len(f.pending) == 0 && bytes.IndexByte(data, '\x1b') < 0 {
+	if len(f.pending) == 0 && bytes.IndexByte(data, csi[0]) < 0 && bytes.IndexByte(data, utf8CSI[0]) < 0 {
 		return data, nil
 	}
 	out := make([]byte, 0, len(f.pending)+len(data))
 	for _, b := range data {
 		switch {
-		case b == '\x1b':
+		case b == csi[0] || b == utf8CSI[0]:
 			out = append(out, f.pending...)
 			f.pending = append(f.pending[:0], b)
 		case len(f.pending) == 0:
+			out = append(out, b)
+		case b == 0x18 || b == 0x1a: // CAN and SUB cancel a pending sequence.
+			out = append(out, f.pending...)
+			out = append(out, b)
+			f.pending = f.pending[:0]
+		case b < ' ' || b == 127:
+			// C0 controls such as CR execute in place without terminating
+			// ESC/CSI parsing. Preserve them even if mode 2004 is removed.
 			out = append(out, b)
 		case len(f.pending) >= 4096:
 			// Do not pass through a mode change we cannot safely parse.
@@ -53,19 +61,17 @@ func (f *pasteFilter) filter(data []byte) ([]byte, error) {
 }
 
 func (f *pasteFilter) incomplete(b byte) bool {
-	switch len(f.pending) {
-	case 2:
-		return b == '['
-	case 3:
-		return b == '!' || b == '?'
-	default:
-		return f.pending[2] == '?' && (b == ';' || b >= '0' && b <= '9')
+	if len(f.pending) == 2 {
+		return string(f.pending) == csi || string(f.pending) == utf8CSI
 	}
+	// Parameter bytes (including ':' subparameters) and intermediates
+	// such as '!' precede the CSI final byte.
+	return b >= 0x20 && b <= 0x3f
 }
 
 func (f *pasteFilter) complete(out []byte, final byte) []byte {
 	switch {
-	case string(f.pending) == fullReset || string(f.pending) == softReset:
+	case string(f.pending) == fullReset || bytes.HasSuffix(f.pending, []byte("!p")):
 		f.requested.Store(false)
 		out = append(out, f.pending...)
 		// Keep reset and re-enable in one queue entry, before any prompt.
@@ -74,7 +80,7 @@ func (f *pasteFilter) complete(out []byte, final byte) []byte {
 			out = append(out, enablePaste...)
 		}
 		return out
-	case (final == 'h' || final == 'l') && bytes.HasPrefix(f.pending, []byte(privateModes)):
+	case (final == 'h' || final == 'l') && len(f.pending) > 3 && f.pending[2] == '?':
 		return f.rewriteModes(out, final)
 	default:
 		return append(out, f.pending...)
@@ -83,14 +89,16 @@ func (f *pasteFilter) complete(out []byte, final byte) []byte {
 
 func (f *pasteFilter) rewriteModes(out []byte, final byte) []byte {
 	first := true
-	params := f.pending[len(privateModes) : len(f.pending)-1]
+	// Both ESC [ and the UTF-8 encoding of U+009B occupy two bytes.
+	params := f.pending[3 : len(f.pending)-1]
 	for param := range bytes.SplitSeq(params, []byte{';'}) {
-		if string(bytes.TrimLeft(param, "0")) == "2004" {
+		mode, _, _ := bytes.Cut(param, []byte{':'})
+		if string(bytes.TrimLeft(mode, "0")) == "2004" {
 			f.requested.Store(final == 'h')
 			continue
 		}
 		if first {
-			out = append(out, privateModes...)
+			out = append(out, f.pending[:3]...)
 			first = false
 		} else {
 			out = append(out, ';')
