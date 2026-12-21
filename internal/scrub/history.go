@@ -13,7 +13,7 @@ import (
 
 var (
 	errSchema = errors.New("unsupported Codex history schema")
-	errWAL    = errors.New("checkpoint blocked: history WAL may still contain original values")
+	errWAL    = errors.New("checkpoint blocked: database WAL may still contain original values")
 )
 
 func (o Options) history(ctx context.Context, id string, index map[string][]int64, r *Report) error {
@@ -26,16 +26,12 @@ func (o Options) history(ctx context.Context, id string, index map[string][]int6
 	}
 	for _, entry := range entries {
 		n := entry.Name()
-		if strings.HasPrefix(n, "state_") && strings.HasSuffix(n, ".sqlite") {
-			const reason = " (including -wal): Codex prompt previews outside thread_history scope"
-			r.Unscrubbed = append(r.Unscrubbed, filepath.Join(o.Home, n)+reason)
-			continue
-		}
-		if !strings.HasPrefix(n, "thread_history") || !strings.HasSuffix(n, ".sqlite") {
+		isState := strings.HasPrefix(n, "state_")
+		if !strings.HasSuffix(n, ".sqlite") || (!isState && !strings.HasPrefix(n, "thread_history")) {
 			continue
 		}
 		path := filepath.Join(o.Home, n)
-		if n != "thread_history_1.sqlite" || !entry.Type().IsRegular() {
+		if !entry.Type().IsRegular() || (!isState && n != "thread_history_1.sqlite") {
 			r.failure(path, errSchema)
 			continue
 		}
@@ -72,15 +68,10 @@ func (o Options) database(ctx context.Context, s target, index map[string][]int6
 			err = errors.Join(err, e)
 		}
 	}()
-	changes, err := o.payloads(ctx, tx, s.id)
+	changes, err := o.storeChanges(ctx, tx, s, index, r)
 	if err != nil {
 		return err
 	}
-	offsets, err := offsetChanges(ctx, tx, index)
-	if err != nil {
-		return err
-	}
-	changes = append(changes, offsets...)
 	if len(changes) > 0 && o.Backup {
 		if err = backupDB(ctx, db, s.path); err != nil {
 			return err
