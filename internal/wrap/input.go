@@ -77,78 +77,42 @@ type inputStream struct {
 	endPrefix int
 	requested atomic.Bool
 	phase     pastePhase
+	sequence  inputSequence
 	overflow  bool
 }
 
 func (s *inputStream) write(ctx context.Context, data []byte) error {
 	for _, b := range data {
-		if s.phase != typing {
-			if err := s.pasted(ctx, b); err != nil {
-				return err
-			}
-			continue
-		}
-		// Once the complete shortcut was delivered, a nonmatching byte
-		// belongs to a fresh input run, not to the old escape sequence.
-		if s.sent > 0 && s.sent == s.prefix && b != pasteStart[s.prefix] {
-			s.sent, s.prefix = 0, 0
-		}
-		if s.prefix == 0 && b >= ' ' && b != 127 {
+		var err error
+		switch {
+		case s.phase != typing:
+			err = s.pasted(ctx, b)
+		case s.prefix != 0 || s.sequence != ordinary:
+			err = s.escapeByte(b)
+		case b >= ' ' && b != 127:
 			s.bufferText(b)
-			continue
+		default:
+			err = s.control(ctx, b)
 		}
-		if err := s.flushText(ctx); err != nil {
-			return err
-		}
-		if err := s.key(ctx, b); err != nil {
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *inputStream) key(ctx context.Context, b byte) error {
-	before := s.prefix
-	delimiter := s.opening(b)
-	if s.phase == collecting {
-		sent := s.sent
-		s.sent = 0
-		s.closer = ""
-		if s.requested.Load() {
-			s.closer = pasteEnd
-			_, err := io.WriteString(s.dest, pasteStart[sent:])
-			return err
-		}
-		return nil
+func (s *inputStream) control(ctx context.Context, b byte) error {
+	if err := s.flushText(ctx); err != nil {
+		return err
 	}
-	// An arrow key or other non-paste escape shares the marker prefix.
-	if before != 0 && s.prefix <= before {
-		if _, err := io.WriteString(s.dest, pasteStart[s.sent:before]); err != nil {
-			return err
-		}
-		s.sent = 0
-	}
-	if delimiter {
+	if b == pasteStart[0] {
+		s.prefix = 1
 		return nil
 	}
 	if _, err := s.dest.Write([]byte{b}); err != nil {
 		return err
 	}
 	return s.typed(ctx, b)
-}
-
-func (s *inputStream) opening(b byte) bool {
-	if b != pasteStart[s.prefix] {
-		s.prefix = 0
-	}
-	if b != pasteStart[s.prefix] {
-		return false
-	}
-	s.prefix++
-	if s.prefix == len(pasteStart) {
-		s.phase, s.prefix = collecting, 0
-	}
-	return true
 }
 
 func (s *inputStream) typed(ctx context.Context, b byte) error {

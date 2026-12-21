@@ -124,6 +124,7 @@ func (s *inputStream) finish() error {
 	clear(s.line[:cap(s.line)])
 	s.line = nil
 	s.prefix, s.sent, s.endPrefix = 0, 0, 0
+	s.sequence = ordinary
 	s.closer = ""
 	phase := s.phase
 	s.phase = typing

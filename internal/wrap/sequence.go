@@ -1,0 +1,124 @@
+package wrap
+
+import (
+	"io"
+	"strings"
+)
+
+// Only a possible bracketed-paste opener needs buffering. Other terminal
+// reports stream straight to the child, even across reads and idle gaps.
+type inputSequence uint8
+
+const (
+	ordinary      inputSequence = iota
+	parameters                  // CSI or SS3, through the final byte
+	controlString               // OSC, DCS, SOS, PM or APC
+	mouseButton                 // X10: three opaque bytes after CSI M
+	mouseColumn
+	mouseRow
+)
+
+func (s *inputStream) escapeByte(b byte) error {
+	if s.prefix != 0 && b == pasteStart[s.prefix] {
+		s.prefix++
+		if s.prefix == len(pasteStart) {
+			return s.openPaste()
+		}
+		return nil
+	}
+
+	prefix, sent := s.prefix, s.sent
+	s.prefix, s.sent = 0, 0
+	if prefix > sent {
+		if _, err := io.WriteString(s.dest, pasteStart[sent:prefix]); err != nil {
+			return err
+		}
+	}
+	// A new ESC cancels an unfinished sequence. This also handles ST
+	// (ESC backslash) and lets a real paste opener take priority.
+	if b == pasteStart[0] && s.sequence < mouseButton {
+		s.sequence, s.prefix = ordinary, 1
+		return nil
+	}
+	if prefix == 0 {
+		s.sequence = s.sequence.next(b)
+	} else {
+		s.sequence = afterPrefix(prefix, b)
+		if sent == prefix && s.sequence == ordinary && shortcutText(prefix, b) {
+			s.bufferText(b)
+			return nil
+		}
+	}
+	_, err := s.dest.Write([]byte{b})
+	return err
+}
+
+func (s *inputStream) openPaste() error {
+	sent := s.sent
+	s.phase, s.prefix, s.sent = collecting, 0, 0
+	s.closer = ""
+	if !s.requested.Load() {
+		return nil
+	}
+	s.closer = pasteEnd
+	_, err := io.WriteString(s.dest, pasteStart[sent:])
+	return err
+}
+
+// A timed-out Escape or Alt+[ may be followed by fresh text rather than
+// a continuation. Keep ST, unparameterized cursor/function/focus keys,
+// and any CSI with parameters in the report, not in the next burst.
+func shortcutText(prefix int, b byte) bool {
+	if b < ' ' || b == 127 {
+		return false
+	}
+	switch prefix {
+	case 1:
+		return b != '\\'
+	case 2:
+		return !strings.ContainsRune("ABCDEFHIOPQRSZ", rune(b))
+	default:
+		return false
+	}
+}
+
+func afterPrefix(prefix int, b byte) inputSequence {
+	if prefix == 2 && b == 'M' {
+		return mouseButton
+	}
+	if prefix >= 2 {
+		return parameters.next(b)
+	}
+	switch b {
+	case ']', 'P', 'X', '^', '_':
+		return controlString
+	case 'O':
+		return parameters
+	default:
+		return ordinary // Alt+key, including the end of ST
+	}
+}
+
+func (seq inputSequence) next(b byte) inputSequence {
+	switch seq {
+	case mouseButton:
+		return mouseColumn
+	case mouseColumn:
+		return mouseRow
+	case mouseRow:
+		return ordinary
+	case controlString:
+		if b == '\a' || b == 0x18 || b == 0x1a {
+			return ordinary
+		}
+		return controlString
+	case ordinary:
+		return ordinary
+	case parameters:
+		// CSI and SS3 use the same final byte range.
+	}
+	if b == 0x18 || b == 0x1a || (b >= 0x40 && b <= 0x7e) {
+		return ordinary
+	}
+	return parameters
+}
