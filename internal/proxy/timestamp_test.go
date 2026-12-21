@@ -52,6 +52,34 @@ func TestNumbersInNestedSerializedResults(t *testing.T) {
 	}
 }
 
+func TestEscapedNumberDoesNotChangeReplay(t *testing.T) {
+	for _, suffix := range []string{`\u0020}`, `\u007d`, `\n}`} {
+		t.Run(suffix, func(t *testing.T) {
+			f := setup(t)
+			_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.CARD, Value: "4111111111111111"})
+			require.NoError(t, err)
+			before, err := f.v.List(t.Context())
+			require.NoError(t, err)
+			native := exchange{
+				path: anth, reply: `{}`,
+				body: `{"model":"fake","max_tokens":64,"messages":[{"role":"user","content":"check test data"},{"role":"assistant","content":[{"type":"tool_use","name":"lookup","id":"tool1","input":{"code":1701011000000}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool1","content":"not found"}]}]}`,
+			}
+			first, _ := f.post(native)
+			wrapper := `{"stdout":"{\"id\":1701011000000.0` + suffix + `"}`
+			sent, _ := f.post(exchange{
+				path: anth, reply: `{}`,
+				body: fmt.Sprintf(`{"model":"fake","max_tokens":64,"messages":[{"role":"user","content":"check test data"},{"role":"assistant","content":[{"type":"tool_use","name":"lookup","id":"tool1","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool1","content":%q}]}]}`, wrapper),
+			})
+			again, _ := f.post(native)
+			require.Equal(t, first, again)
+			require.Contains(t, sent, "1701011000000.0")
+			after, err := f.v.List(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
 func TestSerializedNumericResultKeepsUnregisteredIDs(t *testing.T) {
 	f := setup(t)
 	sent, _ := f.post(exchange{

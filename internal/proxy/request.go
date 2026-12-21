@@ -60,10 +60,16 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	body := obj(raw)
 	if !x.known() {
 		mask := func(s string) (string, error) {
-			m, e := x.engine.Mask(ctx, "", engine.ModelBound, s)
+			m, e := x.engine.Mask(ctx, "", engine.Serialized, s)
 			return m.Text, e
 		}
-		scan := textMask{scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) }}
+		scan := textMask{
+			scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) },
+			plain: func(s string) (string, error) {
+				m, e := x.engine.Mask(ctx, "", engine.ModelBound, s)
+				return m.Text, e
+			},
+		}
 		masked, maskErr := walk(raw, saved, scan.text)
 		if maskErr != nil {
 			return nil, maskErr
@@ -137,24 +143,34 @@ func prefix(line, text string) string {
 func (h *history) text(ctx context.Context, s string, result bool) (string, error) {
 	// Raw, decoded and rewritten representations belong to one text, not
 	// separate user-visible events. Never share this cache across results.
-	scanned := make(map[string]string)
+	scanned := make(map[maskInput]string)
 	shown := make(map[string]bool)
-	mask := func(raw string) (string, error) {
-		if safe, ok := scanned[raw]; ok {
+	mask := func(input maskInput) (string, error) {
+		if safe, ok := scanned[input]; ok {
 			return safe, nil
 		}
-		safe, err := h.maskRaw(ctx, raw, shown)
+		safe, err := h.maskRaw(ctx, input, shown)
 		if err == nil {
-			scanned[raw] = safe
+			scanned[input] = safe
 		}
 		return safe, err
 	}
-	scan := textMask{result: result, scan: func(raw string) (string, error) { return h.escaped(ctx, raw, mask) }}
+	saved := func(s string) (string, error) { return mask(maskInput{s, engine.Serialized}) }
+	scan := textMask{
+		result: result,
+		scan:   func(raw string) (string, error) { return h.escaped(ctx, raw, saved) },
+		plain:  func(s string) (string, error) { return mask(maskInput{s, engine.ModelBound}) },
+	}
 	return scan.text(s)
 }
 
-func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) (string, error) {
-	m, err := h.engine.Mask(ctx, "", engine.ModelBound, s)
+type maskInput struct {
+	text   string
+	source engine.Source
+}
+
+func (h *history) maskRaw(ctx context.Context, input maskInput, shown map[string]bool) (string, error) {
+	m, err := h.engine.Mask(ctx, "", input.source, input.text)
 	if err != nil {
 		return "", err
 	}
@@ -173,7 +189,7 @@ func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) 
 		}
 	}
 	if h.session != "" && len(m.Notices) > 0 {
-		m, err = h.engine.Mask(ctx, h.session, engine.ModelBound, s)
+		m, err = h.engine.Mask(ctx, h.session, input.source, input.text)
 		if err != nil {
 			return "", err
 		}

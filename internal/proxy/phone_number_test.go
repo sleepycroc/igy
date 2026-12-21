@@ -47,20 +47,26 @@ func TestSeparatedPhoneInSerializedHistory(t *testing.T) {
 				f := setup(t)
 				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: "1-202-555-0175"})
 				require.NoError(t, err)
-				up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-					t.Error("unsafe serialized number forwarded")
-				}))
-				defer up.Close()
-				base, err := url.Parse(up.URL)
-				require.NoError(t, err)
-				f.cfg.Proxy.OpenAIBaseURL = *base
-				handler, err := proxy.New(f.cfg, f.v, mode)
-				require.NoError(t, err)
-
-				rec := httptest.NewRecorder()
-				handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body)))
-				require.Equal(t, http.StatusBadRequest, rec.Code)
+				f.refused(exchange{mode: mode, path: path, body: body})
 			})
 		}
 	}
+}
+
+func (f *fixture) refused(x exchange) {
+	t := f.t
+	t.Helper()
+	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("unsafe serialized number forwarded")
+	}))
+	defer up.Close()
+	base, err := url.Parse(up.URL)
+	require.NoError(t, err)
+	cfg := f.cfg
+	cfg.Proxy.AnthropicBaseURL, cfg.Proxy.OpenAIBaseURL = *base, *base
+	handler, err := proxy.New(cfg, f.v, x.mode)
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, x.path, strings.NewReader(x.body)))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }

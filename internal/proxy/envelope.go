@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
 )
@@ -86,10 +87,14 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 // so rewriting a member name cannot silently collapse it onto another key.
 type textMask struct {
 	scan   func(string) (string, error)
+	plain  func(string) (string, error)
 	result bool
 }
 
 func (mask textMask) text(text string) (string, error) {
+	if !strings.ContainsAny(text, `[{"\`) && !detect.JSONNumber(strings.TrimSpace(text)) {
+		return mask.plain(text)
+	}
 	raw, err := mask.scan(text)
 	if err != nil {
 		return "", err
@@ -136,10 +141,21 @@ func (mask textMask) document(text, raw string, value any) (string, error) {
 	return string(encoded), nil
 }
 
+// Only decoded prose outside a document is eligible for discovery.
+// Leave partial records and escaped fragments to the saved-only pass.
+func (mask textMask) prose(s string) (string, error) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.ContainsAny(s, `[{\`) || detect.JSONNumber(trimmed) {
+		return s, nil
+	}
+	return mask.plain(s)
+}
+
 // Only tool results can mix records with same-line prose. Elsewhere keep
 // whole documents and JSON Lines, including standalone quoted strings.
 func (mask textMask) records(text, raw string) (string, error) {
 	var parts []string
+	changed := false
 	copied := 0
 	budget := 4 * len(text)
 	for pos := 0; pos < len(text); {
@@ -173,17 +189,27 @@ func (mask textMask) records(text, raw string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if safe != scanned {
-			parts = append(parts, text[copied:start], safe)
-			copied = end
+		prefix, err := mask.prose(text[copied:start])
+		if err != nil {
+			return "", err
 		}
+		changed = changed || safe != scanned || prefix != text[copied:start]
+		parts = append(parts, prefix, safe)
+		copied = end
 	}
-	if copied == 0 {
+	tail, err := mask.prose(text[copied:])
+	if err != nil {
+		return "", err
+	}
+	if !changed && tail == text[copied:] {
 		return raw, nil
 	}
-	// Retain raw matching across record boundaries as well as inside logs.
-	joined := strings.Join(append(parts, text[copied:]), "")
-	if raw == text {
+	return mask.reconcile(raw, strings.Join(append(parts, tail), ""), raw != text)
+}
+
+// Retain raw matches across record boundaries as well as inside logs.
+func (mask textMask) reconcile(raw, joined string, rawChanged bool) (string, error) {
+	if !rawChanged {
 		return joined, nil
 	}
 	if _, err := token.Parse(raw); err == nil || raw == engine.DeletedMarker {
