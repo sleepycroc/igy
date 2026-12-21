@@ -28,7 +28,7 @@ func TestThirteenJSON(t *testing.T) {
 		{"nestedNear", "northern&sun", `\northern\u0026sun northern\u0026sun`, `\northern\u0026sun ~`},
 		{"escapeTail", "sample&tail", `sample\u0026tail\u000a`, `~\u000a`},
 		{"insideHex", "0026fake&end", `\u0026fake\u0026end`, `\u0026fake\u0026end`},
-		{"literalTail", `sample\`, `sample\"end`, `sample\"end`},
+		{"literalTail", `sample\`, `sample\"end`, `~end`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)

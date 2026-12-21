@@ -24,19 +24,22 @@ type sourceText struct {
 	offsets []int
 }
 
-// JSONEscapeInteriors marks byte boundaries strictly inside escape units.
-// A match may include an entire unit but cannot splice through one.
-func JSONEscapeInteriors(text string) map[int]bool {
-	var inside map[int]bool
+// EscapeUnit is the source byte range of one JSON escape sequence.
+type EscapeUnit struct{ Start, End int }
+
+// JSONEscapeUnits maps each byte boundary strictly inside an escape unit to
+// that unit, so a replacement can either avoid or cover it whole.
+func JSONEscapeUnits(text string) map[int]EscapeUnit {
+	var units map[int]EscapeUnit
 	for _, m := range jsonOnly.FindAllStringIndex(text, -1) {
-		if inside == nil {
-			inside = make(map[int]bool)
+		if units == nil {
+			units = make(map[int]EscapeUnit)
 		}
 		for i := m[0] + 1; i < m[1]; i++ {
-			inside[i] = true
+			units[i] = EscapeUnit{Start: m[0], End: m[1]}
 		}
 	}
-	return inside
+	return units
 }
 
 // DecodedViews yields each JSON layer with literal percent triplets intact,

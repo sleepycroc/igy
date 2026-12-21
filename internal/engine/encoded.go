@@ -46,7 +46,7 @@ type spellingScan struct {
 // Bind matches to occurrences, not strings. The same bytes can be a
 // complete value in one member and the tail of a newline escape in another.
 func (s *spellingScan) layer(text string, raw func(int) int) {
-	inside := exitcheck.JSONEscapeInteriors(text)
+	units := exitcheck.JSONEscapeUnits(text)
 	for _, hit := range detect.Candidates(text, s.opts) {
 		if !hit.Registered {
 			if raw == nil {
@@ -54,12 +54,13 @@ func (s *spellingScan) layer(text string, raw func(int) int) {
 			}
 			continue
 		}
-		if inside[hit.Start] || inside[hit.End] {
-			continue
-		}
 		value := text[hit.Start:hit.End]
-		if original, ok := s.aliases[value]; ok {
+		original, alias := s.aliases[value]
+		if alias {
 			value = original
+		}
+		if !fitEscapes(&hit, units, raw != nil || alias) {
+			continue
 		}
 		if raw != nil {
 			hit.Start, hit.End = raw(hit.Start), raw(hit.End)
@@ -77,6 +78,27 @@ func (s *spellingScan) layer(text string, raw func(int) int) {
 		}
 		s.found = append(s.found, hit)
 	}
+}
+
+// An encoded spelling cut by an escape unit is not that value, so reject
+// it. A complete literal is always masked; widen it over any escape unit
+// it cuts so JSON input stays valid.
+func fitEscapes(hit *detect.Finding, units map[int]exitcheck.EscapeUnit, encoded bool) bool {
+	first, cutStart := units[hit.Start]
+	last, cutEnd := units[hit.End]
+	if !cutStart && !cutEnd {
+		return true
+	}
+	if encoded {
+		return false
+	}
+	if cutStart {
+		hit.Start = first.Start
+	}
+	if cutEnd {
+		hit.End = last.End
+	}
+	return true
 }
 
 // An extended overlap still represents the full union, not one constituent.
