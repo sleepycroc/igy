@@ -21,6 +21,7 @@ type message struct {
 	metadata metadataIndex
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
+	aliases  map[string]string
 	encoded  map[vault.Span]string
 	session  Session
 	source   Source
@@ -35,11 +36,11 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 	default:
 		return Result{}, ErrSource
 	}
-	msg, err := e.catalog(ctx)
+	msg, err := e.catalog(ctx, source)
 	if err != nil {
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
-	msg.session, msg.source, msg.text = session, source, text
+	msg.session, msg.text = session, text
 	msg.encoded = make(map[vault.Span]string)
 	spans, err := e.components(ctx, msg)
 	if err != nil {
@@ -77,12 +78,15 @@ func normalize(kind detect.Kind, value string) string {
 	return norm
 }
 
-func (e *Engine) catalog(ctx context.Context) (message, error) {
+func (e *Engine) catalog(ctx context.Context, source Source) (message, error) {
 	list, err := e.v.List(ctx)
 	if err != nil {
 		return message{}, err
 	}
-	msg := message{metadata: indexMetadata(list), ignored: make(map[string]bool), saved: make(map[string]detect.Kind)}
+	msg := message{
+		source: source, metadata: indexMetadata(list), ignored: make(map[string]bool),
+		saved: make(map[string]detect.Kind), aliases: make(map[string]string),
+	}
 	msg.opts.Normalize = normalize
 	for _, m := range list {
 		if !m.DeletedAt.IsZero() {
@@ -107,14 +111,15 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 		if ignored {
 			msg.ignored[r.Value] = true
 		}
-		norm, normErr := token.Normalize(m.Type, r.Value)
+		forms, normErr := RegisteredValues(source, m.Type, r.Value)
 		if normErr != nil {
 			return message{}, normErr
 		}
-		kind := detect.Kind(m.Type)
-		msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: norm})
-		if norm != r.Value {
-			msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: r.Value})
+		msg.opts.Registered = append(msg.opts.Registered, forms...)
+		for _, form := range forms[1:] {
+			if source == ModelBound && strings.Trim(form.Normalized, "0123456789") == "" {
+				msg.aliases[form.Normalized] = r.Value
+			}
 		}
 		// Keep the wire type's normalization, but protect the actual stored
 		// bytes as a credential during both masking and restore inspection.

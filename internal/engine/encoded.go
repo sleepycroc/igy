@@ -106,5 +106,9 @@ func (msg message) value(f detect.Finding) string {
 	if value, ok := msg.encoded[vault.Span{Start: f.Start, End: f.End}]; ok {
 		return value
 	}
-	return msg.text[f.Start:f.End]
+	raw := msg.text[f.Start:f.End]
+	if original, ok := msg.aliases[raw]; ok && msg.saved[raw] == "" {
+		return original
+	}
+	return raw
 }
