@@ -72,6 +72,22 @@ type scan struct {
 // override specific formats, which override generic assignments. Within a
 // tier, prefer longer matches, then earlier matches, then discovery order.
 func Detect(text string, opts Options) []Finding {
+	s := collect(text, opts)
+	return s.resolve()
+}
+
+// Candidates returns all filtered matches before overlap ranking. Matches
+// may overlap or repeat; callers must not assume source order.
+func Candidates(text string, opts Options) []Finding {
+	s := collect(text, opts)
+	out := make([]Finding, len(s.matches))
+	for i, m := range s.matches {
+		out[i] = s.finding(m)
+	}
+	return out
+}
+
+func collect(text string, opts Options) scan {
 	s := scan{text: text, opts: opts}
 	s.keys()
 	s.personal()
@@ -80,7 +96,7 @@ func Detect(text string, opts Options) []Finding {
 	if strings.ContainsAny(text, "$%<") || strings.Contains(text, "⟦") {
 		s.exclude(referenceSpans(text), func(m candidate) bool { return m.Type == Key && m.rank == specific })
 	}
-	return s.resolve()
+	return s
 }
 
 // Heuristics must never suppress registered values. The regex returns
@@ -107,6 +123,14 @@ func (s *scan) add(kind Kind, pos span, rank priority) {
 	s.matches = append(s.matches, candidate{kind, pos, rank})
 }
 
+func (s *scan) finding(m candidate) Finding {
+	f := Finding{Type: m.Type, Start: m.Start, End: m.End, Registered: m.rank == registered}
+	if f.Type == Key {
+		s.describe(&f)
+	}
+	return f
+}
+
 func (s *scan) resolve() []Finding {
 	if len(s.matches) == 0 {
 		return nil
@@ -124,11 +148,7 @@ func (s *scan) resolve() []Finding {
 		for i := m.Start; i < m.End; i++ {
 			used[i] = true
 		}
-		f := Finding{Type: m.Type, Start: m.Start, End: m.End, Registered: m.rank == registered}
-		if f.Type == Key {
-			s.describe(&f)
-		}
-		result = append(result, f)
+		result = append(result, s.finding(m))
 	}
 	slices.SortFunc(result, func(a, b Finding) int { return cmp.Compare(a.Start, b.Start) })
 	return result

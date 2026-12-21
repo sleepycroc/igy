@@ -102,6 +102,25 @@ func TestDetectRegisteredValuesUseOriginalOffsets(t *testing.T) {
 	}
 }
 
+func TestCandidatesKeepOverlappingFormatsAndRegistrations(t *testing.T) {
+	t.Parallel()
+	const prefix, key, pw = "앞 ", "ghp_FAKE", "demoSecret"
+	const text = prefix + key + "+" + pw + "@example.invalid"
+	opts := detect.Options{Registered: []detect.Registered{{Type: detect.Password, Normalized: pw}}}
+	got := detect.Candidates(text, opts)
+	want := []detect.Finding{
+		{
+			Type: detect.Key, Start: len(prefix), End: len(prefix + key),
+			Provider: "github", ProviderEvidence: detect.Prefix, Purpose: "unknown", PurposeEvidence: detect.Unknown,
+			Status: detect.KeyStatus{Prefix: "ghp_", Truncated: true},
+		},
+		{Type: detect.Email, Start: len(prefix), End: len(text)},
+		{Type: detect.Password, Start: len(prefix + key + "+"), End: len(prefix + key + "+" + pw), Registered: true},
+	}
+	require.ElementsMatch(t, want, got)
+	require.Equal(t, []detect.Finding{want[0], want[2]}, detect.Detect(text, opts))
+}
+
 func TestDetectPriority(t *testing.T) {
 	t.Parallel()
 	const text = "TOKEN=fake@example.invalid"
