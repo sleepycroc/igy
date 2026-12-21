@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -84,6 +85,12 @@ func baseURL(raw, key string) (url.URL, error) {
 		u.User != nil || strings.ContainsAny(raw, "?#") {
 		return url.URL{}, fmt.Errorf("%w: %s must be an HTTP(S) base URL without credentials, query or fragment",
 			ErrInvalidConfig, key)
+	}
+	if port := u.Port(); port != "" {
+		n, portErr := strconv.ParseUint(port, 10, 16)
+		if portErr != nil || n == 0 {
+			return url.URL{}, fmt.Errorf("%w: %s port must be between 1 and 65535", ErrInvalidConfig, key)
+		}
 	}
 	return *u, nil
 }

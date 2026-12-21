@@ -37,7 +37,7 @@ func TestLoadReadsOverridesFromIGYHome(t *testing.T) {
 	file := "policy.allowed_paths = [" + strconv.Quote(home+"/a/../private") + `]
 [proxy]
 listen = "[::1]:9017"
-anthropic_base_url = "http://127.0.0.1:9001/anthropic"
+anthropic_base_url = "http://127.0.0.1:65535/anthropic"
 openai_base_url = "https://gateway.example/openai"
 `
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(file), 0o600))
@@ -47,7 +47,7 @@ openai_base_url = "https://gateway.example/openai"
 	require.NoError(t, err)
 	require.Equal(t, []string{filepath.Join(home, "private")}, cfg.Policy.AllowedPaths)
 	require.Equal(t, "[::1]:9017", cfg.Proxy.Listen.String())
-	require.Equal(t, "http://127.0.0.1:9001/anthropic", cfg.Proxy.AnthropicBaseURL.String())
+	require.Equal(t, "http://127.0.0.1:65535/anthropic", cfg.Proxy.AnthropicBaseURL.String())
 	require.Equal(t, "https://gateway.example/openai", cfg.Proxy.OpenAIBaseURL.String())
 }
 
@@ -74,6 +74,28 @@ func TestInvalidFileNeverReturnsPartialPolicy(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidConfig)
 			require.Zero(t, cfg)
 		})
+	}
+}
+
+func TestInvalidUpstreamPortRejectsConfig(t *testing.T) {
+	for _, key := range []string{"proxy.anthropic_base_url", "proxy.openai_base_url"} {
+		for _, port := range []string{"0", "65536"} {
+			t.Run(key+"/"+port, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("IGY_HOME", home)
+				raw := "https://127.0.0.1:" + port + "/private-prefix"
+				body := "policy.allowed_paths = [" + strconv.Quote(home) + "]\n" + key + " = " + strconv.Quote(raw)
+				require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(body), 0o600))
+
+				cfg, err := Load(t.Context())
+
+				require.ErrorIs(t, err, ErrInvalidConfig)
+				require.ErrorContains(t, err, key)
+				require.NotContains(t, err.Error(), raw)
+				require.NotContains(t, err.Error(), strconv.Quote(port))
+				require.Zero(t, cfg)
+			})
+		}
 	}
 }
 
