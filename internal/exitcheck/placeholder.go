@@ -13,21 +13,30 @@ import (
 // context. Empty assignments, variable references and prose containing xxx
 // are not credentials.
 const (
-	field    = `(?:[a-z0-9]+[_-])*(?:api[_-]?key|password|passwd|pw|token|secret|access[_-]?key)(?:[_-]\w+)?`
-	position = `\b(?:bearer[ \t]+|` + field + `["']?[ \t]*[:=][ \t]*)["']?`
-	template = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
+	passwordPart = `(?:password|passwd|pw)`
+	field        = `(?:[a-z0-9]+[_-])*(?:api[_-]?key|` + passwordPart + `|token|secret|access[_-]?key)(?:[_-]\w+)?`
+	flag         = `(?:^|\s)(?:--` + field + `|(?-i:-p))[ \t]+`
+	position     = `(?:` + flag + `|\bbearer[ \t]+|\b` + field + `["']?\s*[:=]\s*)["']?`
+	template     = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
 		`\b(?:sk-|ghp_|sk_live_|sk_test_)[a-z0-9_.-]*x{3,}\b)`
 	filler = `(?:x{3,}|changeme|placeholder|replace[_-]?me)\b`
 )
 
 var (
-	credential = regexp.MustCompile(`(?i)` + position + `(` + filler + `|` + template + `)|` +
-		`(` + template + `)|^\s*(x{3,})\s*$`)
-	password     = regexp.MustCompile(`(?:^|[_<-])(?:password|passwd|pw)\b`)
+	standalone   = regexp.MustCompile(`(?i)^\s*(x{3,})\s*$`)
+	reference    = regexp.MustCompile(`\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`)
+	credential   = regexp.MustCompile(`(?i)` + position + `(` + filler + `|` + template + `)|(` + template + `)`)
+	password     = regexp.MustCompile(`(?:^|[_<-])` + passwordPart + `(?:[_-]|\b)`)
 	providerName = regexp.MustCompile(`(?i)(?:^|[_-])(openai|anthropic|github|stripe|google|aws|slack|gitlab|npm)[_-]`)
 )
 
 func (c Checker) placeholder(ctx context.Context, text string) *Block {
+	// Hide variable names without shifting the byte offsets of later matches.
+	if strings.Contains(text, "$") {
+		text = reference.ReplaceAllStringFunc(text, func(ref string) string {
+			return strings.Repeat("$", len(ref))
+		})
+	}
 	m := credential.FindStringSubmatchIndex(text)
 	if m == nil {
 		return nil
@@ -41,7 +50,7 @@ func (c Checker) placeholder(ctx context.Context, text string) *Block {
 	}
 	hint := strings.ToLower(text[m[0]:end])
 	kind := token.KEY
-	if password.MatchString(hint) {
+	if strings.HasPrefix(strings.TrimSpace(hint), "-p") || password.MatchString(hint) {
 		kind = token.PW
 	}
 	b := c.suggest(ctx, kind, provider(hint))

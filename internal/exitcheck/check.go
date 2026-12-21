@@ -70,6 +70,12 @@ type Result struct {
 // Check returns a zero Result on every refusal. Check the gaps separately so
 // labels and restored plaintext are never interpreted as placeholders.
 func (c Checker) Check(ctx context.Context, dst Destination, text string) (Result, *Block) {
+	// A token boundary does not start a new field.
+	if m := standalone.FindStringSubmatchIndex(text); m != nil {
+		b := c.suggest(ctx, token.KEY, "")
+		b.Start, b.End = m[2], m[3]
+		return Result{}, b
+	}
 	spans := token.Scan(text)
 	values := make([]Value, len(spans))
 	offset := 0
