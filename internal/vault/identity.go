@@ -1,0 +1,73 @@
+package vault
+
+import (
+	"context"
+	"database/sql"
+	"encoding/binary"
+	"errors"
+
+	"github.com/sleepycroc/igy/internal/token"
+)
+
+// Each alias carries the keyed window data needed after deletion. A typed
+// digest identifies a classification; scan confirms the bytes without it.
+type alias struct {
+	digest, fingerprint, scan []byte
+	size                      int
+}
+
+func (v *Vault) alias(domain, value string) alias {
+	return alias{
+		digest: v.digest(domain, value), size: len(value),
+		fingerprint: binary.LittleEndian.AppendUint64(nil, v.fingerprint(value)),
+		scan:        v.digest("deny", value),
+	}
+}
+
+type identity struct {
+	forms        [][]byte
+	typed, exact alias
+	password     bool
+}
+
+func (v *Vault) identify(kind token.Type, value string) (identity, error) {
+	norm, err := normalized(kind, value)
+	if err != nil {
+		return identity{}, err
+	}
+	id := identity{typed: v.alias(string(kind), norm), exact: v.alias("exact", value), password: kind == token.PW}
+	for _, candidate := range kinds {
+		if form, ok := strictForm(candidate, value); ok {
+			id.forms = append(id.forms, v.digest(string(candidate), form))
+		}
+	}
+	return id, nil
+}
+
+// Passwords may reuse an entry of any type only if its ciphertext restores
+// the exact input. An alternate spelling reserved by KEY is not that proof.
+func (id identity) lookup(ctx context.Context, tx *sql.Tx) (string, error) {
+	var handle string
+	var err error
+	if id.password {
+		err = tx.QueryRowContext(ctx, `SELECT token FROM entries WHERE exact=? AND deleted IS NULL`,
+			id.exact.digest).Scan(&handle)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT token FROM aliases WHERE digest IN (?1,?2)
+			ORDER BY digest=?1 DESC LIMIT 1`, id.exact.digest, id.typed.digest).Scan(&handle)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrUnknown
+	}
+	return handle, err
+}
+
+// Only accepted identities are reserved, not speculative fallback forms.
+// A later classification must never steal an existing reservation.
+func (id identity) reserve(ctx context.Context, tx *sql.Tx, handle string) error {
+	a, b := id.typed, id.exact
+	_, err := tx.ExecContext(ctx, `INSERT INTO aliases(digest,token,size,fingerprint,scan)
+		VALUES (?,?,?,?,?),(?,?,?,?,?) ON CONFLICT(digest) DO NOTHING`,
+		a.digest, handle, a.size, a.fingerprint, a.scan, b.digest, handle, b.size, b.fingerprint, b.scan)
+	return err
+}
