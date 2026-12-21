@@ -1,6 +1,8 @@
 package proxy_test
 
 import (
+	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"strings"
 	"testing"
@@ -54,19 +56,51 @@ func TestSameRequestSpellingCoversNumbers(t *testing.T) {
 	}
 }
 
-// Review 9 Z3: saved values made of structure never match the structure of
-// a document; only bytes that are data in the request can form a match.
+// Review 9 Z3 and review 10 R10-3: a saved value made only of structure
+// never forms from bytes igy writes and never causes a replacement. A
+// document without it is forwarded unchanged; one holding it at any layer
+// gets f7a8f05's outcome, here a refusal.
 func TestStructureNeverFormsSavedValues(t *testing.T) {
-	for _, saved := range []string{`["`, `:"`, `"`, `[`, `{}`, `,`, `]`, ` `, `":`} {
+	docs := []string{
+		`[42]`, `{"v":42}`, `{"a":{},"n":[1, 2],"s":"x"}`, `[{"k":"v"},[3]]`, `[42,""]`, `{"":42}`,
+		`{"v":"[42,\"\"]"}`,
+	}
+	for _, saved := range []string{`["`, `:"`, `"`, `[`, `{}`, `,`, `]`, ` `, `":`, `""`} {
 		for _, path := range []string{anth, chat, resp} {
 			t.Run(path+saved, func(t *testing.T) {
 				f := setup(t)
 				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: saved})
 				require.NoError(t, err)
-				for _, doc := range []string{`[42]`, `{"v":42}`, `{"a":{},"n":[1, 2],"s":"x"}`, `[{"k":"v"},[3]]`} {
-					require.Equal(t, doc, forwarded(t, f, path, doc))
+				for _, doc := range docs {
+					if !inLayers(doc, saved) {
+						require.Equal(t, doc, forwarded(t, f, path, doc))
+						continue
+					}
+					body, marshalErr := json.Marshal(map[string]any{"model": "fake", "input": doc, "messages": []any{
+						map[string]any{"role": "user", "content": doc},
+					}})
+					require.NoError(t, marshalErr)
+					f.refused(exchange{mode: proxy.Restore, path: path, body: string(body)})
 				}
 			})
+		}
+	}
+}
+
+// inLayers reports whether s occurs in a document's source or in the source
+// of any document serialized inside it.
+func inLayers(doc, s string) bool {
+	if strings.Contains(doc, s) {
+		return true
+	}
+	d := jsontext.NewDecoder(strings.NewReader(doc), jsontext.AllowDuplicateNames(true))
+	for {
+		tok, err := d.ReadToken()
+		if err != nil {
+			return false
+		}
+		if tok.Kind() == jsontext.KindString && inLayers(tok.String(), s) {
+			return true
 		}
 	}
 }
@@ -92,20 +126,66 @@ func TestUnchangedDocumentBytes(t *testing.T) {
 	}
 }
 
-// Found in this round's own pass: a saved value whose stored bytes are a
-// JSON escape spelling must not reach the model as those bytes, number
-// sibling or not; the member is re-encoded the way the text path does.
+// Round 10's own pass and review 10 R10-1: a saved value whose stored bytes
+// are a JSON escape spelling never reaches the model as those bytes, at any
+// nesting depth, as a value or a name, number sibling or not.
 func TestEscapeSpelledSavedValueNeverForwarded(t *testing.T) {
 	for _, saved := range []string{`fake\u0041Breeze`, `fake\/Breeze`, `fake\nBreeze`} {
-		for _, doc := range []string{`{"t":"%s","n":1}`, `{"t":"%s"}`} {
-			for _, path := range []string{anth, chat, resp} {
-				t.Run(path+saved+doc, func(t *testing.T) {
-					f := setup(t)
-					_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: saved})
-					require.NoError(t, err)
-					require.NotContains(t, forwarded(t, f, path, fmt.Sprintf(doc, saved)), saved)
-				})
+		for _, inner := range []string{`{"t":"%s","n":1}`, `{"t":"%s"}`, `[1,"%s"]`, `{"%s":1}`} {
+			doc := fmt.Sprintf(inner, saved)
+			for depth := 1; depth <= 4; depth++ {
+				for _, path := range []string{anth, chat, resp} {
+					t.Run(fmt.Sprint(path, saved, inner, depth), func(t *testing.T) {
+						f := setup(t)
+						_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: saved})
+						require.NoError(t, err)
+						require.False(t, inLayers(forwarded(t, f, path, doc), saved))
+					})
+				}
+				quoted, err := jsontext.AppendQuote(nil, doc)
+				require.NoError(t, err)
+				doc = `{"v":` + string(quoted) + `}`
 			}
 		}
 	}
+	t.Run("saved escaped digits one layer up", func(t *testing.T) {
+		f := setup(t)
+		_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: `\u0034\u0032`})
+		require.NoError(t, err)
+		var got struct{ V string }
+		sent := forwarded(t, f, resp, `{"v":"[\u0034\u0032]"}`)
+		require.NoError(t, json.Unmarshal([]byte(sent), &got))
+		require.Equal(t, "[42]", got.V)
+		require.False(t, inLayers(sent, `\u0034\u0032`))
+	})
+}
+
+// Review 10 R10-2: masking never makes two distinct names of one object
+// equal, at any depth or in pass 2; the request is refused as f7a8f05 does.
+// Names the caller already repeated stay as sent.
+func TestMaskingNeverMergesNames(t *testing.T) {
+	cases := []struct{ saved, doc string }{
+		{"fakeBreeze", `{"v": "{\"fakeBreeze\": 1, \"%66akeBreeze\": 2}"}`},
+		{"fakeBreeze", `{"a":"{\"v\":\"{\\\"fakeBreeze\\\":1,\\\"%66akeBreeze\\\":2}\"}"}`},
+		{"42", `{"[42]":1,"[\"42\"]":2}`},
+		{"42", `{"v":"{\"[42]\":1,\"[\\\"42\\\"]\":2}"}`},
+	}
+	for _, c := range cases {
+		for _, path := range []string{anth, chat, resp} {
+			t.Run(path+c.doc, func(t *testing.T) {
+				f := setup(t)
+				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: c.saved})
+				require.NoError(t, err)
+				body, err := json.Marshal(map[string]any{"model": "fake", "input": c.doc, "messages": []any{
+					map[string]any{"role": "user", "content": c.doc},
+				}})
+				require.NoError(t, err)
+				f.refused(exchange{mode: proxy.Restore, path: path, body: string(body)})
+			})
+		}
+	}
+	f := setup(t)
+	h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "fakeBreeze"})
+	require.NoError(t, err)
+	require.Equal(t, `{"`+h+`":1,"`+h+`":2,"n":3}`, forwarded(t, f, resp, `{"fakeBreeze":1,"fakeBreeze":2,"n":3}`))
 }

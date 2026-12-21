@@ -81,9 +81,9 @@ func (g docGen) document(depth int) string {
 
 // (a) With no matching saved value every generated document, serialized or
 // native, reaches the provider byte-identical. (b) A saved value made only
-// of JSON punctuation changes nothing in a document holding numbers unless
-// the request has it as data. A document without numbers keeps f7a8f05's
-// text-path result, which golden parity pins.
+// of JSON punctuation changes nothing in a document holding numbers when it
+// occurs in none of the document's layers. A document holding it gets
+// f7a8f05's outcome, which TestDocumentDepthParity checks.
 func TestUnchangedRequestsProperty(t *testing.T) {
 	g := docGen{rand.New(rand.NewPCG(49, 10))}
 	punctuation := []string{"", "[", `["`, "{}", ",", `"`, `":`, "]"}
@@ -108,38 +108,15 @@ func TestUnchangedRequestsProperty(t *testing.T) {
 }
 
 // documentsWithout draws n documents; with a saved value, only documents
-// holding numbers and not holding the value as data.
+// holding numbers and not holding the value in any layer.
 func (g docGen) documentsWithout(saved string, n int) []string {
 	docs := make([]string, 0, n)
 	for len(docs) < n {
-		if doc := g.document(0); saved == "" || hasNumber(doc) && !inData(doc, saved) {
+		if doc := g.document(0); saved == "" || hasNumber(doc) && !inLayers(doc, saved) {
 			docs = append(docs, doc)
 		}
 	}
 	return docs
-}
-
-// inData reports whether s occurs inside any string or name of the
-// document, at any nesting depth, raw or decoded. Repeated names count.
-func inData(doc, s string) bool {
-	d := jsontext.NewDecoder(strings.NewReader(doc), jsontext.AllowDuplicateNames(true))
-	for {
-		tok, err := d.ReadToken()
-		if err != nil {
-			return false
-		}
-		if tok.Kind() != '"' {
-			continue
-		}
-		text := tok.String()
-		raw, quoteErr := jsontext.AppendQuote(nil, text)
-		if quoteErr != nil || strings.Contains(text, s) || strings.Contains(string(raw[1:len(raw)-1]), s) || inData(text, s) {
-			return true
-		}
-		if strings.ContainsAny(s, `"\`) && strings.Contains(doc, `\`) {
-			return true
-		}
-	}
 }
 
 func hasNumber(doc string) bool {

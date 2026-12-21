@@ -47,10 +47,13 @@ func (e *controlError) Error() string { return "saved value in request field " +
 // numberIndex maps complete JSON number literals to saved handles. It is a
 // read-only view of the store: numbers are never detected or registered.
 type numberIndex struct {
-	owner   func(string) string
-	load    func() (func(string) string, error)
-	saved   func() (*matcher, error)
-	pending map[string]bool
+	owner func(string) string
+	load  func() (func(string) string, error)
+	saved func() (*matcher, error)
+	// pending maps each masked numeric document to its source; unmasked
+	// lists the numbers of documents that took the text path.
+	pending  map[string]string
+	unmasked []string
 }
 
 func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
@@ -60,7 +63,7 @@ func (x *exchange) numberIndex(ctx context.Context) (*numberIndex, error) {
 		return nil, err
 	}
 	return &numberIndex{
-		owner: owner, load: load, pending: make(map[string]bool),
+		owner: owner, load: load, pending: make(map[string]string),
 		saved: func() (*matcher, error) { return x.savedMatcher(ctx) },
 	}, nil
 }
@@ -79,6 +82,11 @@ func (n *numberIndex) numberPass(body any) (any, error) {
 		return nil, err
 	}
 	n.owner = owner
+	for _, literal := range n.unmasked {
+		if n.lookup(literal) != "" {
+			return nil, errWire
+		}
+	}
 	if root := obj(body); root != nil {
 		if err = n.unwrapControls(root); err != nil {
 			return nil, err
@@ -114,7 +122,8 @@ func (n *numberIndex) numbers(v any) (any, error) {
 
 // documentNumbers is pass 2: saved numbers in a remembered document become
 // quoted handles, including in nested serialized members; notices appended
-// after the document are kept. Any other string is untouched.
+// after the document are kept. A result whose shape differs from the source
+// (two names made equal, say) is refused. Any other string is untouched.
 func (n *numberIndex) documentNumbers(s string) (string, error) {
 	doc := ""
 	for candidate := range n.pending {
@@ -129,7 +138,11 @@ func (n *numberIndex) documentNumbers(s string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return apply(doc, edits) + s[len(doc):], nil
+	result := apply(doc, edits)
+	if shapeOf(n.pending[doc]) != shapeOf(result) {
+		return "", errWire
+	}
+	return result + s[len(doc):], nil
 }
 
 func (n *numberIndex) numberEdits(doc string) ([]edit, error) {
@@ -149,11 +162,18 @@ func (n *numberIndex) numberEdits(doc string) ([]edit, error) {
 				edits = append(edits, edit{quoted, v.start, v.end})
 			}
 		case jsontext.KindString:
-			content, unquoteErr := jsontext.AppendUnquote(nil, v.raw)
-			if unquoteErr != nil || !numericDocument(string(content)) {
+			content, offsets, unquoteErr := unquote(v.raw)
+			if unquoteErr != nil {
+				return nil, unquoteErr
+			}
+			if !numericDocument(content) {
 				continue
 			}
-			more, withinErr := within(v.raw, v.start, n.numberEdits)
+			inner, innerErr := n.numberEdits(content)
+			if innerErr != nil {
+				return nil, innerErr
+			}
+			more, withinErr := within(v.start, offsets, inner)
 			if withinErr != nil {
 				return nil, withinErr
 			}

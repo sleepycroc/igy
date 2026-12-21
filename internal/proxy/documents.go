@@ -115,25 +115,19 @@ func scalarsOf(doc string) ([]scalar, error) {
 }
 
 // within maps edits made to a string token's decoded content back onto the
-// token's source at offset base, escaping each replacement once more. Every
-// other source byte, including its escape spelling, is kept.
-func within(raw string, base int, inner func(string) ([]edit, error)) ([]edit, error) {
-	content, offsets, err := unquote(raw)
-	if err != nil {
-		return nil, err
-	}
-	edits, err := inner(content)
-	if err != nil {
-		return nil, err
-	}
+// token's source at offset base, through the offsets unquote returned,
+// escaping each replacement once more. Every other source byte, including
+// its escape spelling, is kept.
+func within(base int, offsets []int, edits []edit) ([]edit, error) {
+	mapped := make([]edit, len(edits))
 	for i, e := range edits {
-		quoted, quoteErr := quote(e.text)
-		if quoteErr != nil {
-			return nil, quoteErr
+		quoted, err := quote(e.text)
+		if err != nil {
+			return nil, err
 		}
-		edits[i] = edit{quoted[1 : len(quoted)-1], base + offsets[e.start], base + offsets[e.end]}
+		mapped[i] = edit{quoted[1 : len(quoted)-1], base + offsets[e.start], base + offsets[e.end]}
 	}
-	return edits, nil
+	return mapped, nil
 }
 
 // unquote decodes a JSON string token and maps every decoded byte offset,
