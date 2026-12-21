@@ -7,6 +7,8 @@
 // Replace the entire union once, selecting deleted > KEY > PW > personal.
 // Each deleted window produces a notice. An ignore must cover the whole
 // component and cannot exempt a distinct, unignored credential inside it.
+// A credential field always requires masking and raises the occurrence to
+// at least password policy, independent of the original wire type.
 //
 // Existing vault handles are immutable, even if their stored value acquires
 // a stricter classification later. Restore checks the wire policy and then

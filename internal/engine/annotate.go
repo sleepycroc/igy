@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
+	"github.com/sleepycroc/igy/internal/exitcheck"
 	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
 )
@@ -25,6 +26,7 @@ func (e *Engine) Annotate(ctx context.Context, session Session, text string) ([]
 		return nil, fmt.Errorf("list token metadata: %w", err)
 	}
 	metadata := indexMetadata(list)
+	positions := exitcheck.CredentialPositions(text)
 	lines := make([]string, 0, len(spans))
 	for _, s := range spans {
 		if s.Err != nil {
@@ -36,7 +38,9 @@ func (e *Engine) Annotate(ctx context.Context, session Session, text string) ([]
 			continue
 		}
 		handle := token.Format(s.Token)
-		line, infoErr := e.info(ctx, session, metadata[handle])
+		entry := metadata[handle]
+		entry.Type = stricter(entry.Type, positions[s.Start])
+		line, infoErr := e.info(ctx, session, entry)
 		if infoErr != nil {
 			return nil, fmt.Errorf("annotate token: %w", infoErr)
 		}

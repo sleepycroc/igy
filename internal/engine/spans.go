@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sleepycroc/igy/internal/detect"
+	"github.com/sleepycroc/igy/internal/exitcheck"
 	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
 )
@@ -33,6 +34,13 @@ func priority(kind detect.Kind) int {
 	return -1 // Deleted windows have no detector kind and override all live matches.
 }
 
+func stricter(original, evidence token.Type) token.Type {
+	if priority(detect.Kind(evidence)) > priority(detect.Kind(original)) {
+		return evidence
+	}
+	return original
+}
+
 func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	hits, err := e.v.ScanDeniedOccurrences(ctx, msg.text)
 	if err != nil {
@@ -43,6 +51,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		denied[d] = true
 	}
 	found := detect.Candidates(msg.text, msg.opts)
+	positions := exitcheck.CredentialPositions(msg.text)
 	all := make([]match, 0, len(hits)+len(found))
 	var handles []token.Span
 	if msg.source != "" {
@@ -59,6 +68,10 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		m, classifyErr := e.classify(ctx, msg, f)
 		if classifyErr != nil {
 			return nil, classifyErr
+		}
+		if kind, credential := positions[f.Start]; credential {
+			m.Type = detect.Kind(stricter(token.Type(m.Type), kind))
+			m.required = true
 		}
 		if m.denials != 0 {
 			denied[window] = true

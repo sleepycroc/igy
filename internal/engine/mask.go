@@ -140,6 +140,7 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	}
 	f := m.Finding
 	if metadata, ok := msg.metadata[handle]; ok {
+		metadata.Type = stricter(metadata.Type, kind)
 		f = describeEntry(metadata, value)
 		f.Status = m.Status
 	} else {
