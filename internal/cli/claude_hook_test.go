@@ -142,6 +142,52 @@ func TestClaudePreToolDeniesWithoutRestoring(t *testing.T) {
 	}
 }
 
+func TestClaudeEditChecksCredentialContextOfTheWholeOperation(t *testing.T) {
+	claudeEnv(t)
+	igy(t, "", "init")
+	const name = "FauxPersonExampleLongNameOnly"
+	handle := igy(t, name, "add", "--type", "NAME")
+	// A neutral path: t.TempDir() embeds the test name, which holds "cred".
+	const src = "/nonexistent/igy-edit/src.go"
+	edit := func(old, replacement string) claudeReply {
+		p := sample(t, "PreToolUse")
+		p["tool_name"] = "Edit"
+		p["tool_input"] = map[string]any{"file_path": src, "old_string": old, "new_string": replacement}
+		return replay(t, "PreToolUse", p)
+	}
+	for _, denied := range []claudeReply{
+		edit(`password = "placeholder"`, `"`+handle+`"`),
+		edit(`"placeholder"`, `secret = "`+handle+`"`),
+	} {
+		require.Equal(t, "deny", denied.Specific.Decision)
+		require.Nil(t, denied.Specific.Input)
+		require.NotContains(t, denied.Specific.Reason+denied.System, name)
+	}
+	allowed := edit(`greeting = "placeholder"`, `"`+handle+`"`)
+	require.Empty(t, allowed.Specific.Decision, allowed.Specific.Reason)
+	require.Equal(t, `greeting = "placeholder"`, allowed.Specific.Input["old_string"])
+	require.Equal(t, `"`+name+`"`, allowed.Specific.Input["new_string"])
+}
+
+func TestClaudeUnsupportedToolDeniesEscapedTokens(t *testing.T) {
+	claudeEnv(t)
+	igy(t, "", "init")
+	handle := igy(t, fakeClaudeKey, "add", "--type", "KEY")
+	escaped := strings.NewReplacer("⟦", `\u27e6`, "⟧", `\u27e7`).Replace(handle)
+	for _, input := range []string{
+		`{"url":"https://example.invalid/` + escaped + `"}`,
+		`{"args":{"nested":["` + escaped + `"]}}`,
+		`{"arguments":"{\"q\":\"` + strings.ReplaceAll(escaped, `\`, `\\`) + `\"}"}`,
+	} {
+		raw := `{"hook_event_name":"PreToolUse","session_id":"s","tool_use_id":"u",` +
+			`"tool_name":"mcp__fake__fetch","tool_input":` + input + `}`
+		var r claudeReply
+		require.NoError(t, json.Unmarshal([]byte(igy(t, raw, "hook", "claude", "PreToolUse")), &r))
+		require.Equal(t, "deny", r.Specific.Decision, input)
+		require.Nil(t, r.Specific.Input)
+	}
+}
+
 func TestClaudePostToolWithholdsResultWhenMaskingFails(t *testing.T) {
 	claudeEnv(t)
 	igy(t, "", "init")

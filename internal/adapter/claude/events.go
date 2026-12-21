@@ -5,10 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/sleepycroc/igy/internal/adapter"
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/exitcheck"
+	"github.com/sleepycroc/igy/internal/token"
 )
 
 type payload struct {
@@ -62,25 +64,31 @@ func prompt(p payload) (adapter.Request, error) {
 }
 
 func preTool(p payload) (adapter.Request, error) {
+	op, err := operation(p.Input)
+	if err != nil {
+		return adapter.Request{}, errPayload
+	}
 	field, ok := restorable[p.Tool]
 	if !ok {
-		raw, err := json.Marshal(p.Input)
-		if err != nil {
-			return adapter.Request{}, err
+		// Any handle, in any encoded layer, denies a tool igy cannot rewrite.
+		for view := range exitcheck.DecodedViews(op) {
+			if len(token.Scan(view)) != 0 {
+				return adapter.Request{}, errUnrestorable
+			}
 		}
 		apply := func(s *specific, text string) error {
-			if text != string(raw) {
+			if text != op {
 				return errUnrestorable
 			}
 			return nil
 		}
 		return adapter.Request{
-			Session: p.Session, CallID: p.CallID, Text: string(raw),
+			Session: p.Session, CallID: p.CallID, Text: op,
 			Destination: exitcheck.ExternalSend(p.Tool), Encode: encoder(p, apply),
 		}, nil
 	}
 	var text string
-	if err := json.Unmarshal(p.Input[field], &text); err != nil {
+	if err = json.Unmarshal(p.Input[field], &text); err != nil {
 		return adapter.Request{}, errPayload
 	}
 	dst, err := destination(p)
@@ -97,8 +105,27 @@ func preTool(p payload) (adapter.Request, error) {
 		return marshalErr
 	}
 	return adapter.Request{
-		Session: p.Session, CallID: p.CallID, Text: text, Destination: dst, Encode: encoder(p, apply),
+		Session: p.Session, CallID: p.CallID, Text: text, Operation: op,
+		Destination: dst, Encode: encoder(p, apply),
 	}, nil
+}
+
+// operation re-encodes the decoded input without HTML escaping, so the policy
+// sees every field (decision 49) and escaped delimiters as literal handles.
+func operation(input map[string]json.RawMessage) (string, error) {
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return "", err
+	}
+	var value any
+	if err = json.Unmarshal(raw, &value); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	err = enc.Encode(value)
+	return strings.TrimSuffix(b.String(), "\n"), err
 }
 
 // destination binds file tools to the resolved write target, so a symlink

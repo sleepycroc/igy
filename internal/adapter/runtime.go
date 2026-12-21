@@ -47,8 +47,18 @@ func (r *Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte,
 var errInvalidEvent = errors.New("invalid hook event")
 
 func (r *Runtime) restore(ctx context.Context, event Event, req Request) ([]byte, error) {
-	if r.Profile.Restore != Hook || req.Destination == nil {
+	if r.Profile.Restore != Hook || req.Destination == nil || event.Block == nil {
 		return nil, errInvalidEvent
+	}
+	if req.Operation != "" {
+		// Credential context elsewhere in the call applies to Text too.
+		whole, err := r.Engine.Restore(ctx, req.Session, req.Destination, req.Operation)
+		if err != nil {
+			return nil, err
+		}
+		if whole.Block != nil {
+			return event.Block(strings.Join(whole.Notices, "\n")), nil
+		}
 	}
 	result, err := r.Engine.Restore(ctx, req.Session, req.Destination, req.Text)
 	if err != nil {
@@ -56,9 +66,6 @@ func (r *Runtime) restore(ctx context.Context, event Event, req Request) ([]byte
 	}
 	notice := strings.Join(result.Notices, "\n")
 	if result.Block != nil {
-		if event.Block == nil {
-			return nil, errInvalidEvent
-		}
 		return event.Block(notice), nil
 	}
 	if notice == "" {

@@ -119,11 +119,13 @@ type Event struct {
 // Request carries the harness session, tool call identifier and decoded text.
 // Encode can close over the parsed envelope to preserve unrelated fields.
 // Bind Destination to the actual target; use ExternalSend for unknown tools.
+// Operation, when set, is the whole tool input (decoded, re-encoded JSON):
+// pre-tool policy checks it all (decision 49) before restoring only Text.
 type Request struct {
-	Destination  exitcheck.Destination
-	Encode       func(Response) ([]byte, error)
-	Session      engine.Session
-	CallID, Text string
+	Destination             exitcheck.Destination
+	Encode                  func(Response) ([]byte, error)
+	Session                 engine.Session
+	CallID, Text, Operation string
 }
 
 // Response separates optional replacement text from the two notice channels.
