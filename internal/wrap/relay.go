@@ -19,6 +19,7 @@ import (
 type relay struct {
 	runner *Runner
 	input  *os.File
+	stream *inputStream
 	master *os.File
 	stop   context.CancelCauseFunc
 }
@@ -42,9 +43,8 @@ func (r relay) readInput(ctx context.Context, wake *os.File) (err error) {
 	if r.input == nil {
 		return nil
 	}
-	stream := inputStream{runner: r.runner, dest: r.master}
-	defer func() { err = errors.Join(err, stream.finish()) }()
-	return pump(r.input, wake, false, func(data []byte) error { return stream.write(ctx, data) })
+	defer func() { err = errors.Join(err, r.stream.finish()) }()
+	return pump(r.input, wake, false, func(data []byte) error { return r.stream.write(ctx, data) })
 }
 
 func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal) (int, error) {
@@ -105,6 +105,7 @@ func pump(src, wake *os.File, drain bool, consume func([]byte) error) error {
 	}
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: int32(stop), Events: unix.POLLIN}}
 	var buf [8192]byte
+	defer clear(buf[:])
 	for {
 		_, err := unix.Poll(fds, -1)
 		switch {

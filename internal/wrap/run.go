@@ -53,15 +53,20 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	if err != nil {
 		return 0, err
 	}
-	if input != nil {
-		// TCSAFLUSH discards unread raw bytes in the same kernel operation
-		// that restores ECHO/ICANON. A separate drain would race new input.
-		defer func() { err = errors.Join(err, unix.IoctlSetTermios(int(input.Fd()), setModeFlushInput, original)) }()
-	}
+	// Cover the entire raw interval, including the deferred restoration.
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals, unix.SIGWINCH, unix.SIGHUP, unix.SIGINT, unix.SIGTERM, unix.SIGQUIT)
 	defer signal.Stop(signals)
+	stream := inputStream{runner: r, dest: master}
 	if input != nil {
+		if _, err = term.MakeRaw(int(input.Fd())); err != nil {
+			return 0, err
+		}
+		defer func() {
+			fd := int(input.Fd())
+			err = errors.Join(err, discardTail(fd, stream.phase != typing || stream.prefix != 0),
+				flushInput(fd), unix.IoctlSetTermios(fd, setMode, original))
+		}()
 		if err = pty.InheritSize(input, slave); err != nil {
 			return 0, err
 		}
@@ -71,7 +76,7 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	}
 	closeErr := slave.Close()
 	slave = nil
-	bridge := relay{runner: r, input: input, master: master, stop: stop}
+	bridge := relay{runner: r, input: input, stream: &stream, master: master, stop: stop}
 	code, err = bridge.serve(lifetime, cmd, signals)
 	if r.Hook != nil {
 		err = errors.Join(err, r.Hook.AfterExit(context.WithoutCancel(ctx), code))
@@ -84,7 +89,7 @@ func (r *Runner) prepare(ctx context.Context, cmd *exec.Cmd, slave *os.File) (*o
 		state, err := unix.IoctlGetTermios(int(f.Fd()), getMode)
 		if err == nil {
 			cmd.Stdin = slave
-			return enterRaw(f, slave, state)
+			return f, state, unix.IoctlSetTermios(int(slave.Fd()), setMode, state)
 		}
 		if !errors.Is(err, unix.ENOTTY) && !errors.Is(err, unix.ENODEV) {
 			return nil, nil, err
@@ -103,12 +108,4 @@ func (r *Runner) prepare(ctx context.Context, cmd *exec.Cmd, slave *os.File) (*o
 	clear(data)
 	cmd.Stdin = strings.NewReader(safe)
 	return nil, nil, err
-}
-
-func enterRaw(input, slave *os.File, state *unix.Termios) (*os.File, *unix.Termios, error) {
-	if err := unix.IoctlSetTermios(int(slave.Fd()), setMode, state); err != nil {
-		return nil, nil, err
-	}
-	_, err := term.MakeRaw(int(input.Fd()))
-	return input, state, err
 }

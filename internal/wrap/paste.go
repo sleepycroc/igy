@@ -117,8 +117,12 @@ func (s *inputStream) interrupt(b byte) error {
 }
 
 func (s *inputStream) finish() error {
+	clear(s.line[:cap(s.line)])
 	if s.phase == collecting {
 		return s.discard("incomplete paste discarded at session end")
 	}
+	// Mask or a notice writer may have panicked during closePaste.
+	clear(s.paste)
+	s.paste = nil
 	return nil
 }
