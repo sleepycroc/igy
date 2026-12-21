@@ -170,6 +170,23 @@ Scope that header to the local proxy and strip it before forwarding.
   A headless caller can supply the prompt; H5 alone does not authenticate a
   human for deletion. Correlation IDs are not authorization.
 
+## Decision: user input that hooks cannot rewrite (M3, #11)
+
+Decided by the project owner on 2026-12-21: a real value typed into the chat
+must become a token before it reaches the model **and** before the harness
+stores it. The proxy masks everything bound for the model on every harness.
+For storage:
+
+| Harness | Mechanism | Residual risk |
+|---|---|---|
+| omo | `input` hook rewrites the prompt (H1 yes) | live progress events, see above |
+| Claude Code | `igy run claude` wrapper masks pasted input and prompt arguments before the harness receives them; a scrubber rewrites leftover real values in the session JSONL right after hook events and at wrapper exit | characters typed one by one reach the harness before igy can act; they stay on disk until the scrubber runs |
+| Codex | same wrapper (`igy run codex`) and scrubber (rollout JSONL; SQLite stores where not locked, otherwise reported) | same as Claude Code; unscrubbable stores are listed by `igy status` |
+
+Blocking the prompt was rejected for Claude Code because the blocked prompt
+stays in the JSONL anyway. Implemented by #20 (wrapper) and #21 (scrubber),
+wired by the adapters.
+
 Probe design references: Claude Code Hooks reference and `claude --help`;
 OpenAI Codex Hooks reference and `codex exec --help`; installed omo
 `docs/extensions.md`, `docs/models.md` and `omo -p --help`. Results above
