@@ -41,9 +41,6 @@ func (x *exchange) notice(line string) {
 }
 
 func (x *exchange) chatMessage(ctx context.Context, choice, msg object) {
-	if s, ok := msg["content"].(string); ok {
-		msg["content"] = x.display(ctx, s)
-	}
 	// JSON and the assembled last SSE delta share this boundary. A parseable
 	// prefix does not make a filtered or truncated generation executable.
 	if x.mode == Restore && !normalFinish(choice) && (msg["tool_calls"] != nil || msg["function_call"] != nil) {
@@ -104,8 +101,7 @@ func completed(r object) bool {
 }
 
 func (x *exchange) output(ctx context.Context, item object, confirmed bool) object {
-	switch {
-	case x.mode == Restore && x.clientCall(item):
+	if x.mode == Restore && x.clientCall(item) {
 		if !completed(item) || (!confirmed && item["status"] != "completed") {
 			return assistant("msg_igy_"+str(item["id"]), "[igy] blocked: incomplete tool call. Retry the entire call.")
 		}
@@ -114,12 +110,6 @@ func (x *exchange) output(ctx context.Context, item object, confirmed bool) obje
 			return assistant("msg_igy_"+str(item["id"]), line)
 		}
 		x.notice(line)
-	case item["type"] == "message":
-		for _, v := range list(item["content"]) {
-			if part := obj(v); part["type"] == "output_text" {
-				part["text"] = x.display(ctx, str(part["text"]))
-			}
-		}
 	}
 	return item
 }

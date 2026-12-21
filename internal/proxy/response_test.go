@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sleepycroc/igy/internal/proxy"
+	"github.com/sleepycroc/igy/internal/token"
+	"github.com/sleepycroc/igy/internal/vault"
 )
 
 func events(data ...string) string { return "data: " + strings.Join(data, "\n\ndata: ") + "\n\n" }
@@ -134,19 +136,88 @@ func TestAllowedCallsRestoreOnlyAtOwningBoundary(t *testing.T) {
 	}
 }
 
+func TestAssistantTextKeepsSavedKey(t *testing.T) {
+	f := setup(t)
+	const value = "sk-proj-FAKEonlyGateIgy77777777777777"
+	key, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.KEY, Value: value, Label: "openai gate"})
+	require.NoError(t, err)
+	body := `{"messages":[{"role":"user","content":"Repeat ` + key + `"}]}`
+	text := "Your reference is " + key
+	item := strings.Replace(answerItem, "DONE", text, 1)
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		for _, x := range []exchange{
+			{path: anth, body: body, reply: `{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"` + text + `"}]}`},
+			{path: chat, body: body, reply: `{"choices":[{"index":3,"message":{"role":"assistant","content":"` + text + `"},"finish_reason":"stop"}]}`},
+			{path: resp, body: `{"input":"Repeat ` + key + `"}`, reply: `{"output":[` + item + `]}`},
+		} {
+			t.Run(string(mode)+x.path, func(t *testing.T) {
+				x.mode = mode
+				sent, got := f.post(x)
+				require.Contains(t, sent, "Repeat "+key)
+				require.NotContains(t, got, value)
+				require.NotContains(t, got, "[igy] restored:")
+				require.Equal(t, text, answerTexts(t, x.path, got)[1])
+			})
+		}
+	}
+}
+
 func TestAssistantTextWithSplitHandle(t *testing.T) {
 	f := setup(t)
+	first, last := "before "+f.pw[:5], f.pw[5:]+" after"
 	for path, template := range map[string]string{
 		anth: `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":%q}}`,
 		chat: `{"choices":[{"index":0,"delta":{"content":%q}}]}`,
 		resp: `{"type":"response.output_text.delta","output_index":0,"delta":%q}`,
 	} {
-		sse := events(fmt.Sprintf(template, "before "+f.pw[:5]), fmt.Sprintf(template, f.pw[5:]+" after"))
-		_, got := f.post(exchange{path: path, body: `{}`, reply: sse})
-		require.Contains(t, got, "before ")
-		require.Contains(t, got, fake+" after")
-		require.NotContains(t, got, "⟦")
-		require.NotContains(t, got, "⟧")
+		sse := events(fmt.Sprintf(template, first), fmt.Sprintf(template, last))
+		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+			t.Run(string(mode)+path, func(t *testing.T) {
+				_, got := f.post(exchange{path: path, mode: mode, body: `{}`, reply: sse})
+				require.NotContains(t, got, fake)
+				require.Contains(t, got, first)
+				require.Contains(t, got, last)
+			})
+		}
+	}
+}
+
+func TestAssistantTextEndsWithSplitHandleAndToolNotice(t *testing.T) {
+	f := setup(t)
+	fn := fmt.Sprintf(`{"name":"exec_command","arguments":%q}`, `{"cmd":"echo `+f.pw+`"}`)
+	sse := events(
+		`{"choices":[{"index":3,"delta":{"content":"See `+f.pw[:5]+`"}}]}`,
+		`{"choices":[{"index":3,"delta":{"content":"`+f.pw[5:]+`","tool_calls":[{"index":0,"function":`+fn+`}]},"finish_reason":"tool_calls"}]}`,
+		`[DONE]`)
+	_, got := f.post(exchange{path: chat, body: `{}`, reply: sse})
+	prose := strings.Join(streamTexts(t, chat, got), "")
+	require.Contains(t, prose, "See "+f.pw+"\n[igy] restored: "+f.pw)
+	require.NotContains(t, prose, fake)
+	require.Contains(t, got, "echo "+fake)
+}
+
+func TestAssistantTextInResponsesSnapshots(t *testing.T) {
+	f := setup(t)
+	item := strings.Replace(answerItem, "DONE", f.pw, 1)
+	sse := events(
+		`{"type":"response.output_text.done","output_index":0,"text":"`+f.pw+`"}`,
+		`{"type":"response.content_part.done","output_index":0,"part":{"type":"output_text","text":"`+f.pw+`"}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":`+item+`}`,
+		`{"type":"response.completed","response":{"output":[`+item+`]}}`)
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		_, got := f.post(exchange{path: resp, mode: mode, body: `{}`, reply: sse})
+		require.NotContains(t, got, fake)
+		require.Equal(t, 4, strings.Count(got, `"text":"`+f.pw+`"`))
+	}
+}
+
+func TestToolArgumentsRestoreSplitHandle(t *testing.T) {
+	f := setup(t)
+	for _, x := range functionCalls("exec_command", `{"cmd":"echo `+f.pw[:5], f.pw[5:]+`"}`)[3:] {
+		x.body = `{}`
+		_, got := f.post(x)
+		require.Contains(t, got, "echo "+fake)
+		require.Contains(t, got, "[igy] restored: "+f.pw)
 	}
 }
 

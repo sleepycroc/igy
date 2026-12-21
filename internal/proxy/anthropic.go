@@ -13,22 +13,20 @@ func (x *exchange) messagesResponse(ctx context.Context, body object) {
 	allowed := false
 	for i, b := range blocks {
 		m := obj(b)
-		switch m["type"] {
-		case "text":
-			m["text"] = x.display(ctx, str(m["text"]))
-		case "tool_use":
-			if x.mode == Restore && i == len(blocks)-1 && body["stop_reason"] == "max_tokens" {
-				blocks[i] = textBlock(truncatedCall)
-				continue
-			}
-			line, ok := x.check(ctx, m)
-			if !ok {
-				blocks[i] = textBlock(line)
-				continue
-			}
-			allowed = true
-			x.notice(line)
+		if m["type"] != "tool_use" {
+			continue
 		}
+		if x.mode == Restore && i == len(blocks)-1 && body["stop_reason"] == "max_tokens" {
+			blocks[i] = textBlock(truncatedCall)
+			continue
+		}
+		line, ok := x.check(ctx, m)
+		if !ok {
+			blocks[i] = textBlock(line)
+			continue
+		}
+		allowed = true
+		x.notice(line)
 	}
 	if !allowed && body["stop_reason"] == "tool_use" {
 		body["stop_reason"] = "end_turn"
@@ -63,11 +61,8 @@ func (s *stream) anthropic(ctx context.Context, m object) error {
 			call.block["input"] = str(call.block["input"]) + str(d["partial_json"])
 			return nil
 		}
-		if d["type"] == "text_delta" {
-			d["text"] = s.delta(ctx, idx.String(), str(d["text"]))
-		}
 	case "content_block_stop":
-		return s.stopBlock(ctx, m, idx)
+		return s.stopBlock(m, idx)
 	case "message_delta":
 		if reason := str(d["stop_reason"]); reason != "" {
 			if err := s.release(ctx, reason != "max_tokens"); err != nil {
@@ -83,18 +78,13 @@ func (s *stream) anthropic(ctx context.Context, m object) error {
 	return s.send(m)
 }
 
-func (s *stream) stopBlock(ctx context.Context, m object, idx json.Number) error {
+func (s *stream) stopBlock(m object, idx json.Number) error {
 	if call := s.trailing; call != nil {
 		if call.index != idx || call.closed {
 			return errWire
 		}
 		call.closed = true
 		return nil
-	}
-	if tail := s.tail(ctx, idx.String()); tail != "" {
-		if err := s.blockDelta(idx, object{"type": "text_delta", "text": tail}); err != nil {
-			return err
-		}
 	}
 	return s.send(m)
 }
@@ -108,15 +98,12 @@ func (s *stream) startBlock(ctx context.Context, m object, idx json.Number) erro
 	}
 	b := obj(m["content_block"])
 	s.next++
-	switch b["type"] {
-	case "tool_use":
+	if b["type"] == "tool_use" {
 		if s.mode == Restore {
 			s.trailing = &messageCall{index: idx, block: b}
 			return nil
 		}
 		s.allowed = true
-	case "text":
-		b["text"] = s.delta(ctx, idx.String(), str(b["text"]))
 	}
 	return s.send(m)
 }
@@ -176,12 +163,8 @@ func (s *stream) emitBlock(idx any, block, delta object) error {
 	if err := s.send(object{"type": "content_block_start", "index": idx, "content_block": block}); err != nil {
 		return err
 	}
-	if err := s.blockDelta(idx, delta); err != nil {
+	if err := s.send(object{"type": "content_block_delta", "index": idx, "delta": delta}); err != nil {
 		return err
 	}
 	return s.send(object{"type": "content_block_stop", "index": idx})
-}
-
-func (s *stream) blockDelta(idx any, delta object) error {
-	return s.send(object{"type": "content_block_delta", "index": idx, "delta": delta})
 }

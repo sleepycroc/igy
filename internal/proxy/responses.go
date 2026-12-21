@@ -37,19 +37,10 @@ func (s *stream) responseFrame(ctx context.Context, m object) error {
 		"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done",
 		"response.apply_patch_call_operation_diff.delta", "response.apply_patch_call_operation_diff.done":
 		return collectArguments(s.blocks[key], m)
-	case "response.output_text.delta":
-		m["delta"] = s.delta(ctx, key, str(m["delta"]))
-	case "response.output_text.done":
-		return s.finishText(ctx, key, m)
-	case "response.content_part.done":
-		if p := obj(m["part"]); p["type"] == "output_text" {
-			p["text"] = s.display(ctx, str(p["text"]))
-		}
 	case "response.output_item.done":
 		if s.clientCall(item) {
 			return s.completeItem(ctx, idx, item)
 		}
-		m["item"] = s.output(ctx, item, true)
 	default:
 		// Native tools may also report progress. Never leak a call's id or
 		// inputs while its verdict is pending.
@@ -67,21 +58,6 @@ func (s *stream) finishResponse(ctx context.Context, m object) error {
 	if err := s.snapshot(ctx, obj(m["response"]), m["type"] == "response.completed"); err != nil {
 		return err
 	}
-	return s.send(m)
-}
-
-func (s *stream) finishText(ctx context.Context, key string, m object) error {
-	if tail := s.tail(ctx, key); tail != "" {
-		s.resequence = true
-		extra := maps.Clone(m)
-		delete(extra, "text")
-		extra["type"] = "response.output_text.delta"
-		extra["delta"] = tail
-		if err := s.send(extra); err != nil {
-			return err
-		}
-	}
-	m["text"] = s.display(ctx, str(m["text"]))
 	return s.send(m)
 }
 
@@ -150,8 +126,6 @@ func (s *stream) snapshot(ctx context.Context, r object, success bool) error {
 		}
 		if checked := s.done[key]; checked != nil {
 			out[i] = checked
-		} else {
-			out[i] = s.output(ctx, obj(v), false)
 		}
 	}
 	if len(s.blocks) > 0 || len(s.waiting) > 0 {

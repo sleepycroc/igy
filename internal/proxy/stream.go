@@ -14,7 +14,6 @@ type stream struct {
 	*exchange
 	trailing   *messageCall
 	w          http.ResponseWriter
-	text       map[string]string
 	prose      map[string]bool
 	blocks     map[string]object
 	chats      map[string]map[int]object
@@ -30,7 +29,7 @@ type stream struct {
 
 func (x *exchange) stream(ctx context.Context, w http.ResponseWriter, r io.Reader) error {
 	s := stream{
-		exchange: x, w: w, text: make(map[string]string), blocks: make(map[string]object),
+		exchange: x, w: w, blocks: make(map[string]object),
 		prose: make(map[string]bool),
 		chats: make(map[string]map[int]object), done: make(map[string]object),
 		waiting: make(map[int][]object),
@@ -118,22 +117,4 @@ func (s *stream) numberEvent(m object) {
 		}
 	}
 	s.sequence++
-}
-
-// Only an unfinished handle needs lookahead. Ordinary prose is flushed
-// immediately, independently for every content block or choice.
-func (s *stream) delta(ctx context.Context, key, fragment string) string {
-	text := s.text[key] + fragment
-	delete(s.text, key)
-	if i := strings.LastIndex(text, "⟦"); i > strings.LastIndex(text, "⟧") {
-		s.text[key] = text[i:]
-		text = text[:i]
-	}
-	return s.display(ctx, text)
-}
-
-func (s *stream) tail(ctx context.Context, key string) string {
-	text := s.text[key]
-	delete(s.text, key)
-	return s.display(ctx, text)
 }
