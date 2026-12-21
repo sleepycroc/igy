@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/sleepycroc/igy/internal/config"
 	"github.com/sleepycroc/igy/internal/engine"
-	"github.com/sleepycroc/igy/internal/keystore"
 	"github.com/sleepycroc/igy/internal/scrub"
 	"github.com/sleepycroc/igy/internal/vault"
 )
@@ -49,7 +47,11 @@ func newScrubCommand() *cobra.Command {
 			if err != nil {
 				return errSetup
 			}
-			v, err := scrubVault(cmd.Context(), cfg.Paths.VaultDB)
+			h, err := vault.ReadHeader(cmd.Context(), cfg.Paths.VaultDB)
+			if err != nil {
+				return errSetup
+			}
+			v, err := openVault(cmd, cfg.Paths.VaultDB, h)
 			if err != nil {
 				return errSetup
 			}
@@ -93,22 +95,6 @@ func scrubHome(h string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, "."+h), nil
-}
-
-func scrubVault(ctx context.Context, path string) (*vault.Vault, error) {
-	h, err := vault.ReadHeader(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	r := keystore.Resolver{LookupEnv: os.LookupEnv}
-	if h.Params == nil {
-		r.Keyring = keystore.OSKeyring{Service: "igy:" + h.ID}
-	}
-	key, err := r.Resolve(ctx, h.Params)
-	if err != nil {
-		return nil, err
-	}
-	return (vault.Options{}).Open(ctx, path, key)
 }
 
 func writeScrubReport(w io.Writer, r scrub.Report) error {
