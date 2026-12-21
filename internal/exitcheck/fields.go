@@ -44,7 +44,7 @@ type Fields struct {
 // Decoding can introduce an indicator but cannot undo a literal match.
 func ScanFields(text string) Fields {
 	var fields Fields
-	for view := (sourceText{text: text}); ; {
+	for view := (sourceText{text: policyText(text)}); ; {
 		fields.observe(view)
 		next, ok := view.unescape()
 		if !ok {
@@ -53,6 +53,35 @@ func ScanFields(text string) Fields {
 		fields.recordPadding(next)
 		view = next
 	}
+}
+
+// Random IDs and their check characters can spell "pw", "sig", etc.
+// Neutralize only that suffix of validated handles. The type, label and
+// surrounding operation remain evidence, at their original byte offsets.
+func policyText(text string) string {
+	if !strings.Contains(text, "⟦") {
+		return text
+	}
+	var masked []byte
+	for _, span := range token.Scan(text) {
+		if span.Err != nil {
+			continue
+		}
+		if masked == nil {
+			masked = []byte(text)
+		}
+		start := span.Start + len("⟦:") + len(span.Token.Type())
+		if label := span.Token.Label(); label != "" {
+			start += len(label) + len("_")
+		}
+		for i := start; i < span.End-len("⟧"); i++ {
+			masked[i] = '0'
+		}
+	}
+	if masked == nil {
+		return text
+	}
+	return string(masked)
 }
 
 func (f *Fields) observe(view sourceText) {

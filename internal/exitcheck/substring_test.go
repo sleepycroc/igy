@@ -55,3 +55,21 @@ func TestEncodedFiller(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleMetadataRetainsCredentialPolicy(t *testing.T) {
+	t.Parallel()
+	for _, h := range []token.Token{
+		handle(t, token.EMAIL, "session"),
+		handle(t, token.KEY, ""),
+		handle(t, token.PW, ""),
+	} {
+		wire := token.Format(h)
+		c := exitcheck.Checker{Resolver: vault{h: exitcheck.Value("fake")}}
+		input := "앞 " + wire + " xxx"
+		got, b := c.Check(t.Context(), exitcheck.Command{}, input)
+		require.Zero(t, got)
+		require.NotNil(t, b)
+		require.Equal(t, exitcheck.Placeholder, b.Reason)
+		require.Equal(t, "xxx", input[b.Start:b.End])
+	}
+}
