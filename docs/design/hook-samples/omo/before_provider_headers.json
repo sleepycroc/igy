@@ -1,0 +1,7 @@
+{
+  "sessionId": "01a296bd-8b36-720f-bbfa-3924610ce66b",
+  "event": {
+    "type": "before_provider_headers",
+    "headers": {}
+  }
+}
