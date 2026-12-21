@@ -119,10 +119,23 @@ func prefix(line, text string) string {
 // Session claims govern only the human channel. Replay the model channel
 // from the ordered history even after a previous request claimed the notice.
 func (h *history) text(ctx context.Context, s string) (string, error) {
-	return maskText(s, func(raw string) (string, error) { return h.maskRaw(ctx, raw) })
+	// Raw, decoded and rewritten representations belong to one text, not
+	// separate user-visible events. Never share this cache across results.
+	scanned := make(map[string]string)
+	shown := make(map[string]bool)
+	return maskText(s, func(raw string) (string, error) {
+		if safe, ok := scanned[raw]; ok {
+			return safe, nil
+		}
+		safe, err := h.maskRaw(ctx, raw, shown)
+		if err == nil {
+			scanned[raw] = safe
+		}
+		return safe, err
+	})
 }
 
-func (h *history) maskRaw(ctx context.Context, s string) (string, error) {
+func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) (string, error) {
 	m, err := h.engine.Mask(ctx, "", engine.ModelBound, s)
 	if err != nil {
 		return "", err
@@ -153,9 +166,17 @@ func (h *history) maskRaw(ctx context.Context, s string) (string, error) {
 			return "", err
 		}
 	}
-	h.visible = append(h.visible, m.Notices...)
-	h.visible = append(h.visible, info...)
+	h.showNotices(append(m.Notices, info...), shown)
 	return m.Text, nil
+}
+
+func (h *history) showNotices(lines []string, shown map[string]bool) {
+	for _, line := range lines {
+		if !shown[line] || strings.HasPrefix(line, "[igy] blocked:") {
+			h.visible = append(h.visible, line)
+			shown[line] = true
+		}
+	}
 }
 
 // Member names can contain user data too. Never overwrite a different

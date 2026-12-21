@@ -39,6 +39,18 @@ func TestInvalidEnvelopesNeverForwarded(t *testing.T) {
 	}
 }
 
+func TestNoSessionNoticesOncePerResultText(t *testing.T) {
+	f := setup(t)
+	h := quotedPassword(t, f)
+	doc := fmt.Sprintf(`{"stdout":%q,"again":%q}`, quoted, quoted)
+	result := fmt.Sprintf(`{"type":"function_call_output","output":%q}`, doc)
+	_, reply := f.post(exchange{
+		path: resp, body: `{"input":[` + result + `,` + result + `]}`, reply: `{"output":[]}`,
+	})
+	require.Equal(t, 2, strings.Count(reply, "[igy] masked:"))
+	require.Equal(t, 2, strings.Count(reply, "[igy] token info: "+h))
+}
+
 const quoted = `fake"quoted-pass`
 
 func quotedPassword(t *testing.T, f *fixture) string {
