@@ -76,7 +76,7 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 	}
 	closeErr := slave.Close()
 	slave = nil
-	bridge := relay{runner: r, input: input, stream: &stream, master: master, stop: stop}
+	bridge := relay{input: input, stream: &stream, master: master, stop: stop}
 	code, err = bridge.serve(lifetime, cmd, signals)
 	if r.Hook != nil {
 		err = errors.Join(err, r.Hook.AfterExit(context.WithoutCancel(ctx), code))

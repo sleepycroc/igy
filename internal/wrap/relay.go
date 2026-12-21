@@ -17,7 +17,6 @@ import (
 )
 
 type relay struct {
-	runner *Runner
 	input  *os.File
 	stream *inputStream
 	master *os.File
@@ -34,7 +33,7 @@ func (r relay) worker(work func() error) {
 			r.stop(errWorkerPanic)
 		}
 	}()
-	if err := work(); err != nil {
+	if err := work(); err != nil && !errors.Is(err, errOutputStopped) {
 		r.stop(err)
 	}
 }
@@ -47,18 +46,38 @@ func (r relay) readInput(ctx context.Context, wake *os.File) (err error) {
 	return pump(r.input, wake, false, func(data []byte) error { return r.stream.write(ctx, data) })
 }
 
-func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal) (int, error) {
+func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal) (code int, err error) {
 	wake, wakeWriter, err := os.Pipe()
 	if err != nil {
 		killErr := cmd.Process.Kill()
 		return exitStatus(cmd.Wait(), errors.Join(err, killErr))
 	}
+	defer func() { err = errors.Join(err, wake.Close()) }()
+	outputCtx, stopOutput := context.WithCancel(ctx)
+	defer stopOutput()
+	local := *r.stream.runner
+	r.stream.runner = &local
+	for _, dest := range []*io.Writer{&local.Output, &local.Notices} {
+		restore, setupErr := watchTerminal(outputCtx, dest)
+		if setupErr != nil {
+			killErr := cmd.Process.Kill()
+			return exitStatus(cmd.Wait(), errors.Join(setupErr, killErr, wakeWriter.Close()))
+		}
+		defer func() { err = errors.Join(err, restore()) }()
+	}
 	var workers sync.WaitGroup
 	workers.Go(func() { r.worker(func() error { return r.readInput(ctx, wake) }) })
 	workers.Go(func() {
 		r.worker(func() error {
+			output := local.Output
 			return pump(r.master, wake, true, func(data []byte) error {
-				_, writeErr := r.runner.Output.Write(data)
+				_, writeErr := output.Write(data)
+				if errors.Is(writeErr, errOutputStopped) {
+					// Darwin can wait for the slave's output to drain on
+					// close. Keep reading even if the outer reader is gone.
+					output = io.Discard
+					return nil
+				}
 				return writeErr
 			})
 		})
@@ -74,13 +93,17 @@ func (r relay) serve(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signa
 				err = killErr
 			}
 		case sig := <-signals:
+			if sig == unix.SIGTERM || sig == unix.SIGHUP {
+				stopOutput()
+			}
 			if sendErr := r.forward(cmd.Process, sig); sendErr != nil && !errors.Is(sendErr, os.ErrProcessDone) {
 				r.stop(sendErr)
 			}
 		case waitErr := <-wait:
+			stopOutput()
 			closeErr := wakeWriter.Close()
 			workers.Wait()
-			bridgeErr := errors.Join(err, closeErr, wake.Close(), context.Cause(ctx))
+			bridgeErr := errors.Join(err, closeErr, context.Cause(ctx))
 			return exitStatus(waitErr, bridgeErr)
 		}
 	}
