@@ -161,6 +161,7 @@ func TestPlaceholderCandidates(t *testing.T) {
 		want []token.Token
 	}{
 		{"YOUR_API_KEY", keys},
+		{"  password:\n  YOUR_API_KEY", keys},
 		{"xxx", keys},
 		{"<api_key>", keys},
 		{"Authorization: Bearer xxx", keys},

@@ -1,6 +1,7 @@
 package exitcheck
 
 import (
+	"cmp"
 	"context"
 	"regexp"
 	"slices"
@@ -88,11 +89,22 @@ func oneEdit(raw, wire string) bool {
 	}
 }
 
-func (c Checker) checkGap(ctx context.Context, text string) *Block {
-	if m := asciiHandle.FindStringSubmatchIndex(text); m != nil {
+func (c inspection) checkGap(ctx context.Context, text string, offset int) []Block {
+	blocks := c.placeholders(ctx, text, offset)
+	for _, m := range asciiHandle.FindAllStringSubmatchIndex(text, -1) {
 		b := c.typo(ctx, "⟦"+strings.TrimSpace(text[m[2]:m[3]])+"⟧", "")
 		b.Start, b.End = m[0], m[1]
-		return b
+		blocks = append(blocks, *b)
 	}
-	return c.placeholder(ctx, text)
+	slices.SortFunc(blocks, func(a, b Block) int { return cmp.Compare(a.Start, b.Start) })
+	ordered := blocks[:0]
+	for _, b := range blocks {
+		b.Start += offset
+		b.End += offset
+		// A placeholder inside an ASCII handle is part of that spelling.
+		if len(ordered) == 0 || b.Start >= ordered[len(ordered)-1].End {
+			ordered = append(ordered, b)
+		}
+	}
+	return ordered
 }

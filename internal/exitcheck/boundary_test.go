@@ -12,6 +12,54 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
+func TestFirstRefusalUsesSourceOrder(t *testing.T) {
+	t.Parallel()
+	c := exitcheck.Checker{Resolver: vault{}}
+	const text = "앞 GITHUB_TOKEN=xxx [KEY:typo]"
+	result, first := c.Check(t.Context(), exitcheck.Command{}, text)
+	require.Zero(t, result)
+	require.NotNil(t, first)
+	require.Equal(t, exitcheck.Placeholder, first.Reason)
+	require.Equal(t, "xxx", text[first.Start:first.End])
+
+	input := text + " ⟦EMAIL:a4c2T⟧ YOUR_API_KEY [PW:typo] xxx"
+	got, blocks := c.CheckAll(t.Context(), exitcheck.Command{}, input)
+	require.Zero(t, got)
+	require.Len(t, blocks, 6)
+	require.Equal(t, *first, blocks[0])
+	for i, want := range []string{"xxx", "[KEY:typo]", "⟦EMAIL:a4c2T⟧", "YOUR_API_KEY", "[PW:typo]", "xxx"} {
+		require.Equal(t, want, input[blocks[i].Start:blocks[i].End])
+	}
+}
+
+func TestInspectionCanTightenButNeverRelaxWirePolicy(t *testing.T) {
+	t.Parallel()
+	email := handle(t, token.EMAIL, "")
+	key := handle(t, token.KEY, "")
+	dst := exitcheck.ExternalSend("mail")
+	policy := exitcheck.Policy{}
+	c := exitcheck.Checker{
+		Resolver: vault{email: exitcheck.Value("fake-nested"), key: exitcheck.Value("fake-direct")},
+		Policy:   policy,
+		Inspect: func(_ context.Context, value exitcheck.Value) *exitcheck.Block {
+			if value == "fake-nested" {
+				return policy.Check(dst, token.PW)
+			}
+			return nil
+		},
+	}
+	text := "앞 " + token.Format(email) + " " + token.Format(key)
+	result, blocks := c.CheckAll(t.Context(), dst, text)
+	require.Zero(t, result)
+	require.Len(t, blocks, 2)
+	for i, want := range []token.Token{email, key} {
+		b := blocks[i]
+		require.Equal(t, exitcheck.Denied, b.Reason)
+		require.Equal(t, want, b.Token)
+		require.Equal(t, token.Format(want), text[b.Start:b.End])
+	}
+}
+
 func TestBlockDiscardsEntireOperation(t *testing.T) {
 	t.Parallel()
 	email := handle(t, token.EMAIL, "")

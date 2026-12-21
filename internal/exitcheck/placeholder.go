@@ -8,19 +8,12 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
-// Generic fillers need a credential position (or an entire field of x's).
-// Explicit credential templates and masked key prefixes supply their own
-// context. Empty assignments, variable references and prose containing xxx
-// are not credentials.
+// Generic fillers use operation-wide evidence. Explicit templates and
+// masked provider prefixes also block on their own.
 const (
 	passwordPart = `(?:password|passwd|pw)`
 	field        = `(?:[a-z0-9]+[_-])*(?:api[_-]?key|` + passwordPart + `|token|secret|access[_-]?key)(?:[_-]\w+)?`
-	// Short options are command-specific. Do not let the field matcher
-	// restart after a hyphen and reinterpret an unlisted flag as an assignment.
-	flag       = `--(?:password|passwd|api-?key|token|secret|client-secret|access-key)(?:[ \t]+|=)`
-	assignment = field + `["']?\s*[:=]\s*`
-	position   = `(?:^|[^\w-])(?:` + flag + `|bearer[ \t]+|` + assignment + `)["']?`
-	template   = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
+	template     = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
 		`\b(?:sk-|ghp_|sk_live_|sk_test_)[a-z0-9_.-]*x{3,}\b)`
 	filler = `(?:x{3,}|changeme|placeholder|replace[_-]?me)\b`
 )
@@ -28,37 +21,59 @@ const (
 var (
 	standalone   = regexp.MustCompile(`(?i)^\s*(x{3,})\s*$`)
 	reference    = regexp.MustCompile(`\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`)
-	credential   = regexp.MustCompile(`(?i)` + position + `(` + filler + `|` + template + `)|(` + template + `)`)
-	password     = regexp.MustCompile(`(?:^|[^a-z0-9])` + passwordPart + `(?:[_-]|\b)`)
+	credential   = regexp.MustCompile(`(?i)(` + template + `)|` + filler)
+	password     = regexp.MustCompile(`pass|pw`)
 	providerName = regexp.MustCompile(`(?:^|[^a-z0-9])(openai|anthropic|github|stripe|google|aws|slack|gitlab|npm)[_-]`)
 )
 
-func (c Checker) placeholder(ctx context.Context, text string) *Block {
+func credentialKind(hint string) token.Type {
+	if password.MatchString(hint) {
+		return token.PW
+	}
+	return token.KEY
+}
+
+func (c inspection) placeholders(ctx context.Context, text string, offset int) []Block {
+	var blocks []Block
+	for view := (sourceText{text: text}); ; {
+		blocks = append(blocks, c.viewBlocks(ctx, view, offset)...)
+		next, ok := view.unescape()
+		if !ok {
+			return blocks
+		}
+		view = next
+	}
+}
+
+func (c inspection) viewBlocks(ctx context.Context, view sourceText, offset int) []Block {
+	text := view.text
 	// Hide variable names without shifting the byte offsets of later matches.
 	if strings.Contains(text, "$") {
 		text = reference.ReplaceAllStringFunc(text, func(ref string) string {
 			return strings.Repeat("$", len(ref))
 		})
 	}
-	m := credential.FindStringSubmatchIndex(text)
-	if m == nil {
-		return nil
-	}
-	start, end := m[0], m[1]
-	for i := 2; i < len(m); i += 2 {
-		if m[i] >= 0 {
-			start, end = m[i], m[i+1]
-			break
+	matches := credential.FindAllStringSubmatchIndex(text, -1)
+	blocks := make([]Block, 0, len(matches))
+	for _, m := range matches {
+		start, end := view.raw(m[0]), view.raw(m[1])
+		hint := c.fields.at(offset + start)
+		contextual := hint.kind != ""
+		if !contextual && m[2] < 0 {
+			continue
 		}
+		if m[2] >= 0 {
+			explicit := hintFor(text[m[0]:m[1]])
+			hint.kind = explicit.kind
+			if explicit.service != "" {
+				hint.service = explicit.service
+			}
+		}
+		b := c.suggest(ctx, hint.kind, hint.service)
+		b.Start, b.End = start, end
+		blocks = append(blocks, *b)
 	}
-	hint := strings.ToLower(text[m[0]:end])
-	kind := token.KEY
-	if password.MatchString(hint) {
-		kind = token.PW
-	}
-	b := c.suggest(ctx, kind, provider(hint))
-	b.Start, b.End = start, end
-	return b
+	return blocks
 }
 
 func (c Checker) suggest(ctx context.Context, kind token.Type, service string) *Block {

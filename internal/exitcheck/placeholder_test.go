@@ -65,14 +65,25 @@ func TestOrdinaryArgumentsAndReferencesRemainLiteral(t *testing.T) {
 	for _, text := range []string{
 		"echo ⟦EMAIL:a4c2T⟧ xxx", "echo xxx ⟦EMAIL:a4c2T⟧", "xxx ⟦EMAIL:a4c2T⟧",
 		"echo ${YOUR_API_KEY}", "echo $YOUR_API_KEY", "API_KEY=$YOUR_API_KEY",
-		"echo password xxx", "echo api_key xxx", "client --token ${YOUR_API_KEY}",
-		"client -p 'xxx' --user ⟦EMAIL:a4c2T⟧",
-		"client --pw xxx", "client --pw=xxx", "client --cache-token=xxx", "client --api_key xxx",
+		"client --token ${YOUR_API_KEY}",
 	} {
 		t.Run(text, func(t *testing.T) {
 			got, b := c.Check(t.Context(), exitcheck.Command{}, text)
 			require.Nil(t, b)
 			require.Equal(t, strings.ReplaceAll(text, token.Format(email), "fake@example.invalid"), got.Text)
+		})
+	}
+	for _, text := range []string{
+		"client -p 'xxx' --user ⟦EMAIL:a4c2T⟧",
+		"echo password xxx", "echo api_key xxx",
+		"client --pw xxx", "client --pw=xxx", "client --cache-token=xxx", "client --api_key xxx",
+	} {
+		t.Run(text, func(t *testing.T) {
+			got, b := c.Check(t.Context(), exitcheck.Command{}, text)
+			require.Zero(t, got)
+			require.NotNil(t, b)
+			require.Equal(t, exitcheck.Placeholder, b.Reason)
+			require.Equal(t, "xxx", text[b.Start:b.End])
 		})
 	}
 }
@@ -89,5 +100,75 @@ func TestShortOptionsDoNotImplyPasswords(t *testing.T) {
 			require.Nil(t, b)
 			require.Equal(t, exitcheck.Result{Text: text}, got)
 		})
+	}
+}
+
+func TestCredentialPositionRestrictsOnlyTheRelevantOccurrence(t *testing.T) {
+	t.Parallel()
+	email := handle(t, token.EMAIL, "")
+	c := exitcheck.Checker{Resolver: vault{email: exitcheck.Value("fake@example.invalid")}}
+	h := token.Format(email)
+	dst := exitcheck.ExternalSend("mail")
+	control := "client --user " + h + " --cache-token=" + h
+	plain, block := c.Check(t.Context(), exitcheck.Command{}, control)
+	require.Nil(t, block)
+	require.Equal(t, "client --user fake@example.invalid --cache-token=fake@example.invalid", plain.Text)
+	denied, block := c.Check(t.Context(), dst, control)
+	require.Zero(t, denied)
+	require.NotNil(t, block)
+	require.Equal(t, exitcheck.Denied, block.Reason)
+
+	input := control + ` --password "` + h + `" --user ` + h + "\nAuthorization: Bearer " + h
+	result, blocks := c.CheckAll(t.Context(), dst, input)
+	require.Zero(t, result)
+	require.Len(t, blocks, 3)
+	for i, start := range []int{len(control) - len(h), len(control + ` --password "`), len(input) - len(h)} {
+		require.Equal(t, exitcheck.Denied, blocks[i].Reason)
+		require.Equal(t, start, blocks[i].Start)
+		require.Equal(t, h, input[start:blocks[i].End])
+	}
+}
+
+func TestCredentialPositionsAfterEmptyFields(t *testing.T) {
+	t.Parallel()
+	email := handle(t, token.EMAIL, "")
+	c := exitcheck.Checker{Resolver: vault{email: exitcheck.Value("agent@example.invalid")}}
+	for _, tc := range []struct {
+		prefix string
+		kind   token.Type
+	}{
+		{"PASSWORD=\nAPI_KEY=", token.KEY},
+		{"API_KEY=\nPASSWORD=", token.PW},
+		{"token:\n  password: ", token.PW},
+		{"secret:\n  api_key: ", token.KEY},
+		{"token:\n  --password ", token.PW},
+		{"secret: Bearer ", token.KEY},
+		{"앞 PASSWORD=  \r\nTOKEN=\r\n\tAPI_KEY=", token.KEY},
+		{"{\"password\":\n  \"", token.PW},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			text := tc.prefix + token.Format(email)
+			_, placeholder := c.Check(t.Context(), exitcheck.Command{}, tc.prefix+"xxx")
+			require.NotNil(t, placeholder)
+			require.Equal(t, exitcheck.Placeholder, placeholder.Reason)
+			require.Equal(t, len(tc.prefix), placeholder.Start)
+			require.Equal(t, tc.kind, exitcheck.CredentialPositions(text)[placeholder.Start])
+			r, b := c.Check(t.Context(), exitcheck.ExternalSend("mail"), text)
+			require.Zero(t, r)
+			require.NotNil(t, b)
+			require.Equal(t, exitcheck.Denied, b.Reason)
+			require.Equal(t, placeholder.Start, b.Start)
+		})
+	}
+	for _, prefix := range []string{"PASSWORD=\n", "API_KEY= \r\n  ", "secret:\n"} {
+		text := prefix + token.Format(email)
+		r, b := c.Check(t.Context(), exitcheck.ExternalSend("mail"), text)
+		require.Zero(t, r)
+		require.NotNil(t, b)
+		require.Equal(t, exitcheck.Denied, b.Reason)
+		require.Equal(t, len(prefix), b.Start)
+		r, b = c.Check(t.Context(), exitcheck.Command{}, text)
+		require.Nil(t, b)
+		require.Equal(t, prefix+"agent@example.invalid", r.Text)
 	}
 }

@@ -111,9 +111,9 @@ func (v *Vault) filters(ctx context.Context) (result map[int]candidates, err err
 	return groups, rows.Err()
 }
 
-// ScanDenied returns the sorted union of all matching windows, including
-// overlaps, so replacing spans cannot leave a deleted suffix exposed.
-func (v *Vault) ScanDenied(ctx context.Context, text string) ([]Span, error) {
+// ScanDeniedOccurrences returns each confirmed byte window once, ordered by
+// start then end. Overlaps are retained for callers that count occurrences.
+func (v *Vault) ScanDeniedOccurrences(ctx context.Context, text string) ([]Span, error) {
 	groups, err := v.filters(ctx)
 	if err != nil {
 		return nil, err
@@ -141,7 +141,19 @@ func (v *Vault) ScanDenied(ctx context.Context, text string) ([]Span, error) {
 			}
 		}
 	}
-	slices.SortFunc(hits, func(a, b Span) int { return cmp.Compare(a.Start, b.Start) })
+	slices.SortFunc(hits, func(a, b Span) int {
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End))
+	})
+	return hits, nil
+}
+
+// ScanDenied returns the sorted union of all matching windows, including
+// overlaps, so replacing spans cannot leave a deleted suffix exposed.
+func (v *Vault) ScanDenied(ctx context.Context, text string) ([]Span, error) {
+	hits, err := v.ScanDeniedOccurrences(ctx, text)
+	if err != nil {
+		return nil, err
+	}
 	merged := hits[:0]
 	for _, hit := range hits {
 		last := len(merged) - 1

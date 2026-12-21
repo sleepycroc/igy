@@ -57,7 +57,11 @@ func TestDeleteBlocksReentryAndScansOverlappingWindows(t *testing.T) {
 	_, err = v.GetOrCreate(ctx, Entry{Type: token.NAME, Value: value})
 	require.ErrorIs(t, err, ErrDenied)
 	require.NotContains(t, err.Error(), value)
-	spans, err := v.ScanDenied(ctx, "전fake-aba-end/fake-abb/fake-aba")
+	const text = "전fake-aba-end/fake-abb/fake-aba"
+	hits, err := v.ScanDeniedOccurrences(ctx, text)
+	require.NoError(t, err)
+	require.Equal(t, []Span{{3, 11}, {8, 15}, {25, 33}}, hits)
+	spans, err := v.ScanDenied(ctx, text)
 	require.NoError(t, err)
 	require.Equal(t, []Span{{3, 15}, {25, 33}}, spans)
 	list, err := v.List(ctx)
