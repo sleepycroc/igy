@@ -3,6 +3,8 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/exitcheck"
@@ -69,8 +71,6 @@ func (x *exchange) restoreArgs(ctx context.Context, targets []exitcheck.Destinat
 	if err := enc.Encode(args); err != nil {
 		return nil, failed, false
 	}
-	// A standalone filler such as xxx loses its field boundaries when
-	// serialized. Preflight token-free fields separately before any restore.
 	block := failed
 	replace := func(s string) (string, error) {
 		res, err := x.engine.Restore(ctx, x.session, targets[0], s)
@@ -83,13 +83,7 @@ func (x *exchange) restoreArgs(ctx context.Context, targets []exitcheck.Destinat
 		}
 		return res.Text, nil
 	}
-	_, err := walk(args, func(s string) (string, error) {
-		if strings.ContainsAny(s, "⟦⟧") {
-			return s, nil
-		}
-		return replace(s)
-	})
-	if err != nil {
+	if err := preflight(args, "", replace); err != nil {
 		return nil, block, false
 	}
 	var line string
@@ -116,6 +110,40 @@ func (x *exchange) restoreArgs(ctx context.Context, targets []exitcheck.Destinat
 		return nil, block, false
 	}
 	return result, line, true
+}
+
+// Check decoded field boundaries before the whole-call policy pass. Only
+// the classification input is trimmed; the original JSON is never rewritten.
+// Keep handles out of this pass so it cannot restore a prefix of the call.
+func preflight(value any, key string, check func(string) (string, error)) error {
+	switch v := value.(type) {
+	case object:
+		for _, name := range slices.Sorted(maps.Keys(v)) {
+			if err := preflight(v[name], name, check); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if err := preflight(item, key, check); err != nil {
+				return err
+			}
+		}
+	case string:
+		if !strings.ContainsAny(v, "⟦⟧") {
+			if _, err := check(v); err != nil {
+				return err
+			}
+		}
+		if key != "" && !strings.ContainsAny(key, "⟦⟧") {
+			before, _, _ := strings.Cut(v, "⟦")
+			if !strings.Contains(before, "⟧") {
+				_, err := check(key + "=" + strings.TrimSpace(before))
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (x *exchange) display(ctx context.Context, s string) string {

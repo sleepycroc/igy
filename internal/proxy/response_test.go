@@ -48,7 +48,10 @@ func functionCalls(name, first, last string) []exchange {
 
 func TestCompleteArgumentObjectCheckedBeforeRelease(t *testing.T) {
 	f := setup(t)
-	for kind, last := range map[string]string{"key": `"mapping":{"` + f.pw + `":"val"}}`, "context": `"password":"changeme"}`} {
+	for kind, last := range map[string]string{
+		"key": `"mapping":{"` + f.pw + `":"val"}}`, "context": `"password":"changeme"}`,
+		"padded": `"password":" changeme"}`, "nested": `"credentials":[{"api_key":"\t replace_me \n"}]}`,
+	} {
 		for i, x := range functionCalls("Slack", `{"a":"`+f.mail+`",`, last) {
 			t.Run(fmt.Sprintf("%s/%d", kind, i), func(t *testing.T) {
 				x.body = `{}`
@@ -57,6 +60,9 @@ func TestCompleteArgumentObjectCheckedBeforeRelease(t *testing.T) {
 					require.NotContains(t, got, bad)
 				}
 				require.Contains(t, got, "[igy] blocked:")
+				if kind == "padded" || kind == "nested" {
+					require.Contains(t, got, "credential placeholder")
+				}
 				switch x.path {
 				case anth:
 					require.Contains(t, got, `"stop_reason":"end_turn"`)
@@ -68,6 +74,15 @@ func TestCompleteArgumentObjectCheckedBeforeRelease(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestDescriptionPaddingIsData(t *testing.T) {
+	f := setup(t)
+	x := functionCalls("Slack", `{"a":"`+f.mail+`",`, `"description":" changeme  "}`)[0]
+	x.body = `{}`
+	_, got := f.post(x)
+	require.Contains(t, got, email)
+	require.Contains(t, got, `"description":" changeme  "`)
 }
 
 func TestBlockedCallsNeverReachHarness(t *testing.T) {
