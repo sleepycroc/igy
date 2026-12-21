@@ -39,7 +39,8 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 	if err != nil {
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
-	denied, err := e.v.ScanDenied(ctx, text)
+	// Count every confirmed window; merge only when choosing replacement ranges.
+	denied, err := e.v.ScanDeniedOccurrences(ctx, text)
 	if err != nil {
 		return Result{}, fmt.Errorf("scan denied values: %w", err)
 	}
