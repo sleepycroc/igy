@@ -81,6 +81,21 @@ func TestResolverFailureBlocksValuesAndSuggestions(t *testing.T) {
 	}
 }
 
+func TestSplitTypoSuggestsWithoutRestoring(t *testing.T) {
+	t.Parallel()
+	key := handle(t, token.KEY, "openai_test")
+	c := exitcheck.Checker{Resolver: vault{key: exitcheck.Value("fake-key")}}
+	for _, typo := range []string{"⟦KEY:openai_te⟧t_7f3aQ⟧", "⟦KEY:openai_te⟦t_7f3aQ⟧", "⟦KEY:openai_te t_7f3aQ⟧"} {
+		input := "API_KEY=" + typo + " next"
+		got, b := c.Check(t.Context(), exitcheck.Command{}, input)
+		require.Zero(t, got)
+		require.NotNil(t, b)
+		require.Equal(t, exitcheck.NearMiss, b.Reason)
+		require.Equal(t, []token.Token{key}, b.Candidates)
+		require.Equal(t, typo, input[b.Start:b.End])
+	}
+}
+
 func FuzzDeniedValues(f *testing.F) {
 	key := handle(f, token.KEY, "openai")
 	pw := handle(f, token.PW, "")

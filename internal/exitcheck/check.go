@@ -86,8 +86,8 @@ func (c Checker) Check(ctx context.Context, dst Destination, text string) (Resul
 			return Result{}, b
 		}
 		if span.Err != nil {
-			b := c.typo(ctx, text[span.Start:span.End])
-			b.Start, b.End = span.Start, span.End
+			b := c.typo(ctx, text[span.Start:span.End], text[span.End:])
+			b.Start, b.End = span.Start, max(span.End, span.Start+b.End)
 			return Result{}, b
 		}
 		value, b := c.resolve(ctx, dst, span.Token)

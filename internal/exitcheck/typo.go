@@ -13,7 +13,7 @@ import (
 // assignments. Normalize the brackets for suggestions only, never for lookup.
 var asciiHandle = regexp.MustCompile(`(?i)\[{1,2}((?:KEY|PW|PHONE|EMAIL|RRN|CARD|NAME):[^\[\]\r\n]*)\]{1,2}`)
 
-func (c Checker) typo(ctx context.Context, raw string) *Block {
+func (c Checker) typo(ctx context.Context, raw, tail string) *Block {
 	if c.Resolver == nil {
 		return unavailable()
 	}
@@ -30,7 +30,8 @@ func (c Checker) typo(ctx context.Context, raw string) *Block {
 			b.Candidates = []token.Token{t}
 			break
 		}
-		if oneEdit(raw, wire) {
+		if width := splitWidth(raw, tail, wire); width > 0 || oneEdit(raw, wire) {
+			b.End = max(b.End, width)
 			b.Candidates = append(b.Candidates, t)
 		}
 	}
@@ -42,6 +43,25 @@ func (c Checker) typo(ctx context.Context, raw string) *Block {
 		b.Guidance = "Several tokens match. Confirm which candidate to use before retrying."
 	}
 	return b
+}
+
+// A substituted bracket can end Scan's span early. Check through the next
+// closing bracket, but only within one extra rune of this candidate's size.
+// Extend the offense range only when the whole spelling is one edit away.
+func splitWidth(raw, tail, wire string) int {
+	limit := len(wire) + 4 - len(raw)
+	if limit < len("⟧") || len(tail) == 0 {
+		return 0
+	}
+	before, _, found := strings.Cut(tail[:min(limit, len(tail))], "⟧")
+	if !found {
+		return 0
+	}
+	full := raw + before + "⟧"
+	if oneEdit(full, wire) {
+		return len(full)
+	}
+	return 0
 }
 
 // oneEdit accepts a single insertion, deletion, substitution or adjacent
@@ -70,7 +90,7 @@ func oneEdit(raw, wire string) bool {
 
 func (c Checker) checkGap(ctx context.Context, text string) *Block {
 	if m := asciiHandle.FindStringSubmatchIndex(text); m != nil {
-		b := c.typo(ctx, "⟦"+strings.TrimSpace(text[m[2]:m[3]])+"⟧")
+		b := c.typo(ctx, "⟦"+strings.TrimSpace(text[m[2]:m[3]])+"⟧", "")
 		b.Start, b.End = m[0], m[1]
 		return b
 	}
