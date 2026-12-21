@@ -20,6 +20,10 @@ func (s *stream) responsesEvent(ctx context.Context, m object) error {
 	if s.mode == MaskOnly {
 		return s.send(m)
 	}
+	return s.orderOutput(ctx, m)
+}
+
+func (s *stream) responseFrame(ctx context.Context, m object) error {
 	idx := m["output_index"]
 	key := fmt.Sprint(idx)
 	item := obj(m["item"])
@@ -128,6 +132,11 @@ func (s *stream) snapshot(ctx context.Context, r object, success bool) error {
 	}
 	out := list(r["output"])
 	for i, v := range out {
+		// A lower call may have completed only in this snapshot. Its
+		// verdict must be emitted before releasing the next queued item.
+		if err := s.flushOutput(ctx, i); err != nil {
+			return err
+		}
 		key := strconv.Itoa(i)
 		if s.mode == Restore && s.clientCall(obj(v)) && s.done[key] == nil {
 			delete(s.blocks, key)
@@ -145,9 +154,10 @@ func (s *stream) snapshot(ctx context.Context, r object, success bool) error {
 			out[i] = s.output(ctx, obj(v), false)
 		}
 	}
-	if len(s.blocks) > 0 {
+	if len(s.blocks) > 0 || len(s.waiting) > 0 {
 		s.notice("[igy] blocked: missing complete tool call. Retry the entire call.")
 		clear(s.blocks)
+		clear(s.waiting)
 	}
 	if err := s.insertNotices(len(out)); err != nil {
 		return err

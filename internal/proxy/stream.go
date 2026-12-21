@@ -19,8 +19,10 @@ type stream struct {
 	blocks     map[string]object
 	chats      map[string]map[int]object
 	done       map[string]object
+	waiting    map[int][]object
 	inserted   []insertion
 	next       int
+	nextOutput int
 	sequence   int64
 	allowed    bool
 	resequence bool
@@ -31,6 +33,7 @@ func (x *exchange) stream(ctx context.Context, w http.ResponseWriter, r io.Reade
 		exchange: x, w: w, text: make(map[string]string), blocks: make(map[string]object),
 		prose: make(map[string]bool),
 		chats: make(map[string]map[int]object), done: make(map[string]object),
+		waiting: make(map[int][]object),
 	}
 	scan := bufio.NewScanner(io.LimitReader(r, maxBody))
 	scan.Buffer(nil, maxBody)
@@ -55,7 +58,7 @@ func (x *exchange) stream(ctx context.Context, w http.ResponseWriter, r io.Reade
 			data = nil
 		}
 	}
-	if s.trailing != nil || len(s.blocks) > 0 || len(s.chats) > 0 || len(data) > 0 {
+	if s.trailing != nil || len(s.blocks) > 0 || len(s.chats) > 0 || len(s.waiting) > 0 || len(data) > 0 {
 		return errWire
 	}
 	return scan.Err()
