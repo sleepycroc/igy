@@ -8,30 +8,7 @@ import (
 func (x *exchange) response(ctx context.Context, body object) {
 	switch x.path {
 	case messages:
-		blocks := list(body["content"])
-		allowed := false
-		for i, b := range blocks {
-			m := obj(b)
-			switch m["type"] {
-			case "text":
-				m["text"] = x.display(ctx, str(m["text"]))
-			case "tool_use":
-				line, ok := x.check(ctx, m)
-				switch {
-				case !ok:
-					blocks[i] = textBlock(line)
-				default:
-					allowed = true
-					x.notice(line)
-				}
-			}
-		}
-		if !allowed && body["stop_reason"] == "tool_use" {
-			body["stop_reason"] = "end_turn"
-		}
-		if len(x.visible) > 0 {
-			body["content"] = append(blocks, textBlock(strings.Join(x.visible, "\n")))
-		}
+		x.messagesResponse(ctx, body)
 	case chat:
 		for _, item := range list(body["choices"]) {
 			choice := obj(item)

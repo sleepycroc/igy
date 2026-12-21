@@ -12,6 +12,7 @@ import (
 
 type stream struct {
 	*exchange
+	trailing   *messageCall
 	w          http.ResponseWriter
 	text       map[string]string
 	prose      map[string]bool
@@ -53,7 +54,7 @@ func (x *exchange) stream(ctx context.Context, w http.ResponseWriter, r io.Reade
 			data = nil
 		}
 	}
-	if len(s.blocks) > 0 || len(s.chats) > 0 || len(data) > 0 {
+	if s.trailing != nil || len(s.blocks) > 0 || len(s.chats) > 0 || len(data) > 0 {
 		return errWire
 	}
 	return scan.Err()
