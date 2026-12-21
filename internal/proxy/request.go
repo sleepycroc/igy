@@ -42,9 +42,12 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 	}
 	body := obj(raw)
 	if !x.known() {
-		masked, maskErr := walk(raw, func(s string) (string, error) {
+		mask := func(s string) (string, error) {
 			m, e := x.engine.Mask(ctx, "", engine.ModelBound, s)
 			return m.Text, e
+		}
+		masked, maskErr := walk(raw, func(s string) (string, error) {
+			return maskText(s, mask)
 		})
 		if maskErr != nil {
 			return nil, maskErr
@@ -116,6 +119,10 @@ func prefix(line, text string) string {
 // Session claims govern only the human channel. Replay the model channel
 // from the ordered history even after a previous request claimed the notice.
 func (h *history) text(ctx context.Context, s string) (string, error) {
+	return maskText(s, func(raw string) (string, error) { return h.maskRaw(ctx, raw) })
+}
+
+func (h *history) maskRaw(ctx context.Context, s string) (string, error) {
 	m, err := h.engine.Mask(ctx, "", engine.ModelBound, s)
 	if err != nil {
 		return "", err
