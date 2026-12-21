@@ -19,9 +19,10 @@ func TestFiveNoIgnore(t *testing.T) {
 	checkEmptyFields(t, false)
 }
 
+type fieldLayout struct{ name, before, after string }
+
 func TestSixFields(t *testing.T) {
-	const value = "agent@example.invalid"
-	for _, tc := range []struct{ name, before, after string }{
+	checkFields(t, []fieldLayout{
 		{"yamlLF", "password:\n  ", "\n"},
 		{"yamlCRLF", "api_key:\r\n  \"", "\"\r\n"},
 		{"yamlNested", "account:\n  password:\n    '", "'\n"},
@@ -34,7 +35,30 @@ func TestSixFields(t *testing.T) {
 		{"flag", "token:\r\n  client --client-secret='", "'"},
 		{"header", "PASSWORD=\r\nAuthorization: Bearer ", "\r\n"},
 		{"shellQuoted", "client --password '\n  ", "'"},
-	} {
+	})
+}
+
+func TestSevenFields(t *testing.T) {
+	checkFields(t, []fieldLayout{
+		{"yamlBlank", "password:\n\n  ", "\n"},
+		{"yamlWhitespace", "account:\r\n  api_key:\r\n    \r\n    \"", "\"\r\n"},
+		{"yamlComment", "password: # personal account\n  ", "\n"},
+		{"yamlNestedOpen", "account:\n  password:\n    '\n     ", "'\n"},
+		{"yamlDeep", "parent:\n  child:\n    password:\n     ", "\n"},
+		{"quotedBlank", "'password':\n\n  '", "'\n"},
+		{"flagDouble", "cli --api-key=\"\r\n\t", "\""},
+		{"flagMultiline", "cli --passwd '\n\n  ", "'"},
+		{"jsonBlank", "{\"secret\" :\n\n  \"", "\"}"},
+		{"multiEmpty", "PASSWORD=\r\n  SECRET=  \r\n  DB_PASSWD=", ""},
+		{"yamlColonPadding", "api_key:  \r\n   ", "\r\n"},
+		{"nestedBearer", "token:\n  Bearer\t", "\n"},
+	})
+}
+
+func checkFields(t *testing.T, layouts []fieldLayout) {
+	t.Helper()
+	const value = "agent@example.invalid"
+	for _, tc := range layouts {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
 			ctx := t.Context()
@@ -58,6 +82,10 @@ func TestSixFields(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, wire, m.Text)
 			assert.Len(t, m.Notices, 1)
+			filler, err := f.e.Restore(ctx, "", exitcheck.Command{}, tc.before+"xxx"+tc.after)
+			require.NoError(t, err)
+			require.NotNil(t, filler.Block)
+			require.Equal(t, exitcheck.Placeholder, filler.Block.Reason)
 			r, err := f.e.Restore(ctx, "", exitcheck.Command{}, wire)
 			require.NoError(t, err)
 			require.Nil(t, r.Block)

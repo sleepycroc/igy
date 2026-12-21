@@ -41,6 +41,13 @@ type Checker struct {
 	Policy   Policy
 }
 
+// Preserve field context across the gaps between handles, without scanning
+// the handles themselves or interpreting restored values as placeholders.
+type inspection struct {
+	positions fieldIndex
+	Checker
+}
+
 // Reason identifies a refusal without exposing input text or vault diagnostics.
 type Reason string
 
@@ -90,7 +97,7 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 		return Result{}, []Block{*b}
 	}
 	spans := token.Scan(text)
-	positions := CredentialPositions(text)
+	input := inspection{Checker: c, positions: tokenize(text)}
 	values := make([]Value, len(spans))
 	var blocks []Block
 	offset := 0
@@ -100,7 +107,7 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 			offset = max(offset, span.End)
 			continue
 		}
-		blocks = append(blocks, c.checkGap(ctx, text[offset:span.Start], offset)...)
+		blocks = append(blocks, input.checkGap(ctx, text[offset:span.Start], offset)...)
 		offset = span.End
 		if span.Err != nil {
 			b := c.typo(ctx, text[span.Start:span.End], text[span.End:])
@@ -110,8 +117,8 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 			continue
 		}
 		value, b := c.resolve(ctx, dst, span.Token)
-		if kind, contextual := positions[span.Start]; b == nil && contextual {
-			b = c.Policy.Check(dst, kind)
+		if hint, contextual := input.positions[span.Start]; b == nil && contextual {
+			b = c.Policy.Check(dst, hint.kind)
 		}
 		if b != nil {
 			b.Start, b.End, b.Token = span.Start, span.End, span.Token
@@ -120,7 +127,7 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 		}
 		values[i] = value
 	}
-	blocks = append(blocks, c.checkGap(ctx, text[offset:], offset)...)
+	blocks = append(blocks, input.checkGap(ctx, text[offset:], offset)...)
 	if len(blocks) != 0 {
 		return Result{}, blocks
 	}

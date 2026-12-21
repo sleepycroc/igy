@@ -15,14 +15,7 @@ import (
 const (
 	passwordPart = `(?:password|passwd|pw)`
 	field        = `(?:[a-z0-9]+[_-])*(?:api[_-]?key|` + passwordPart + `|token|secret|access[_-]?key)(?:[_-]\w+)?`
-	// Short options are command-specific. Do not let the field matcher
-	// restart after a hyphen and reinterpret an unlisted flag as an assignment.
-	flag = `--(?:password|passwd|api-?key|token|secret|client-secret|access-key)(?:[ \t]+|=)`
-	// JSON permits whitespace across lines. Only a colon can introduce an
-	// indented YAML scalar; an empty dotenv assignment ends on its line.
-	assignment = field + `(?:["']\s*:\s*|["']?[ \t]*=[ \t]*|[ \t]*:[ \t]*(?:\r?\n[ \t]+)?)`
-	position   = `(?:^|[^\w-])(?:` + flag + `|bearer[ \t]+|` + assignment + `)(?:["']\s*)?`
-	template   = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
+	template     = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
 		`\b(?:sk-|ghp_|sk_live_|sk_test_)[a-z0-9_.-]*x{3,}\b)`
 	filler = `(?:x{3,}|changeme|placeholder|replace[_-]?me)\b`
 )
@@ -30,64 +23,10 @@ const (
 var (
 	standalone   = regexp.MustCompile(`(?i)^\s*(x{3,})\s*$`)
 	reference    = regexp.MustCompile(`\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`)
-	valueStart   = regexp.MustCompile(`(?i)` + position)
-	credential   = regexp.MustCompile(`(?i)` + position + `(` + filler + `|` + template + `)|(` + template + `)`)
+	credential   = regexp.MustCompile(`(?i)(` + template + `)|` + filler)
 	password     = regexp.MustCompile(`(?:^|[^a-z0-9])` + passwordPart + `(?:[_-]|\b)`)
 	providerName = regexp.MustCompile(`(?:^|[^a-z0-9])(openai|anthropic|github|stripe|google|aws|slack|gitlab|npm)[_-]`)
 )
-
-// CredentialPositions maps the byte offset of each credential value to its
-// field type. Use the same prefix grammar as placeholder checks, including
-// the flag boundary that keeps unrelated options out of credential policy.
-func CredentialPositions(text string) map[int]token.Type {
-	positions := make(map[int]token.Type)
-	for offset := 0; offset < len(text); {
-		m := valueStart.FindStringIndex(text[offset:])
-		if m == nil {
-			break
-		}
-		start, end := offset+m[0], offset+m[1]
-		// The last ASCII separator of a prefix can also be the leading
-		// boundary of a nested prefix, as in "secret: Bearer …".
-		offset = end - 1
-		if end == len(text) || text[end] == '\r' || text[end] == '\n' || siblingLine(text, start, end) {
-			continue
-		}
-		kind := credentialKind(strings.ToLower(text[start:end]))
-		positions[end] = kind
-		// A registered password can include the padding after its opening
-		// quote, while a format detector starts at the first non-space byte.
-		prefix := strings.TrimRight(text[start:end], " \t\r\n")
-		if strings.HasSuffix(prefix, `"`) || strings.HasSuffix(prefix, `'`) {
-			positions[start+len(prefix)] = kind
-		}
-	}
-	return positions
-}
-
-// A plain YAML value on the next line must be indented beyond its key.
-// A newline inside an already-open quote is part of the value instead.
-func siblingLine(text string, start, end int) bool {
-	colon := strings.LastIndexByte(text[start:end], ':')
-	if colon < 0 {
-		return false
-	}
-	colon += start
-	before, after, multiline := strings.Cut(text[colon+1:end], "\n")
-	if !multiline || strings.TrimSpace(before) != "" {
-		return false
-	}
-	key := strings.TrimSpace(text[start:colon])
-	if strings.HasSuffix(key, `"`) || strings.HasSuffix(key, `'`) {
-		return false
-	}
-	line := text[strings.LastIndexByte(text[:colon], '\n')+1 : colon]
-	return indentation(after) <= indentation(line)
-}
-
-func indentation(line string) int {
-	return len(line) - len(strings.TrimLeft(line, " \t"))
-}
 
 func credentialKind(hint string) token.Type {
 	if password.MatchString(hint) {
@@ -96,7 +35,7 @@ func credentialKind(hint string) token.Type {
 	return token.KEY
 }
 
-func (c Checker) placeholders(ctx context.Context, text string) []Block {
+func (c inspection) placeholders(ctx context.Context, text string, offset int) []Block {
 	// Hide variable names without shifting the byte offsets of later matches.
 	if strings.Contains(text, "$") {
 		text = reference.ReplaceAllStringFunc(text, func(ref string) string {
@@ -106,18 +45,21 @@ func (c Checker) placeholders(ctx context.Context, text string) []Block {
 	matches := credential.FindAllStringSubmatchIndex(text, -1)
 	blocks := make([]Block, 0, len(matches))
 	for _, m := range matches {
-		hintStart, start, end := m[0], m[2], m[3]
-		if start < 0 {
-			start, end = m[4], m[5]
-		} else if siblingLine(text, m[0], start) {
-			// An explicit template still blocks without the preceding field.
-			if !credential.MatchString(text[start:end]) {
-				continue
-			}
-			hintStart = start
+		start, end := m[0], m[1]
+		hint, contextual := c.positions[offset+start]
+		if !contextual && m[2] < 0 {
+			continue
 		}
-		hint := strings.ToLower(text[hintStart:end])
-		b := c.suggest(ctx, credentialKind(hint), provider(hint))
+		if m[2] >= 0 {
+			explicit := hintFor(text[start:end])
+			if !contextual || explicit.kind == token.PW {
+				hint.kind = explicit.kind
+			}
+			if explicit.service != "" {
+				hint.service = explicit.service
+			}
+		}
+		b := c.suggest(ctx, hint.kind, hint.service)
 		b.Start, b.End = start, end
 		blocks = append(blocks, *b)
 	}

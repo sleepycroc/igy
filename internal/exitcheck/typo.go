@@ -89,8 +89,8 @@ func oneEdit(raw, wire string) bool {
 	}
 }
 
-func (c Checker) checkGap(ctx context.Context, text string, offset int) []Block {
-	blocks := c.placeholders(ctx, text)
+func (c inspection) checkGap(ctx context.Context, text string, offset int) []Block {
+	blocks := c.placeholders(ctx, text, offset)
 	for _, m := range asciiHandle.FindAllStringSubmatchIndex(text, -1) {
 		b := c.typo(ctx, "⟦"+strings.TrimSpace(text[m[2]:m[3]])+"⟧", "")
 		b.Start, b.End = m[0], m[1]

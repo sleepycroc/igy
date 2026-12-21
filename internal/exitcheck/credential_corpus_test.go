@@ -1,6 +1,7 @@
 package exitcheck_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ type credentialCase struct {
 	reasons    []exitcheck.Reason
 }
 
-// TestCredentialPositionCorpus is the shared gate for reviews 1–6. A field
+// TestCredentialPositionCorpus is the shared gate for reviews 1–7. A field
 // exercises both a personal handle and a filler at the same byte offset.
 // Literal cases exercise ordered refusals and references without substitution.
 func TestCredentialPositionCorpus(t *testing.T) {
@@ -48,6 +49,17 @@ func TestCredentialPositionCorpus(t *testing.T) {
 		{"CRLF", "PASSWORD=\r\nSECRET=  \r\nAPI_KEY={value}", key, nil},
 		{"reverseCRLF", "PASSWORD= \r\nAPI_KEY=\r\nPASSWORD={value}", pw, nil},
 		{"utf8Offset", "앞 PASSWORD=  \r\nTOKEN=\r\n\tAPI_KEY={value}", key, nil},
+		{"envExport", "\nexport PASSWORD={value} # account\n", pw, nil},
+		{"envBareKey", "KEY={value}", key, nil},
+		{"envExportKey", "export KEY={value}", key, nil},
+		{"envBlank", "PASSWORD=\n\n  {value}", "", nil},
+		{"envComment", "PASSWORD= # empty\n  {value}", "", nil},
+		{"envNext", "API_KEY=\r\n# PASSWORD=unused\r\n\r\nexport SECRET={value}", key, nil},
+		{"envCommentOnly", "  # export API_KEY={value}", "", nil},
+		{"envTrailingComment", "PASSWORD=foo # API_KEY={value}", "", nil},
+		{"envQuotedHash", "export PASSWORD='foo # {value}' # after", pw, nil},
+		{"envQuotedBlank", "export API_KEY=\"\r\n\r\n  {value}\"", key, nil},
+		{"envQuoteEnded", "PASSWORD=\"\n  foo\"\n  {value}", "", nil},
 		{"yamlFlat", "api_key: '{value}'", key, nil},
 		{"yamlPlain", "api_key: {value}", key, nil},
 		{"yamlInline", "account:\n  password: '{value}'\n", pw, nil},
@@ -58,11 +70,36 @@ func TestCredentialPositionCorpus(t *testing.T) {
 		{"yamlLF", "password:\n  {value}\n", pw, nil},
 		{"yamlCRLF", "api_key:\r\n  \"{value}\"\r\n", key, nil},
 		{"yamlNested", "account:\n  password:\n    '{value}'\n", pw, nil},
+		{"yamlBlank", "password:\n\n  {value}\n", pw, nil},
+		{"yamlWhitespace", "account:\r\n  api_key:\r\n    \r\n    \"{value}\"\r\n", key, nil},
+		{"yamlComment", "password: # personal account\n  {value}\n", pw, nil},
+		{"yamlCommentOnly", "password:\n# pending\n  # note\n\n  {value} # done", pw, nil},
+		{"yamlCommentSibling", "account:\n  password: # empty\n\n  contact: {value}", "", nil},
+		{"yamlNextField", "password: # empty\n\napi_key: {value}", key, nil},
+		{"yamlCommentKey", "password:\n  # api_key: {value}\n  next", "", nil},
+		{"yamlBlockLiteral", "password: |\n\n  {value}\n", pw, nil},
+		{"yamlBlockFold", "api_key: >\r\n  first\r\n\r\n  {value}\r\n", key, nil},
+		{"yamlBlockStrip", "  password: |- # strip\n    first\n    {value}\n", pw, nil},
+		{"yamlBlockKeep", "  token: >+\n    # note\n    {value}", key, nil},
+		{"yamlBlockSibling", "account:\n  password: |+\n    first\n\n  contact: {value}", "", nil},
+		{"yamlBlockDedent", "api_key: >-\n  first\n{value}", "", nil},
+		{"yamlQuoteEscaped", "password: \"before \\\" #\n  {value}\" # end", pw, nil},
+		{"yamlQuotedBlank", "'password':\n\n  '{value}'\n", pw, nil},
+		{"yamlNestedOpen", "account:\n  password:\n    '\n     {value}'\n", pw, nil},
+		{"yamlDeep", "parent:\n  child:\n    password:\n     {value}\n", pw, nil},
 		{"jsonFlat", `{"password": "{value}"}`, pw, nil},
 		{"jsonCompact", `{"password":"{value}"}`, pw, nil},
 		{"json", `{"secret": {"password":"{value}"}}`, pw, nil},
 		{"multiJSON", "{\"secret\":\r\n  {\"api_key\"\n   :\r\n    \"{value}\"}}", key, nil},
 		{"jsonLF", "{\"password\":\n  \"{value}\"}", pw, nil},
+		{"jsonBlank", "{\"secret\" :\n\n  \"{value}\"}", key, nil},
+		{"jsonWhitespace", "{\r\n \"api_key\"\r\n \r\n :\r\n \t\r\n \"{value}\"\r\n}", key, nil},
+		{"jsonHash", `{"password":"text # {value}"}`, pw, nil},
+		{"jsonHashBeforeKey", `{"note":"# not a comment","password":"{value}"}`, pw, nil},
+		{"jsonHashNotKey", `{"note":"# password: {value}"}`, "", nil},
+		{"jsonAfterCredential", `{"secret":"a # b","contact":"{value}"}`, "", nil},
+		{"jsonNullSibling", `{"secret":null,"contact":"{value}"}`, "", nil},
+		{"jsonNumberSibling", `{"token":42, "email":"{value}"}`, "", nil},
 		{"jsonNeighbor", "{\"api_key\":\n  \"{value}\",\"user\":\"" + wire + "\"}", key, nil},
 		{"flag", "token:\r\n  client --client-secret='{value}'", key, nil},
 		{"nestedFlag", "token:\n  --password {value}", pw, nil},
@@ -70,6 +107,9 @@ func TestCredentialPositionCorpus(t *testing.T) {
 		{"shellDouble", `client --password "{value}" --user ` + wire, pw, nil},
 		{"shellSingle", "client --passwd '{value}'", pw, nil},
 		{"shellQuoted", "client --password '\n  {value}'", pw, nil},
+		{"shellBlank", "cli --passwd '\n\n  {value}'", pw, nil},
+		{"shellCRLF", "cli --api-key=\"\r\n\t{value}\"", key, nil},
+		{"headerAfterComment", "token:\n  # note\n  Bearer\t{value}", key, nil},
 		{"shellReference", "echo $YOUR_API_KEY; client --password {value}", pw, nil},
 		{"shellAfterUser", "client --user " + wire + " --token {value}", key, nil},
 		{"shellBeforeUser", "client --api-key {value} --user " + wire, key, nil},
@@ -143,7 +183,7 @@ func TestCredentialPositionCorpus(t *testing.T) {
 			[]exitcheck.Reason{fill, typo, exitcheck.Missing, fill, typo, exitcheck.Tombstone},
 		},
 	}
-	for _, tc := range cases {
+	for _, tc := range slices.Concat(cases, commandCases(wire)) {
 		t.Run(tc.name, func(t *testing.T) {
 			before, _, field := strings.Cut(tc.text, "{value}")
 			if !field {
