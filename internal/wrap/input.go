@@ -70,12 +70,18 @@ type inputStream struct {
 	paste     []byte
 	line      []byte
 	prefix    int
-	phase     pastePhase
 	endPrefix int
+	phase     pastePhase
+	aborted   bool
 }
 
 func (s *inputStream) write(ctx context.Context, data []byte) error {
-	for _, b := range data {
+	// A failed write or notice can leave a closing marker in the portion
+	// already read from the terminal. Teardown cannot read those bytes again.
+	defer func() { s.discardBytes(data) }()
+	for len(data) != 0 {
+		b := data[0]
+		data = data[1:]
 		if s.phase != typing {
 			if err := s.pasted(ctx, b); err != nil {
 				return err
@@ -84,19 +90,11 @@ func (s *inputStream) write(ctx context.Context, data []byte) error {
 		}
 		// Opening delimiter bytes are safe and go out immediately, so a
 		// standalone Escape key never waits for another read.
+		delimiter := s.opening(b)
 		if _, err := s.dest.Write([]byte{b}); err != nil {
 			return err
 		}
-		if b == pasteStart[s.prefix] {
-			s.prefix++
-			if s.prefix == len(pasteStart) {
-				s.phase, s.prefix = collecting, 0
-			}
-			continue
-		}
-		s.prefix = 0
-		if b == pasteStart[0] {
-			s.prefix = 1
+		if delimiter {
 			continue
 		}
 		if err := s.typed(ctx, b); err != nil {
@@ -104,6 +102,20 @@ func (s *inputStream) write(ctx context.Context, data []byte) error {
 		}
 	}
 	return nil
+}
+
+func (s *inputStream) opening(b byte) bool {
+	if b != pasteStart[s.prefix] {
+		s.prefix = 0
+	}
+	if b != pasteStart[s.prefix] {
+		return false
+	}
+	s.prefix++
+	if s.prefix == len(pasteStart) {
+		s.phase, s.prefix = collecting, 0
+	}
+	return true
 }
 
 func (s *inputStream) typed(ctx context.Context, b byte) error {

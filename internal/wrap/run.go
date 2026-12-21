@@ -64,7 +64,7 @@ func (r *Runner) Run(ctx context.Context, name string, argv []string) (code int,
 		}
 		defer func() {
 			fd := int(input.Fd())
-			err = errors.Join(err, discardTail(fd, stream.phase != typing || stream.prefix != 0),
+			err = errors.Join(err, stream.discardTail(fd),
 				flushInput(fd), unix.IoctlSetTermios(fd, setMode, original))
 		}()
 		if err = pty.InheritSize(input, slave); err != nil {

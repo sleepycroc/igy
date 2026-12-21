@@ -104,8 +104,8 @@ func TestExitDuringPasteDiscardsAndNotifies(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, master.Close()); require.NoError(t, slave.Close()) })
 	out := &recording{ready: make(chan struct{}), marker: "ready"}
-	var notices bytes.Buffer
-	r.Input, r.Output, r.Notices, r.Hook = slave, out, &notices, nil
+	notices := &recording{ready: make(chan struct{}), marker: "discard"}
+	r.Input, r.Output, r.Notices, r.Hook = slave, out, notices, nil
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -120,6 +120,14 @@ func TestExitDuringPasteDiscardsAndNotifies(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	_, err = io.WriteString(master, pasteStart+"pending")
+	require.NoError(t, err)
+	select {
+	case <-notices.ready:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Without a closing marker only an explicit abort releases the tty.
+	_, err = io.WriteString(master, "\x03\x03")
 	require.NoError(t, err)
 	select {
 	case err = <-done:
