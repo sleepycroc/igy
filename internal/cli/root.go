@@ -13,6 +13,7 @@ func NewRootCommand() *cobra.Command {
 		newVersionCommand(), newInitCommand(), newAddCommand(), newListCommand(),
 		newDeleteCommand(), newImportCommand(), newIgnoreCommand(), newVaultCommand(), newRecoverCommand(),
 		newScrubCommand(),
+		newRunCommand(),
 	)
 	return root
 }
