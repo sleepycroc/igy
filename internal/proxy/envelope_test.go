@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sleepycroc/igy/internal/config"
 	"github.com/sleepycroc/igy/internal/proxy"
 	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
@@ -24,8 +23,22 @@ func TestInvalidEnvelopesNeverForwarded(t *testing.T) {
 	defer up.Close()
 	base, err := url.Parse(up.URL)
 	require.NoError(t, err)
-	handler, err := proxy.New(config.Proxy{OpenAIBaseURL: *base}, f.e, proxy.Restore)
+	cfg := f.cfg
+	cfg.Proxy.OpenAIBaseURL = *base
+	handler, err := proxy.New(cfg, f.v, proxy.Restore)
 	require.NoError(t, err)
+	collision := fmt.Sprintf(`{%q:1,%q:2}`, quoted, h)
+	wrapper := fmt.Sprintf(`{"stdout":%q}`, "INFO "+collision)
+	for name, body := range map[string]string{
+		"wrapped": fmt.Sprintf(`{"input":[{"type":"function_call_output","output":%q}]}`, wrapper),
+		"unicode": fmt.Sprintf(`{"input":%q}`, "\u00a0"+collision+"\u00a0"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, resp, strings.NewReader(body)))
+			require.Equal(t, http.StatusBadRequest, rec.Code, body)
+		})
+	}
 	for _, item := range []string{
 		`{"type":"mcp_call","arguments":"{"}`,
 		`{"type":"local_shell_call_output","output":"not JSON"}`,

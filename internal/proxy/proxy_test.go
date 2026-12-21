@@ -51,9 +51,9 @@ const (
 
 type fixture struct {
 	t        *testing.T
-	e        *engine.Engine
 	v        *vault.Vault
 	pw, mail string
+	cfg      config.Config
 }
 
 func setup(t *testing.T) *fixture {
@@ -64,13 +64,11 @@ func setup(t *testing.T) *fixture {
 	v, err := (vault.Options{}).Create(t.Context(), cfg.Paths.VaultDB, vault.Keys{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, v.Close()) })
-	e, err := engine.New(cfg, v)
-	require.NoError(t, err)
 	pw, err := v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: fake})
 	require.NoError(t, err)
 	mail, err := v.GetOrCreate(t.Context(), vault.Entry{Type: token.EMAIL, Value: email})
 	require.NoError(t, err)
-	return &fixture{t, e, v, pw, mail}
+	return &fixture{t, v, pw, mail, cfg}
 }
 
 type exchange struct {
@@ -100,16 +98,16 @@ func (f *fixture) post(x exchange) (string, string) {
 	defer up.Close()
 	base, err := url.Parse(up.URL + "/base")
 	require.NoError(t, err)
-	cfg := config.Proxy{}
+	cfg := f.cfg
 	if strings.HasPrefix(x.path, anth) {
-		cfg.AnthropicBaseURL = *base
+		cfg.Proxy.AnthropicBaseURL = *base
 	} else {
-		cfg.OpenAIBaseURL = *base
+		cfg.Proxy.OpenAIBaseURL = *base
 	}
 	if x.mode == "" {
 		x.mode = proxy.Restore
 	}
-	handler, err := proxy.New(cfg, f.e, x.mode)
+	handler, err := proxy.New(cfg, f.v, x.mode)
 	require.NoError(t, err)
 	r := httptest.NewRequestWithContext(t.Context(), "POST", x.path+"?beta=true", strings.NewReader(x.body))
 	for k, v := range x.header {

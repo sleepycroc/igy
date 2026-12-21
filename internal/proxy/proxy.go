@@ -14,6 +14,7 @@ import (
 
 	"github.com/sleepycroc/igy/internal/config"
 	"github.com/sleepycroc/igy/internal/engine"
+	"github.com/sleepycroc/igy/internal/vault"
 )
 
 // Mode selects the sole owner of restoration.
@@ -34,23 +35,25 @@ var errWire = errors.New("invalid provider payload")
 
 type handler struct {
 	engine    *engine.Engine
+	vault     *vault.Vault
 	transport *http.Transport
 	mode      Mode
 	cfg       config.Proxy
 }
 
 // New creates a handler for the configured upstream roots. The caller owns the vault.
-func New(cfg config.Proxy, e *engine.Engine, mode Mode) (http.Handler, error) {
+func New(cfg config.Config, v *vault.Vault, mode Mode) (http.Handler, error) {
 	if mode != Restore && mode != MaskOnly {
 		return nil, errors.New("proxy mode must be restore or mask-only")
 	}
-	if e == nil {
-		return nil, engine.ErrVault
+	e, err := engine.New(cfg, v)
+	if err != nil {
+		return nil, err
 	}
-	return &handler{e, &http.Transport{
+	return &handler{e, v, &http.Transport{
 		MaxConnsPerHost: 32, MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute,
 		TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 5 * time.Minute, ForceAttemptHTTP2: true,
-	}, mode, cfg}, nil
+	}, mode, cfg.Proxy}, nil
 }
 
 type exchange struct {

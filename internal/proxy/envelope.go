@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"unicode"
 
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
@@ -58,23 +59,26 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 // Scan each representation: a registration may match the serialized text
 // itself, or become visible only after unescaping. Walk the original object
 // so rewriting a member name cannot silently collapse it onto another key.
-type textMask func(string) (string, error)
+type textMask struct {
+	scan   func(string) (string, error)
+	result bool
+}
 
-func maskText(text string, mask textMask, result bool) (string, error) {
-	raw, err := mask(text)
+func (mask textMask) text(text string) (string, error) {
+	raw, err := mask.scan(text)
 	if err != nil {
 		return "", err
 	}
 	if !strings.ContainsAny(text, `[{"`) {
 		return raw, nil
 	}
-	return mask.records(text, raw, result)
+	return mask.records(text, raw)
 }
 
 func (mask textMask) document(text, raw string, value any) (string, error) {
 	changed := false
 	safe, err := walk(value, func(child string) (string, error) {
-		next, maskErr := maskText(child, mask, false)
+		next, maskErr := mask.text(child)
 		changed = changed || next != child
 		return next, maskErr
 	})
@@ -107,17 +111,17 @@ func (mask textMask) document(text, raw string, value any) (string, error) {
 
 // Only tool results can mix records with same-line prose. Elsewhere keep
 // whole documents and JSON Lines, including standalone quoted strings.
-func (mask textMask) records(text, raw string, result bool) (string, error) {
+func (mask textMask) records(text, raw string) (string, error) {
 	var parts []string
 	copied := 0
 	budget := 4 * len(text)
 	for pos := 0; pos < len(text); {
-		start := recordStart(text, pos, result)
+		start := recordStart(text, pos, mask.result)
 		if start == len(text) {
 			break
 		}
 		pos = start + 1
-		value, size := decodeRecord(text[start:], result && text[start] != '"')
+		value, size := decodeRecord(text[start:], mask.result && text[start] != '"')
 		if value == nil {
 			// Malformed outer brackets may contain valid inner records.
 			// Bound overlapping failed parses, never forward unscanned text.
@@ -133,7 +137,7 @@ func (mask textMask) records(text, raw string, result bool) (string, error) {
 		scanned := record
 		if raw != text {
 			var err error
-			scanned, err = mask(record)
+			scanned, err = mask.scan(record)
 			if err != nil {
 				return "", err
 			}
@@ -158,30 +162,28 @@ func (mask textMask) records(text, raw string, result bool) (string, error) {
 	if _, err := token.Parse(raw); err == nil || raw == engine.DeletedMarker {
 		return raw, nil
 	}
-	return mask(joined)
+	return mask.scan(joined)
 }
 
 func recordStart(text string, pos int, result bool) int {
 	line := pos == 0 || text[pos-1] == '\n' || text[pos-1] == '\r'
-	for ; pos < len(text); pos++ {
-		switch text[pos] {
+	for offset, r := range text[pos:] {
+		switch r {
 		case '\n', '\r':
 			line = true
 			continue
-		case ' ', '\t':
-			continue
 		case '{', '[':
 			if line || result {
-				return pos
+				return pos + offset
 			}
 		case '"':
 			if line {
-				return pos
+				return pos + offset
 			}
 		}
-		line = false
+		line = line && unicode.IsSpace(r)
 	}
-	return pos
+	return len(text)
 }
 
 // The size is the consumed record length or the failed scan's byte cost.
@@ -198,7 +200,9 @@ func decodeRecord(text string, inline bool) (any, int) {
 	}
 	end := int(d.InputOffset())
 	if !inline {
-		rest := strings.TrimLeft(text[end:], " \t")
+		rest := strings.TrimLeftFunc(text[end:], func(r rune) bool {
+			return r != '\n' && r != '\r' && unicode.IsSpace(r)
+		})
 		if rest != "" && rest[0] != '\n' && rest[0] != '\r' {
 			return nil, end
 		}

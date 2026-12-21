@@ -46,9 +46,8 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 			m, e := x.engine.Mask(ctx, "", engine.ModelBound, s)
 			return m.Text, e
 		}
-		masked, maskErr := walk(raw, func(s string) (string, error) {
-			return maskText(s, mask, false)
-		})
+		scan := textMask{scan: func(s string) (string, error) { return x.escaped(ctx, s, mask) }}
+		masked, maskErr := walk(raw, scan.text)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -123,7 +122,7 @@ func (h *history) text(ctx context.Context, s string, result bool) (string, erro
 	// separate user-visible events. Never share this cache across results.
 	scanned := make(map[string]string)
 	shown := make(map[string]bool)
-	return maskText(s, func(raw string) (string, error) {
+	mask := func(raw string) (string, error) {
 		if safe, ok := scanned[raw]; ok {
 			return safe, nil
 		}
@@ -132,7 +131,9 @@ func (h *history) text(ctx context.Context, s string, result bool) (string, erro
 			scanned[raw] = safe
 		}
 		return safe, err
-	}, result)
+	}
+	scan := textMask{result: result, scan: func(raw string) (string, error) { return h.escaped(ctx, raw, mask) }}
+	return scan.text(s)
 }
 
 func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) (string, error) {

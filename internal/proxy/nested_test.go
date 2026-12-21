@@ -21,6 +21,35 @@ func TestToolResultJSONStringsAreMasked(t *testing.T) {
 			t.Run(string(mode)+path, func(t *testing.T) {
 				f := setup(t)
 				h := quotedPassword(t, f)
+				capture := func(t *testing.T, value string) string {
+					t.Helper()
+					sent, _ := f.post(exchange{path: path, body: fmt.Sprintf(body, value), mode: mode, reply: `{}`})
+					text, _, _ := strings.Cut(resultText(t, path, sent), "\n[igy]")
+					return text
+				}
+				for name, tail := range map[string]string{
+					"truncated":      "\n{\"exit\":0}",
+					"trailing-comma": ",}",
+					"duplicate":      `,"stdout":"ok"}`,
+				} {
+					t.Run(name, func(t *testing.T) {
+						// Compare both members before a map decoder can discard the first.
+						const prefix = `INFO {"stdout":`
+						got := capture(t, prefix+fmt.Sprintf("%q", quoted)+tail)
+						require.Equal(t, prefix+fmt.Sprintf("%q", h)+tail, got)
+					})
+				}
+				for name, closing := range map[string]string{"wrapped": "}", "truncated-wrapper": ""} {
+					t.Run(name, func(t *testing.T) {
+						log := fmt.Sprintf(`INFO {"stdout":%q,%q:1}`, quoted, quoted)
+						got := capture(t, fmt.Sprintf(`{"stdout":%q`, log)+closing)
+						require.Equal(t, closing == "}", strings.HasSuffix(got, "}"))
+						var wrapper struct{ Stdout string }
+						require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(got, "}")+"}"), &wrapper))
+						require.True(t, strings.HasPrefix(wrapper.Stdout, "INFO "))
+						require.JSONEq(t, fmt.Sprintf(`{"stdout":%q,%q:1}`, h, h), strings.TrimPrefix(wrapper.Stdout, "INFO "))
+					})
+				}
 				doc := fmt.Sprintf(`{"stdout":%q,"map":{%q:"ok"}}`, quoted, quoted)
 				pretty := fmt.Sprintf("{\n  \"stdout\" : %q,\n  \"map\" : {\n    %q : \"ok\"\n  }\n}", quoted, quoted)
 				for _, tc := range []struct{ name, prefix, record, suffix string }{
@@ -36,8 +65,7 @@ func TestToolResultJSONStringsAreMasked(t *testing.T) {
 					{"array", "[INFO] [", doc, "] [ok]"},
 				} {
 					t.Run(tc.name, func(t *testing.T) {
-						sent, _ := f.post(exchange{path: path, body: fmt.Sprintf(body, tc.prefix+tc.record+tc.suffix), mode: mode, reply: `{}`})
-						text, _, _ := strings.Cut(resultText(t, path, sent), "\n[igy]")
+						text := capture(t, tc.prefix+tc.record+tc.suffix)
 						require.True(t, strings.HasPrefix(text, tc.prefix), text)
 						require.True(t, strings.HasSuffix(text, tc.suffix), text)
 						require.JSONEq(t, fmt.Sprintf(`{"stdout":%q,"map":{%q:"ok"}}`, h, h), strings.TrimSuffix(strings.TrimPrefix(text, tc.prefix), tc.suffix))

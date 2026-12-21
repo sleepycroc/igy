@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sleepycroc/igy/internal/config"
-	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/keystore"
 	"github.com/sleepycroc/igy/internal/proxy"
 	"github.com/sleepycroc/igy/internal/vault"
@@ -57,11 +56,7 @@ func runProxy(ctx context.Context, mode proxy.Mode) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, v.Close()) }()
-	e, err := engine.New(cfg, v)
-	if err != nil {
-		return err
-	}
-	handler, err := proxy.New(cfg.Proxy, e, mode)
+	handler, err := proxy.New(cfg, v, mode)
 	if err != nil {
 		return err
 	}
