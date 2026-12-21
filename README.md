@@ -1,18 +1,161 @@
 # igy
 
-## Build from source
+`igy` is an open-source Go CLI that keeps your own secrets (API keys, passwords) and personal data (email, phone, Korean RRN, card numbers, registered names) out of what AI coding assistants (Claude Code, Codex, omo) send to model providers and store in transcripts.
 
-With Go 1.27 and Make installed, run from the repository root:
+Saved values become placeholder tokens such as `⟦KEY:openai_test_7f3aQ⟧`. A token is resolved back to the real value only for local execution where policy allows, with visible `[igy]` notices. Everything is stored locally in an encrypted SQLite vault; there is no server or account.
+
+## Install and build
+
+Requires Go 1.27 (`go 1.27.0` in `go.mod`). From the repository root:
 
 ```sh
 make build
 ./bin/igy version
 ```
 
-Local builds print `dev`. To set a release version, run
-`go build -ldflags="-X github.com/sleepycroc/igy/internal/cli.version=v1.2.3" -o bin/igy ./cmd/igy`.
+Or without Make:
 
-Run `make check` with golangci-lint v2.16.0 and a C compiler installed
-to check formatting, lint the code, and run tests with the race detector.
+```sh
+go build -o bin/igy ./cmd/igy
+```
+
+Local builds print `dev`. To embed a release version:
+
+```sh
+go build -ldflags="-X github.com/sleepycroc/igy/internal/cli.version=v1.2.3" -o bin/igy ./cmd/igy
+```
+
+## Quickstart
+
+Run in a fresh `IGY_HOME` with a fake key (values are read from a hidden prompt or stdin, never argv):
+
+```sh
+export IGY_HOME="$(mktemp -d)"
+
+# 1. Create the vault (prints the recovery key once; use --passphrase if no OS keyring)
+# Note: with a passphrase-only vault (no OS keyring), interactive commands prompt for the
+# passphrase, but `igy proxy` and `igy run` cannot unlock it yet and fail with
+# "master key unavailable"; use an OS keyring for those commands for now (tracked in issue #47).
+./bin/igy init
+
+# 2. Save a value via stdin and print its token
+printf '%s\n' 'sk-proj-FAKE-example' | ./bin/igy add --type KEY --label "openai test"
+
+# 3. List tokens and public metadata
+./bin/igy list
+
+# 4. Install hooks and proxy routing for a harness (claude, codex, or omo)
+./bin/igy setup --harness claude
+
+# 5. Inspect connection state, tier, and protection limits
+./bin/igy status
+```
+
+Start the local proxy in a separate terminal (using the mode reported by `igy setup` and `igy status`), then launch the assistant through `igy run` so pasted and argv prompts are masked before the harness sees them:
+
+```sh
+./bin/igy proxy --mode mask-only
+```
+
+```sh
+./bin/igy run claude
+```
+
+Other commands:
+
+- `igy import <file.env>` — register detected values from a `.env` file without modifying it
+- `igy delete <token>` — permanently erase a value, leaving a tombstone and deny-list hash (does not revoke at the provider)
+- `igy ignore [token]` — ignore a false positive by token or by value on stdin
+- `igy scrub <claude|codex>` — mask residual values in Claude Code or Codex session storage
+- `igy vault export <path>` / `igy vault import <path>` — export or install an encrypted vault snapshot
+- `igy recover` — replace the master key using the recovery key
+- `igy setup --harness <name> --dry-run` / `--remove` — preview or revert harness integration
+
+## Configuration and policy
+
+`igy` reads `$IGY_HOME/config.toml` (default: `<user config dir>/igy/config.toml`). An invalid config is rejected and never widens permissions.
+
+```toml
+[proxy]
+listen = "127.0.0.1:8080"
+anthropic_base_url = "https://api.anthropic.com"
+openai_base_url = "https://api.openai.com"
+
+[policy]
+allowed_paths = [
+  # "/absolute/path/to/extra-secret-file",
+]
+```
+
+Default restore policy:
+
+| Destination | Keys and passwords | Personal data |
+|---|---|---|
+| Command execution | restore | restore |
+| Secret files (`.env`, `.env.*` except `.env.example`, `.env.sample`, `.env.template`, `.env.dist`) | restore | restore |
+| Ordinary source code | block | restore |
+| External-send tools (Slack, email, issues) | block | restore |
+| `policy.allowed_paths` | restore | restore |
+
+Exit checks fail closed: unknown, malformed, deleted, or near-miss tokens are blocked, never fuzzy-restored. If an operation's text contains any credential indicator substring (such as `pass`, `secret`, `token`, `key`, `auth`, `bearer`), every placeholder in that operation gets the strictest policy with atomic refusal. Proxy masking matches saved values in raw text (including JSON-escaped encodings) without relying solely on JSON parsing.
+
+## Harnesses, tiers, and limits
+
+`igy` uses one restore boundary per harness: when a pre-tool hook is active, the hook restores and the proxy runs in `--mode mask-only`. All three adapters currently report `tier=basic` and `restore=hook`; none is advertised as token-only storage.
+
+| Harness | Protection | Known limitations |
+|---|---|---|
+| **Claude Code** | `igy run claude` masks pasted/argv prompts; `PreToolUse` restores Bash, Write `content`, and Edit `new_string`; `PostToolUse` masks tool output; scrub hooks and exit scrub clean session JSONL. | Typed keystrokes and PreToolUse `hook_success` output stay in session JSONL until scrubbed. Other tools carrying tokens are denied. Hook crashes/timeouts block only on Claude Code >= 2.1.295 (`onFailure: "block"`). |
+| **Codex** | `igy run codex` masks pasted/argv prompts; `PreToolUse` restores Bash; `PostToolUse` masks results for the model; scrub hooks and exit scrub clean rollout JSONL. | Requires trusted hooks and the `igy` provider (`OPENAI_API_KEY`); provider overrides can bypass masking. Only Bash is restored. Hook crashes and timeouts fail open. Restored commands and raw tool output can appear on stdout under `igy run` or stderr in direct `exec`. SQLite/WAL can retain values. |
+| **omo** | `extensions/igy.js` masks `input` and `tool_result` before session JSONL; `tool_call` restores `bash`; handler errors block calls. | Requires `extensions/igy.js` enabled and `igy` on `PATH`. Only `bash` is restored. Live progress (`tool_execution_update` / stdout) exposes restored commands and raw results. History, tool details, and other plugins are not protected. Proxy routes Anthropic and OpenAI only. |
+
+## Notices
+
+`igy` emits four kinds of `[igy]` notices so the model and user know what happened:
+
+- `[igy] masked: ...` — a real value was replaced with a token (first time per session)
+- `[igy] token info: ...` — metadata and format check for a token new to the session (first time per session)
+- `[igy] restored: ...` — a token was replaced with the real value for a tool run (every run)
+- `[igy] blocked: ...` — a restore was refused, with the reason (always)
+
+Notices use harness hook channels where available, and fall back to proxy-inserted assistant text where the harness does not render user-visible hook notices. First-time notices (`masked`, `token info`, and the protocol line) are delivered at most once per session.
+
+## Threat model and limitations
+
+Protects against:
+
+- Real values sent to model providers.
+- Real values stored in harness logs, memory, history, backups, and sync (within the per-harness limits above).
+- Prompt-injected attempts to place keys into source code or external-send tools.
+
+Does not protect against:
+
+- A compromised machine (the vault key is local).
+- Terminal output or scrollback showing restored commands or raw tool output.
+- Values shown in screenshots (no OCR masking in v1).
+- Uses of a real value after it is legitimately written to `.env` and read by other programs.
+- Input typed after `igy run` exits (buffered bytes are discarded; later input belongs to your shell).
+- Passphrase-only vaults (no OS keyring): interactive commands prompt for the passphrase, but `igy proxy` and `igy run` cannot unlock them yet and fail with "master key unavailable"; use an OS keyring for those commands for now (tracked in issue #47).
+
+Out of scope for v1: MCP vault listing, live provider validity checks, entropy/NER detection, and display-time token restore.
+
+## Vault metadata and detection
+
+- **Vault (`$IGY_HOME/vault.db`)**: SQLite in WAL mode. A random data key is wrapped by the master key (OS keyring, argon2id passphrase, or `IGY_MASTER_KEY`) and the recovery key. Real values are AES-256-GCM encrypted and indexed by keyed HMAC. Metadata columns (token, type, provider, evidence, label, timestamps, tombstone) are stored in clear text — never put a secret in `--label`.
+- **Detection**: deterministic code only (no LLM). Uses a vendored curated subset of gitleaks rules (pinned revision, MIT notice) for API keys, format/checksum detectors for email, phone, Korean RRN (date and gender digit; check digit not required), and card numbers (Luhn), plus exact Aho-Corasick matching for user-registered values.
+
+## Development
+
+Run formatting, lint, and race-detector unit tests (requires `golangci-lint` v2.16.0 and a C compiler):
+
+```sh
+make check
+```
+
+Run end-to-end tests:
+
+```sh
+go test -tags e2e ./e2e/...
+```
 
 Git conventions: [docs/contributing/git](docs/contributing/git/)
