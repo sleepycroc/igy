@@ -5,12 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/sleepycroc/igy/internal/adapter"
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/exitcheck"
-	"github.com/sleepycroc/igy/internal/token"
 )
 
 type payload struct {
@@ -38,11 +36,7 @@ type specific struct {
 	ToolOutput json.RawMessage            `json:"updatedToolOutput,omitempty"`
 }
 
-var (
-	errPayload = errors.New("unexpected Claude Code hook payload")
-	// errUnrestorable denies a tool whose input igy cannot rewrite field by field.
-	errUnrestorable = errors.New("tool input cannot carry restored values")
-)
+var errPayload = errors.New("unexpected Claude Code hook payload")
 
 // restorable names the single input field that receives restored values.
 // Other fields keep their tokens: an Edit old_string with a token fails to
@@ -64,21 +58,18 @@ func prompt(p payload) (adapter.Request, error) {
 }
 
 func preTool(p payload) (adapter.Request, error) {
-	op, err := operation(p.Input)
+	op, err := adapter.Operation(p.Input)
 	if err != nil {
 		return adapter.Request{}, errPayload
 	}
 	field, ok := restorable[p.Tool]
 	if !ok {
-		// Any handle, in any encoded layer, denies a tool igy cannot rewrite.
-		for view := range exitcheck.DecodedViews(op) {
-			if len(token.Scan(view)) != 0 {
-				return adapter.Request{}, errUnrestorable
-			}
+		if err = adapter.CheckUnrestorable(op); err != nil {
+			return adapter.Request{}, err
 		}
 		apply := func(s *specific, text string) error {
 			if text != op {
-				return errUnrestorable
+				return adapter.ErrUnrestorable
 			}
 			return nil
 		}
@@ -108,24 +99,6 @@ func preTool(p payload) (adapter.Request, error) {
 		Session: p.Session, CallID: p.CallID, Text: text, Operation: op,
 		Destination: dst, Encode: encoder(p, apply),
 	}, nil
-}
-
-// operation re-encodes the decoded input without HTML escaping, so the policy
-// sees every field (decision 49) and escaped delimiters as literal handles.
-func operation(input map[string]json.RawMessage) (string, error) {
-	raw, err := json.Marshal(input)
-	if err != nil {
-		return "", err
-	}
-	var value any
-	if err = json.Unmarshal(raw, &value); err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	err = enc.Encode(value)
-	return strings.TrimSuffix(b.String(), "\n"), err
 }
 
 // destination binds file tools to the resolved write target, so a symlink

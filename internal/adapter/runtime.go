@@ -10,6 +10,10 @@ import (
 	"github.com/sleepycroc/igy/internal/engine"
 )
 
+// Metadata encodes transport metadata without claiming a prompt notice or
+// consuming a tool receipt.
+const Metadata Flow = "metadata"
+
 // Runtime borrows the unlocked engine for one hook invocation.
 type Runtime struct {
 	Engine      *engine.Engine
@@ -35,6 +39,8 @@ func (r *Runtime) Handle(ctx context.Context, event Event, req Request) ([]byte,
 		req.Session = engine.Session(strconv.Itoa(len(name)) + ":" + name + ":" + string(req.Session))
 	}
 	switch event.Flow {
+	case Metadata:
+		return req.Encode(Response{})
 	case PreTool:
 		return r.restore(ctx, event, req)
 	case RewritePrompt, ObservePrompt, PostTool:
