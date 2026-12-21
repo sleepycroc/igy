@@ -50,65 +50,21 @@ func (v *Vault) digest(domain, value string) []byte {
 	return mac.Sum(nil)
 }
 
-func (v *Vault) lookupKey(kind token.Type, value string) ([]byte, error) {
-	norm, err := token.Normalize(kind, value)
-	if err != nil {
-		return nil, err
-	}
-	if norm == "" {
-		return nil, ErrEmpty
-	}
-	return v.digest(string(kind), norm), nil
-}
-
-const byValue = `SELECT token,deleted IS NOT NULL FROM entries WHERE lookup=?`
-
-func lookup(row *sql.Row) (string, error) {
-	var handle string
-	var deleted bool
-	if err := row.Scan(&handle, &deleted); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", ErrUnknown
-		}
-		return "", err
-	}
-	if deleted {
-		return handle, ErrDenied
-	}
-	return handle, nil
-}
-
-// Lookup returns the canonical token or ErrUnknown/ErrDenied.
-func (v *Vault) Lookup(ctx context.Context, kind token.Type, value string) (string, error) {
-	key, err := v.lookupKey(kind, value)
-	if err != nil {
-		return "", err
-	}
-	return lookup(v.db.QueryRowContext(ctx, byValue, key))
-}
-
 // GetOrCreate serializes the deny check, lookup and insert across processes.
 // Existing entries retain the first spelling, label and provider.
 func (v *Vault) GetOrCreate(ctx context.Context, in Entry) (string, error) {
-	key, err := v.lookupKey(in.Type, in.Value)
+	id, err := v.identify(in.Type, in.Value)
 	if err != nil {
 		return "", err
 	}
 	var handle string
 	err = transaction(ctx, v.db, func(tx *sql.Tx) error {
-		var denied bool
-		if e := tx.QueryRowContext(ctx, denyQuery, v.digest("deny", in.Value)).Scan(&denied); e != nil {
-			return e
-		}
-		if denied {
-			return ErrDenied
-		}
-		found, e := lookup(tx.QueryRowContext(ctx, byValue, key))
+		found, e := id.lookup(ctx, tx)
 		if !errors.Is(e, ErrUnknown) {
 			handle = found
 			return e
 		}
-		handle, e = v.insert(ctx, tx, pending{Entry: in, key: key})
+		handle, e = v.insert(ctx, tx, pending{Entry: in, identity: id})
 		return e
 	})
 	if err != nil {
@@ -119,7 +75,7 @@ func (v *Vault) GetOrCreate(ctx context.Context, in Entry) (string, error) {
 
 type pending struct {
 	Entry
-	key []byte
+	identity
 }
 
 func (in Entry) wireLabel() string {
@@ -148,9 +104,10 @@ func (v *Vault) insert(ctx context.Context, tx *sql.Tx, in pending) (string, err
 		}
 		sealed := v.aead.Seal(nonce, nonce, []byte(in.Value), []byte(handle))
 		var stored string
-		err = tx.QueryRowContext(ctx, `INSERT INTO entries(token,kind,lookup,sealed,provider,evidence,label,created)
-			VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
-			handle, in.Type, in.key, sealed, in.Provider, in.Evidence, in.Label, v.now()).Scan(&stored)
+		err = tx.QueryRowContext(ctx, `INSERT INTO entries
+			(token,kind,lookup,exact,sealed,provider,evidence,label,created)
+			VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
+			handle, in.Type, in.typed, in.exact, sealed, in.Provider, in.Evidence, in.Label, v.now()).Scan(&stored)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return stored, err
 		}

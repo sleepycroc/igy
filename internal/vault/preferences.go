@@ -8,6 +8,15 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
+// Ignore decisions remain type-specific even for identical bytes.
+func (v *Vault) lookupKey(kind token.Type, value string) ([]byte, error) {
+	norm, err := normalized(kind, value)
+	if err != nil {
+		return nil, err
+	}
+	return v.digest(string(kind), norm), nil
+}
+
 // Ignore marks a normalized false positive. This never clears a denial.
 func (v *Vault) Ignore(ctx context.Context, kind token.Type, value string) error {
 	key, err := v.lookupKey(kind, value)

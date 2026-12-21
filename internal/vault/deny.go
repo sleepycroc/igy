@@ -11,19 +11,18 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
-const denyQuery = `SELECT EXISTS(SELECT 1 FROM deny WHERE digest=?)`
-
 // Denied checks exact bytes regardless of type, and equivalent spellings
 // under the specified type's normalization rule.
 func (v *Vault) Denied(ctx context.Context, kind token.Type, value string) (bool, error) {
-	key, err := v.lookupKey(kind, value)
-	if err != nil {
+	_, err := v.Lookup(ctx, kind, value)
+	switch {
+	case errors.Is(err, ErrDenied):
+		return true, nil
+	case errors.Is(err, ErrUnknown):
+		return false, nil
+	default:
 		return false, err
 	}
-	var denied bool
-	err = v.db.QueryRowContext(ctx, denyQuery+` OR EXISTS(
-		SELECT 1 FROM entries WHERE lookup=? AND deleted IS NOT NULL)`, v.digest("deny", value), key).Scan(&denied)
-	return denied, err
 }
 
 // Delete atomically erases the ciphertext, retaining the token and keyed

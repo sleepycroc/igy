@@ -35,7 +35,9 @@ CREATE TABLE deny (
 CREATE TABLE ignored (digest BLOB PRIMARY KEY) STRICT;
 CREATE TABLE notices (
  session TEXT NOT NULL, token TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(session,token,kind)
-) STRICT;`}
+) STRICT;`, `
+ALTER TABLE entries ADD COLUMN exact BLOB;
+CREATE UNIQUE INDEX entries_exact ON entries(exact);`}
 
 func connect(path string, writable bool) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
