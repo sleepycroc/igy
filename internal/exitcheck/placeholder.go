@@ -46,13 +46,14 @@ func (c inspection) placeholders(ctx context.Context, text string, offset int) [
 	blocks := make([]Block, 0, len(matches))
 	for _, m := range matches {
 		start, end := m[0], m[1]
-		hint, contextual := c.positions[offset+start]
+		hint := c.fields.at(offset + start)
+		contextual := hint.kind != ""
 		if !contextual && m[2] < 0 {
 			continue
 		}
 		if m[2] >= 0 {
 			explicit := hintFor(text[start:end])
-			if !contextual || explicit.kind == token.PW {
+			if c.fields.index[offset+start].kind == "" || explicit.kind == token.PW {
 				hint.kind = explicit.kind
 			}
 			if explicit.service != "" {

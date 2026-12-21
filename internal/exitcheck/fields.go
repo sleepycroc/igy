@@ -24,10 +24,15 @@ type fieldIndex map[int]fieldHint
 // CredentialPositions identifies credential values for masking, annotation
 // and exit policy. Keep the untrimmed start for exact registered passwords.
 func CredentialPositions(text string) map[int]token.Type {
-	fields := ScanFields(text).index
-	result := make(map[int]token.Type, len(fields))
-	for offset, hint := range fields {
+	fields := ScanFields(text)
+	result := make(map[int]token.Type, len(fields.index))
+	for offset, hint := range fields.index {
 		result[offset] = hint.kind
+	}
+	for _, span := range token.Scan(text) {
+		if kind := fields.Kind(span.Start); kind != "" {
+			result[span.Start] = kind
+		}
 	}
 	return result
 }
@@ -71,13 +76,15 @@ var (
 
 // Fields retains original byte positions, including JSON escape boundaries.
 type Fields struct {
-	index   fieldIndex
-	padding map[int]int
+	index     fieldIndex
+	padding   map[int]int
+	operation fieldHint
+	ordinary  []bool
 }
 
 // Kind reports the contextual credential type or the empty type.
 func (f Fields) Kind(start int) token.Type {
-	return f.index[start].kind
+	return f.at(start).kind
 }
 
 // ContentStart skips the tail of a JSON whitespace escape if a raw detector
@@ -88,25 +95,23 @@ func (f Fields) ContentStart(start int) int {
 
 type fieldScanner struct {
 	Fields
-	pending      fieldHint
-	json         jsonCursor
-	indent       int
-	quote        byte
-	block        bool
-	checkFillers bool
+	pending fieldHint
+	json    jsonCursor
+	indent  int
+	quote   byte
+	block   bool
 }
 
 // ScanFields tokenizes assignments, arguments and structured fields once.
 func ScanFields(text string) Fields {
-	return scanFields(text, false)
-}
-
-func scanFields(text string, checkFillers bool) Fields {
-	s := fieldScanner{Fields: Fields{index: make(fieldIndex)}, checkFillers: checkFillers}
+	s := fieldScanner{Fields: Fields{index: make(fieldIndex), ordinary: make([]bool, len(text))}}
 	for base := 0; base < len(text); {
 		raw, _, _ := strings.Cut(text[base:], "\n")
 		line := fragment{text: strings.TrimSuffix(raw, "\r"), base: base}
 		base += len(raw) + 1
+		// Collect indicators before any syntax-specific path can consume
+		// this line as a continuation, block body, or nested object.
+		s.observe(withoutComment(line.text))
 		s.line(line)
 	}
 	return s.Fields

@@ -44,7 +44,7 @@ type Checker struct {
 // Preserve field context across the gaps between handles, without scanning
 // the handles themselves or interpreting restored values as placeholders.
 type inspection struct {
-	positions fieldIndex
+	fields Fields
 	Checker
 }
 
@@ -87,8 +87,9 @@ func (c Checker) Check(ctx context.Context, dst Destination, text string) (Resul
 	return result, nil
 }
 
-// CheckAll returns either the complete result or every refusal in source
-// order. Offsets refer to the original input, not a reconstructed suffix.
+// CheckAll reports direct refusals in source order. If there are none,
+// report the handles denied solely by the operation-wide credential rule.
+// A propagated denial must not hide the filler that caused the refusal.
 func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Result, []Block) {
 	// A token boundary does not start a new field.
 	if m := standalone.FindStringSubmatchIndex(text); m != nil {
@@ -97,9 +98,9 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 		return Result{}, []Block{*b}
 	}
 	spans := token.Scan(text)
-	input := inspection{Checker: c, positions: scanFields(text, true).index}
+	input := inspection{Checker: c, fields: ScanFields(text)}
 	values := make([]Value, len(spans))
-	var blocks []Block
+	var blocks, propagated []Block
 	offset := 0
 	for i, span := range spans {
 		if span.Start < offset {
@@ -117,12 +118,17 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 			continue
 		}
 		value, b := c.resolve(ctx, dst, span.Token)
-		if hint, contextual := input.positions[span.Start]; b == nil && contextual {
-			b = c.Policy.Check(dst, hint.kind)
+		indirect := b == nil && input.fields.index[span.Start].kind == ""
+		if kind := input.fields.Kind(span.Start); b == nil && kind != "" {
+			b = c.Policy.Check(dst, kind)
 		}
 		if b != nil {
 			b.Start, b.End, b.Token = span.Start, span.End, span.Token
-			blocks = append(blocks, *b)
+			if indirect {
+				propagated = append(propagated, *b)
+			} else {
+				blocks = append(blocks, *b)
+			}
 			continue
 		}
 		values[i] = value
@@ -130,6 +136,9 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 	blocks = append(blocks, input.checkGap(ctx, text[offset:], offset)...)
 	if len(blocks) != 0 {
 		return Result{}, blocks
+	}
+	if len(propagated) != 0 {
+		return Result{}, propagated
 	}
 	if len(spans) == 0 {
 		return Result{Text: text}, nil

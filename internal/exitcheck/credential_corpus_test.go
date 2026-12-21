@@ -53,14 +53,14 @@ func corpus(t *testing.T) []credentialCase {
 		{"envExport", "\nexport PASSWORD={value} # account\n", pw, nil},
 		{"envBareKey", "KEY={value}", key, nil},
 		{"envExportKey", "export KEY={value}", key, nil},
-		{"envBlank", "PASSWORD=\n\n  {value}", "", nil},
-		{"envComment", "PASSWORD= # empty\n  {value}", "", nil},
+		{"envBlank", "PASSWORD=\n\n  {value}", pw, nil},
+		{"envComment", "PASSWORD= # empty\n  {value}", pw, nil},
 		{"envNext", "API_KEY=\r\n# PASSWORD=unused\r\n\r\nexport SECRET={value}", key, nil},
 		{"envCommentOnly", "  # export API_KEY={value}", "", nil},
-		{"envTrailingComment", "PASSWORD=foo # API_KEY={value}", "", nil},
+		{"envTrailingComment", "PASSWORD=foo # API_KEY={value}", pw, nil},
 		{"envQuotedHash", "export PASSWORD='foo # {value}' # after", pw, nil},
 		{"envQuotedBlank", "export API_KEY=\"\r\n\r\n  {value}\"", key, nil},
-		{"envQuoteEnded", "PASSWORD=\"\n  foo\"\n  {value}", "", nil},
+		{"envQuoteEnded", "PASSWORD=\"\n  foo\"\n  {value}", pw, nil},
 		{"yamlFlat", "api_key: '{value}'", key, nil},
 		{"yamlPlain", "api_key: {value}", key, nil},
 		{"yamlInline", "account:\n  password: '{value}'\n", pw, nil},
@@ -75,15 +75,15 @@ func corpus(t *testing.T) []credentialCase {
 		{"yamlWhitespace", "account:\r\n  api_key:\r\n    \r\n    \"{value}\"\r\n", key, nil},
 		{"yamlComment", "password: # personal account\n  {value}\n", pw, nil},
 		{"yamlCommentOnly", "password:\n# pending\n  # note\n\n  {value} # done", pw, nil},
-		{"yamlCommentSibling", "account:\n  password: # empty\n\n  contact: {value}", "", nil},
+		{"yamlCommentSibling", "account:\n  password: # empty\n\n  contact: {value}", pw, nil},
 		{"yamlNextField", "password: # empty\n\napi_key: {value}", key, nil},
-		{"yamlCommentKey", "password:\n  # api_key: {value}\n  next", "", nil},
+		{"yamlCommentKey", "password:\n  # api_key: {value}\n  next", pw, nil},
 		{"yamlBlockLiteral", "password: |\n\n  {value}\n", pw, nil},
 		{"yamlBlockFold", "api_key: >\r\n  first\r\n\r\n  {value}\r\n", key, nil},
 		{"yamlBlockStrip", "  password: |- # strip\n    first\n    {value}\n", pw, nil},
 		{"yamlBlockKeep", "  token: >+\n    # note\n    {value}", key, nil},
-		{"yamlBlockSibling", "account:\n  password: |+\n    first\n\n  contact: {value}", "", nil},
-		{"yamlBlockDedent", "api_key: >-\n  first\n{value}", "", nil},
+		{"yamlBlockSibling", "account:\n  password: |+\n    first\n\n  contact: {value}", pw, nil},
+		{"yamlBlockDedent", "api_key: >-\n  first\n{value}", key, nil},
 		{"yamlQuoteEscaped", "password: \"before \\\" #\n  {value}\" # end", pw, nil},
 		{"yamlQuotedBlank", "'password':\n\n  '{value}'\n", pw, nil},
 		{"yamlNestedOpen", "account:\n  password:\n    '\n     {value}'\n", pw, nil},
@@ -97,10 +97,10 @@ func corpus(t *testing.T) []credentialCase {
 		{"jsonWhitespace", "{\r\n \"api_key\"\r\n \r\n :\r\n \t\r\n \"{value}\"\r\n}", key, nil},
 		{"jsonHash", `{"password":"text # {value}"}`, pw, nil},
 		{"jsonHashBeforeKey", `{"note":"# not a comment","password":"{value}"}`, pw, nil},
-		{"jsonHashNotKey", `{"note":"# password: {value}"}`, "", nil},
-		{"jsonAfterCredential", `{"secret":"a # b","contact":"{value}"}`, "", nil},
-		{"jsonNullSibling", `{"secret":null,"contact":"{value}"}`, "", nil},
-		{"jsonNumberSibling", `{"token":42, "email":"{value}"}`, "", nil},
+		{"jsonHashNotKey", `{"note":"# password: {value}"}`, pw, nil},
+		{"jsonAfterCredential", `{"secret":"a # b","contact":"{value}"}`, key, nil},
+		{"jsonNullSibling", `{"secret":null,"contact":"{value}"}`, key, nil},
+		{"jsonNumberSibling", `{"token":42, "email":"{value}"}`, key, nil},
 		{"jsonNeighbor", "{\"api_key\":\n  \"{value}\",\"user\":\"" + wire + "\"}", key, nil},
 		{"flag", "token:\r\n  client --client-secret='{value}'", key, nil},
 		{"nestedFlag", "token:\n  --password {value}", pw, nil},
@@ -135,11 +135,11 @@ func corpus(t *testing.T) []credentialCase {
 		{"authorization", "Authorization: Bearer {value}", key, nil},
 		{"bearer", "Bearer {value}", key, nil},
 		{"nestedBearer", "secret: Bearer {value}", key, nil},
-		{"emptyEquals", "PASSWORD=\n{value}", "", nil},
-		{"emptyEqualsCRLF", "API_KEY= \r\n  {value}", "", nil},
-		{"unindented", "secret:\n{value}", "", nil},
-		{"otherChild", "secret:\n  contact: {value}", "", nil},
-		{"sibling", "account:\n  password:\n  {value}", "", nil},
+		{"emptyEquals", "PASSWORD=\n{value}", pw, nil},
+		{"emptyEqualsCRLF", "API_KEY= \r\n  {value}", key, nil},
+		{"unindented", "secret:\n{value}", key, nil},
+		{"otherChild", "secret:\n  contact: {value}", key, nil},
+		{"sibling", "account:\n  password:\n  {value}", pw, nil},
 		{"prose", "password {value}", "", nil},
 		{"reset", "Reset the password {value}", "", nil},
 		{"echoPassword", "echo password {value}", "", nil},
@@ -203,7 +203,8 @@ func runCases(t *testing.T, cases []credentialCase) {
 				tc.checkLiteral(t, c)
 				return
 			}
-			text := strings.Replace(tc.text, "{value}", wire, 1)
+			form := tc.checkNeighbour(t, c, wire)
+			text := strings.Replace(form, "{value}", wire, 1)
 			require.Equal(t, tc.kind, exitcheck.CredentialPositions(text)[len(before)])
 			for _, dst := range []exitcheck.Destination{exitcheck.ExternalSend("mail"), exitcheck.File("code.go"), exitcheck.File(".env.example"), exitcheck.Command{}} {
 				got, b := c.Check(t.Context(), dst, text)
@@ -217,7 +218,7 @@ func runCases(t *testing.T, cases []credentialCase) {
 				require.Equal(t, exitcheck.Denied, b.Reason)
 				require.Equal(t, len(before), b.Start)
 			}
-			filler := strings.Replace(tc.text, "{value}", "xxx", 1)
+			filler := strings.Replace(form, "{value}", "xxx", 1)
 			got, b := c.Check(t.Context(), exitcheck.Command{}, filler)
 			if tc.kind == "" {
 				require.Nil(t, b)

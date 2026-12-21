@@ -146,7 +146,13 @@ func TestCredentialPositionsAfterEmptyFields(t *testing.T) {
 		})
 	}
 	for _, prefix := range []string{"PASSWORD=\n", "API_KEY= \r\n  ", "secret:\n"} {
-		r, b := c.Check(t.Context(), exitcheck.ExternalSend("mail"), prefix+token.Format(email))
+		text := prefix + token.Format(email)
+		r, b := c.Check(t.Context(), exitcheck.ExternalSend("mail"), text)
+		require.Zero(t, r)
+		require.NotNil(t, b)
+		require.Equal(t, exitcheck.Denied, b.Reason)
+		require.Equal(t, len(prefix), b.Start)
+		r, b = c.Check(t.Context(), exitcheck.Command{}, text)
 		require.Nil(t, b)
 		require.Equal(t, prefix+"agent@example.invalid", r.Text)
 	}

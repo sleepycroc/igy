@@ -31,12 +31,12 @@ func commandCases(wire string) []credentialCase {
 		{"arrayShort", `["mkdir","-p","{value}"]`, "", nil},
 		{"arrayUnlisted", `["client","--pw","{value}"]`, "", nil},
 		{"arrayWord", `["echo","password","{value}"]`, "", nil},
-		{"arrayNotWholeFlag", `["echo","some --password","{value}"]`, "", nil},
+		{"arrayNotWholeFlag", `["echo","some --password","{value}"]`, pw, nil},
 		{"literalShort", "probe -p {value} --user " + wire, "", nil},
 		{"quotedShort", `probe "-p" "changeme"`, "", nil},
 		{"ordinaryCopy", "cp -p placeholder backup", "", nil},
 		{"arrayPositional", `["echo","xxx"]`, "", nil},
-		{"arrayUser", `["--password","fake","--user","{value}"]`, "", nil},
+		{"arrayUser", `["--password","fake","--user","{value}"]`, pw, nil},
 	}
 	options := []struct {
 		name string

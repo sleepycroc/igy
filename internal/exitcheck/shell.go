@@ -59,19 +59,29 @@ func (s *fieldScanner) command(line fragment) {
 		}
 		word := fragment{text: rest.text[:end], base: rest.base}
 		rest = rest.drop(end).trim()
-		// A shell script has its own command separators and assignment
-		// prefixes. Scan its contents once, in the inner command.
-		if s.checkFillers && (!state.shell || !state.source) {
-			s.fallback(&state, word, rest.text)
+		// An actual argument after a completed prefix is the only exemption.
+		// A script is a command in its own right, not a literal argument.
+		if state.ordinaryArgument(word.text) {
+			for i := range len(word.text) {
+				s.ordinary[word.base+i] = true
+			}
 		}
 		s.word(&state, word)
 	}
 }
 
 type commandState struct {
-	keyword                                      fieldHint
 	next                                         fieldHint
 	assigned, executable, literal, shell, source bool
+}
+
+func (state commandState) ordinaryArgument(word string) bool {
+	if !state.assigned || !state.executable || state.shell || state.next.kind != "" {
+		return false
+	}
+	// An option containing its own indicator (e.g. an attached auth
+	// header) cannot be proven ordinary just because the command has a prefix.
+	return state.literal || !strings.HasPrefix(word, "-") || !indicator.MatchString(word)
 }
 
 func scriptOption(word string) bool {
@@ -92,6 +102,8 @@ func (s *fieldScanner) word(state *commandState, word fragment) {
 	case part.text == "--":
 		state.literal = true
 	case !state.executable && (part.text == "export" || envTool.MatchString(part.text)):
+		// Start a new prefix. Options to env are not the child executable.
+		state.assigned = false
 		return
 	case !state.executable && s.environment(word):
 		state.assigned = true
@@ -102,7 +114,7 @@ func (s *fieldScanner) word(state *commandState, word fragment) {
 			state.executable = true
 			state.shell = shellName.MatchString(part.text)
 		}
-		state.source = scriptOption(part.text)
+		state.source = state.shell && scriptOption(part.text)
 		state.next = s.option(word)
 	}
 }
@@ -111,16 +123,11 @@ func proseBoundary(word string) bool {
 	return strings.HasPrefix(word, "[") || strings.HasPrefix(word, "⟦") || word[0] >= 128
 }
 
-func binding(text string) bool {
-	name, _, ok := strings.Cut(text, "=")
-	return ok && envName.MatchString(name)
-}
-
 func (s *fieldScanner) environment(word fragment) bool {
-	if !binding(word.text) {
+	name, _, ok := strings.Cut(word.text, "=")
+	if !ok || !envName.MatchString(name) {
 		return false
 	}
-	name, _, _ := strings.Cut(word.text, "=")
 	if fieldName.MatchString(name) {
 		s.shellValue(word.drop(len(name)+1), hintFor(name))
 	}

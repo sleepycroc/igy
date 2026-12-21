@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sleepycroc/igy/internal/exitcheck"
 	"github.com/sleepycroc/igy/internal/token"
 )
 
@@ -42,12 +43,18 @@ func TestCredentialPositionMatrix(t *testing.T) {
 			line := n.before + form.text + n.after
 			encoded, err := json.Marshal(line)
 			require.NoError(t, err)
+			kind := form.kind
+			// A flag inside a quoted argument is still an indicator. Only
+			// rows with an actual assignment prefix prove it is ordinary.
+			if form.name == "ordinaryQuoted" && n.before == "" {
+				kind = token.PW
+			}
 			for name, text := range map[string]string{
 				"raw": line, "indent": "   " + line, "sequence": "steps:\n  - " + line,
 				"command": `{"command":` + string(encoded) + `}`,
 				"argv":    `{"cmd":["sh","-c",` + string(encoded) + `]}`,
 			} {
-				cases = append(cases, credentialCase{name + "/" + form.name + "/" + n.name, text, form.kind, nil})
+				cases = append(cases, credentialCase{name + "/" + form.name + "/" + n.name, text, kind, nil})
 			}
 		}
 	}
@@ -55,7 +62,7 @@ func TestCredentialPositionMatrix(t *testing.T) {
 		{"env", "API_KEY={value}", token.KEY, nil},
 		{"quoted", `PASSWORD=" {value}"`, token.PW, nil},
 		{"empty", `PASSWORD="" API_KEY={value}`, token.KEY, nil},
-		{"ordinary", "TOKEN=$TOKEN MODE={value}", "", nil},
+		{"ordinary", "TOKEN=$TOKEN MODE={value}", token.KEY, nil},
 	} {
 		for _, n := range []fieldNeighbour{
 			{"alone", "", ""},
@@ -68,7 +75,35 @@ func TestCredentialPositionMatrix(t *testing.T) {
 			cases = append(cases, credentialCase{"export/" + form.name + "/" + n.name, text, form.kind, nil})
 		}
 	}
-	runCases(t, append(cases, mappingCases()...))
+	cases = append(cases, mappingCases()...)
+	runCases(t, cases)
+}
+
+// The command neighbour contains a second, literal filler. Assert the
+// refusal on the original operation, then use an ordinary directory name
+// to exercise the independent handle and filler at the target position.
+func (tc credentialCase) checkNeighbour(t *testing.T, c exitcheck.Checker, wire string) string {
+	t.Helper()
+	const neighbour = "mkdir -p xxx"
+	if !strings.Contains(tc.text, neighbour) {
+		return tc.text
+	}
+	for _, value := range []string{wire, "xxx"} {
+		input := strings.Replace(tc.text, "{value}", value, 1)
+		got, blocks := c.CheckAll(t.Context(), exitcheck.Command{}, input)
+		require.Zero(t, got)
+		want := []int{strings.LastIndex(input, "xxx")}
+		if value == "xxx" && tc.kind != "" {
+			want = append([]int{strings.Index(input, "xxx")}, want...)
+		}
+		require.Len(t, blocks, len(want))
+		for i, offset := range want {
+			require.Equal(t, exitcheck.Placeholder, blocks[i].Reason)
+			require.Equal(t, offset, blocks[i].Start)
+			require.Equal(t, "xxx", input[offset:blocks[i].End])
+		}
+	}
+	return strings.Replace(tc.text, neighbour, "mkdir -p docs", 1)
 }
 
 type fieldNeighbour struct{ name, before, after string }
@@ -78,8 +113,8 @@ func TestOrdinaryCommandBoundaries(t *testing.T) {
 	runCases(t, []credentialCase{
 		{"quotedMapping", `TOKEN=$TOKEN echo "password: {value}"`, "", nil},
 		{"endOfOptions", `TOKEN=$TOKEN echo -- --password {value}`, "", nil},
-		{"argvEnd", `["echo","--","--token","{value}"]`, "", nil},
-		{"notScript", `["echo","-c","API_KEY={value} client"]`, "", nil},
+		{"argvEnd", `["echo","--","--token","{value}"]`, token.KEY, nil},
+		{"notScript", `["echo","-c","API_KEY={value} client"]`, token.KEY, nil},
 		{"argumentBearer", `TOKEN=$TOKEN client --user Bearer {value}`, "", nil},
 		{"emptyPrefix", `TOKEN= client API_KEY={value}`, "", nil},
 		{"afterEscapedQuote", `MODE='a\' PASSWORD={value} client`, token.PW, nil},
@@ -90,11 +125,11 @@ func mappingCases() []credentialCase {
 	cases := []credentialCase{
 		{"jsonCommand", `{"cmd":"API_KEY={value} client"}`, token.KEY, nil},
 		{"jsonEscapes", `{"cmd":"API\u005fKEY=\u0022 {value}\" client"}`, token.KEY, nil},
-		{"jsonNote", `{"note":"API_KEY={value} client"}`, "", nil},
-		{"argvLiteral", `["echo","API_KEY={value} client"]`, "", nil},
+		{"jsonNote", `{"note":"API_KEY={value} client"}`, token.KEY, nil},
+		{"argvLiteral", `["echo","API_KEY={value} client"]`, token.KEY, nil},
 		{"jsonNewline", `{"cmd":"echo ok\nAPI_KEY={value} client"}`, token.KEY, nil},
-		{"yamlSibling", "accounts:\n  - password:\n    contact: {value}", "", nil},
-		{"yamlNext", "accounts:\n  - password:\n  - name: {value}", "", nil},
+		{"yamlSibling", "accounts:\n  - password:\n    contact: {value}", token.PW, nil},
+		{"yamlNext", "accounts:\n  - password:\n  - name: {value}", token.PW, nil},
 	}
 	cases = slices.Grow(cases, 5*4*3+5)
 	for _, n := range []fieldNeighbour{

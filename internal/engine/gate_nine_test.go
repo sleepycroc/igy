@@ -24,7 +24,7 @@ func TestNine(t *testing.T) {
 		{"envSeparator", "printf ok; TOKEN=", " client", true},
 		{"yamlDash", "accounts:\n  - api_key: # pending\n\n      \"", "\"\n    name: John\n", true},
 		{"yamlFold", "accounts:\n  - password: >-\n      ", "\n", true},
-		{"yamlSibling", "accounts:\n  - password:\n    email: ", "\n", false},
+		{"yamlSibling", "accounts:\n  - password:\n    email: ", "\n", true},
 		{"jsonHeader", `{"headers":{"Authorization":"Bearer `, `"}}`, true},
 		{"jsonScript", `{"script":"echo \ud83d\ude80\nclient --password\u0020`, `"}`, true},
 		{"jsonArgv", `{"argv":["/bin/bash","-lc","MODE=dev API_KEY=`, ` client"]}`, true},
@@ -37,7 +37,7 @@ func TestNine(t *testing.T) {
 		{"headerLine", "Authorization: bearer\t", "\n", true},
 		{"ordinaryCopy", `TOKEN="x y" cp -p `, " backup", false},
 		{"ordinaryStop", "TOKEN=ok client -- --password ", "", false},
-		{"ordinaryNote", `{"note":"client --password `, `"}`, false},
+		{"ordinaryNote", `{"note":"client --password `, `"}`, true},
 	})
 }
 
@@ -100,6 +100,8 @@ func checkOccurrences(t *testing.T, cases []occurrence) {
 					require.Empty(t, result.Text)
 					require.NotNil(t, result.Block)
 					require.Equal(t, exitcheck.Denied, result.Block.Reason)
+					require.Equal(t, len(tc.before), result.Block.Start)
+					require.Equal(t, h.Text, wire[result.Block.Start:result.Block.End])
 				} else {
 					require.Nil(t, result.Block)
 					require.Equal(t, raw, result.Text)
@@ -137,6 +139,8 @@ func checkOccurrences(t *testing.T, cases []occurrence) {
 				require.Empty(t, x.Text)
 				require.NotNil(t, x.Block)
 				require.Equal(t, exitcheck.Placeholder, x.Block.Reason)
+				require.Equal(t, len(tc.before), x.Block.Start)
+				require.Equal(t, "xxx", literal[x.Block.Start:x.Block.End])
 			} else {
 				require.Nil(t, x.Block)
 				require.Equal(t, literal, x.Text)

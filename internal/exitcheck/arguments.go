@@ -85,13 +85,16 @@ func (s *fieldScanner) jsonString(part fragment) {
 		j.script = decoded == "command" || decoded == "cmd" || decoded == "script"
 		if fieldName.MatchString(decoded) || strings.EqualFold(decoded, "Authorization") {
 			j.next = hintFor(decoded)
+			s.include(j.next)
 		}
 		return
 	}
 	value := fragment{text: decoded, base: part.base}
-	child := fieldScanner{Fields: s.Fields, checkFillers: s.checkFillers}
+	s.observe(decoded)
+	child := fieldScanner{Fields: s.Fields}
 	if escaped {
 		child.index = make(fieldIndex)
+		child.ordinary = make([]bool, len(decoded))
 		value.base = 0
 	}
 	hint, script := j.next, j.script
@@ -109,7 +112,7 @@ func (s *fieldScanner) jsonString(part fragment) {
 		j.next = child.option(value)
 	}
 	if escaped {
-		s.project(part, decoded, child.index)
+		s.project(part, decoded, child.Fields)
 	}
 }
 
@@ -131,10 +134,13 @@ func (s *fieldScanner) script(value fragment) {
 
 // Advance one decoded rune and one JSON spelling together. Ordinary UTF-8
 // keeps its byte width; a supplementary escaped rune uses two \uXXXX units.
-func (s *fieldScanner) project(raw fragment, decoded string, offsets fieldIndex) {
+func (s *fieldScanner) project(raw fragment, decoded string, fields Fields) {
 	at := 0
 	for i, r := range decoded {
-		if hint, ok := offsets[i]; ok {
+		if fields.ordinary[i] {
+			s.ordinary[raw.base+at] = true
+		}
+		if hint, ok := fields.index[i]; ok {
 			s.index[raw.base+at] = hint
 		}
 		start := at

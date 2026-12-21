@@ -36,8 +36,8 @@ func TestConservativeFallback(t *testing.T) {
 		{"acrossHandle", "API_KEY => " + live + " xxx", "", block},
 		{"afterHandle", live + " wrapper --token : xxx", "", block},
 		{"preciseWins", "TOKEN=$TOKEN client --password xxx", "", block},
-		{"nextLine", "API_KEY=safe\nmkdir -p xxx", "", nil},
-		{"nextCommand", "TOKEN=value; mkdir -p xxx", "", nil},
+		{"nextLine", "API_KEY=safe\nmkdir -p xxx", "", block},
+		{"nextCommand", "TOKEN=value; mkdir -p xxx", "", block},
 		{"ordinary", "TOKEN=$TOKEN mkdir -p xxx", "", nil},
 	})
 }
