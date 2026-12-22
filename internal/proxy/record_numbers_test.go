@@ -51,29 +51,35 @@ func TestSavedNumberInRecordRefused(t *testing.T) {
 func TestSavedNumberInMixedRecordRefused(t *testing.T) {
 	const number = "378282246310005"
 	names := `{"ann@example.invalid":1,"bob@example.invalid":"x"`
-	// Inline records exist only in tool results. Refusals leave the vault
-	// unchanged, so one vault serves every case in order.
+	// Inline records exist only in tool results, so there a quoted line can
+	// hold one. Refusals leave the vault unchanged, so one vault serves every
+	// case in order.
 	cases := []struct {
-		text           string
-		refuse, inline bool
+		text   string
+		refuse bool
+		in     int
 	}{
-		{"INFO [" + number + `,"fakeBreeze"] done`, true, true},
-		{"[" + number + `,"378-282-246310005"]` + "\n[2]", true, false},
-		{"[" + number + `,"ann@example.invalid"]` + "\n[2]", true, false},
-		{`"[` + number + `,\"fakeBreeze\"]"`, true, false},
-		{`{"d":"[` + number + `,\"fakeBreeze\"]"}` + "\n" + `{ "ann\u0040example.invalid" : 1, "bob@example.invalid" : "x" }`, true, false},
-		{`{"d":"[` + number + `]"}` + "\n" + `{"ann\u0040example.invalid":1,"bob@example.invalid":"x"}`, true, false},
-		{`["\ud800",` + number + `]` + "\n[2]", true, false},
-		{`"[\"\\ud800\",` + number + `]"` + "\nann@example.invalid", true, false},
-		{names + "}\n" + `{"n":2}`, false, false},
-		{names + `,"\u0061nn@example.invalid":null}` + "\n" + `{"n":2}`, false, false},
-		{names + `,"k":"\ud800"}` + "\n" + `{"n":2}`, false, false},
+		{"INFO [" + number + `,"fakeBreeze"] done`, true, inResults},
+		{"[" + number + `,"378-282-246310005"]` + "\n[2]", true, inResults | inUsers},
+		{"[" + number + `,"ann@example.invalid"]` + "\n[2]", true, inResults | inUsers},
+		{`"[` + number + `,\"fakeBreeze\"]"`, true, inResults | inUsers},
+		{`{"d":"[` + number + `,\"fakeBreeze\"]"}` + "\n" + `{ "ann\u0040example.invalid" : 1, "bob@example.invalid" : "x" }`, true, inResults | inUsers},
+		{`{"d":"[` + number + `]"}` + "\n" + `{"ann\u0040example.invalid":1,"bob@example.invalid":"x"}`, true, inResults | inUsers},
+		{`["\ud800",` + number + `]` + "\n[2]", true, inResults | inUsers},
+		{`"[\"\\ud800\",` + number + `]"` + "\nann@example.invalid", true, inResults | inUsers},
+		{names + "}\n" + `{"n":2}`, false, inResults | inUsers},
+		{names + `,"\u0061nn@example.invalid":null}` + "\n" + `{"n":2}`, false, inResults | inUsers},
+		{names + `,"k":"\ud800"}` + "\n" + `{"n":2}`, false, inResults | inUsers},
 		// Review 22: text the strict decoder rejects holds no number to lose.
-		{`"\ud800"` + "\nann@example.invalid", false, false},
-		{`"\udc00 tail"` + "\nann@example.invalid", false, false},
-		{"ann@example.invalid\n" + `"\ud800"`, false, false},
-		{`"\ud800 x"` + "\nmy pw is fakeBreeze", false, false},
-		{`"\x"` + "\nann@example.invalid", false, false},
+		{`"\ud800"` + "\nann@example.invalid", false, inResults | inUsers},
+		{`"\udc00 tail"` + "\nann@example.invalid", false, inResults | inUsers},
+		{"ann@example.invalid\n" + `"\ud800"`, false, inResults | inUsers},
+		{`"\ud800 x"` + "\nmy pw is fakeBreeze", false, inResults | inUsers},
+		{`"\x"` + "\nann@example.invalid", false, inResults | inUsers},
+		// Review 23: a string that only starts like a document is prose.
+		{`"[` + number + `] and \ud800"` + "\nann@example.invalid", false, inUsers},
+		{`"[` + number + `] then some prose"` + "\nann@example.invalid", false, inUsers},
+		{`[1,"x"] note: ann@example.invalid`, false, inResults | inUsers},
 	}
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 		for _, path := range []string{anth, chat, resp} {
@@ -88,17 +94,31 @@ func TestSavedNumberInMixedRecordRefused(t *testing.T) {
 					require.NoError(t, err)
 				}
 				for _, c := range cases {
-					bodies := []string{toolResult(t, path, c.text)}
-					if !c.inline {
-						bodies = append(bodies, userMessages(t, c.text))
-					}
-					for _, body := range bodies {
+					for _, body := range caseBodies(t, path, c.text, c.in) {
 						f.refusedOrMasked(exchange{mode: mode, path: path, body: body}, c.refuse)
 					}
 				}
 			})
 		}
 	}
+}
+
+// Where a mixed-record case is sent: as a tool result, as user messages.
+const (
+	inResults = 1 << iota
+	inUsers
+)
+
+func caseBodies(t *testing.T, path, text string, in int) []string {
+	t.Helper()
+	var bodies []string
+	if in&inResults != 0 {
+		bodies = append(bodies, toolResult(t, path, text))
+	}
+	if in&inUsers != 0 {
+		bodies = append(bodies, userMessages(t, text))
+	}
+	return bodies
 }
 
 // refusedOrMasked checks that x is refused with the vault unchanged, or

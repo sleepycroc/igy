@@ -3,6 +3,8 @@ package proxy
 import (
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
+	"io"
 	"slices"
 	"strings"
 
@@ -60,11 +62,13 @@ func recordNumbers(doc string) []string {
 	return tolerantNumbers(doc)
 }
 
+// tolerantNumbers reads doc only when all of it is one JSON value; text
+// that merely starts like one ("[42] and more") is prose, as on f7a8f05.
 func tolerantNumbers(doc string) []string {
 	d := json.NewDecoder(strings.NewReader(doc))
 	d.UseNumber()
 	var value any
-	if d.Decode(&value) != nil {
+	if d.Decode(&value) != nil || !errors.Is(d.Decode(new(any)), io.EOF) {
 		return nil
 	}
 	return numbersIn(value)
