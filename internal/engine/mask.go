@@ -24,28 +24,39 @@ type message struct {
 	saved    map[string]detect.Kind
 	encoded  map[vault.Span]string
 	// kinds is each live handle's type; owned maps the span of each other
-	// accepted spelling (spelled) to the handle that owns it.
-	kinds   map[string]detect.Kind
-	owned   map[vault.Span]string
-	spelled []detect.Finding
-	numbers []vault.Span
-	detect  detector
-	session Session
-	source  Source
-	text    string
-	opts    detect.Options
+	// accepted spelling (spelled) to the handle that owns it; touching
+	// holds those touching a number in a JSON document.
+	kinds    map[string]detect.Kind
+	owned    map[vault.Span]string
+	touching map[vault.Span]bool
+	spelled  []detect.Finding
+	numbers  []vault.Span
+	detect   detector
+	session  Session
+	source   Source
+	text     string
+	opts     detect.Options
+	// refuse makes a touching span an ErrSpellingInNumber, not a mask.
+	refuse bool
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
 func (e *Engine) Mask(ctx context.Context, session Session, source Source, text string) (Result, error) {
-	return e.MaskOutside(ctx, session, source, text, nil)
+	return e.mask(ctx, session, source, text, nil, false)
 }
 
 // MaskOutside is Mask where no detector for new values ever sees the bytes
 // of the numbers spans (the number tokens of a JSON document): saved values
-// still match there.
+// still match there. A request-bound text where another accepted spelling
+// touches a number in a JSON document fails with ErrSpellingInNumber.
 func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source, text string,
 	numbers []vault.Span,
+) (Result, error) {
+	return e.mask(ctx, session, source, text, numbers, true)
+}
+
+func (e *Engine) mask(ctx context.Context, session Session, source Source, text string,
+	numbers []vault.Span, refuse bool,
 ) (Result, error) {
 	switch source {
 	case UserInput, ToolOutput, ModelBound:
@@ -56,7 +67,7 @@ func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source
 	if err != nil {
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
-	msg.session, msg.source, msg.text = session, source, text
+	msg.session, msg.source, msg.text, msg.refuse = session, source, text, refuse
 	msg.encoded, msg.numbers = make(map[vault.Span]string), numbers
 	if msg, err = e.withSpellings(ctx, msg); err != nil {
 		return Result{}, fmt.Errorf("scan saved spellings: %w", err)
@@ -88,14 +99,15 @@ func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source
 	return Result{Text: strings.Join(parts, ""), Notices: notices}, nil
 }
 
-// Detects reports whether Mask would change any of texts, without
-// registering a value, claiming a notice or writing to the vault.
+// Detects reports whether MaskOutside would change any of texts, without
+// registering a value, claiming a notice or writing to the vault; it fails
+// where MaskOutside would.
 func (e *Engine) Detects(ctx context.Context, texts []string) (bool, error) {
 	msg, err := e.catalog(ctx)
 	if err != nil {
 		return false, fmt.Errorf("list registrations: %w", err)
 	}
-	msg.source = ModelBound
+	msg.source, msg.refuse = ModelBound, true
 	for _, text := range texts {
 		msg.text, msg.encoded = text, make(map[vault.Span]string)
 		scoped, scanErr := e.withSpellings(ctx, msg)

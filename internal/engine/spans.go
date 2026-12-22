@@ -50,11 +50,10 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	for _, d := range hits {
 		denied[d] = true
 	}
-	found, err := msg.candidates()
+	found, err := msg.findings()
 	if err != nil {
 		return nil, err
 	}
-	found = msg.unowned(found)
 	fields := exitcheck.ScanLiveFields(msg.text, msg.metadata.live)
 	all := make([]match, 0, len(hits)+len(found))
 	var handles []token.Span
