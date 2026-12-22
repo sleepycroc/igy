@@ -39,18 +39,20 @@ type history struct {
 	appends  []func()
 }
 
-// Reject duplicate decoded names before converting any object to a map.
-// Strings containing tool output are data, not request structure.
-func decodeRequest(r io.Reader) (any, error) {
+// readRequest reads the whole body before any masking starts, so no vault
+// work waits on the client.
+func readRequest(r io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxBody+1))
 	if err != nil || len(data) > maxBody || !jsontext.Value(data).IsValid() {
 		return nil, errWire
 	}
-	return decode(bytes.NewReader(data))
+	return data, nil
 }
 
-func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error) {
-	raw, err := decodeRequest(r.Body)
+// Reject duplicate decoded names before converting any object to a map.
+// Strings containing tool output are data, not request structure.
+func (x *exchange) request(ctx context.Context, header http.Header, data []byte) ([]byte, error) {
+	raw, err := decode(bytes.NewReader(data))
 	if err != nil || (x.known() && obj(raw) == nil) {
 		return nil, errWire
 	}
@@ -66,7 +68,7 @@ func (x *exchange) request(ctx context.Context, r *http.Request) ([]byte, error)
 		exchange: x, seen: make(map[string]bool),
 		calls: make(map[string][]string), injected: make(map[string]bool),
 	}
-	x.session = sessionID(r.Header, body)
+	x.session = sessionID(header, body)
 	key := "messages"
 	if x.path == responses {
 		key = "input"

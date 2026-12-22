@@ -79,7 +79,7 @@ func (v *Vault) SavedNumbers(ctx context.Context) (func(literal string) string, 
 }
 
 func (v *Vault) aliasOwners(ctx context.Context) (owners map[string]string, err error) {
-	rows, err := v.conn().QueryContext(ctx, `SELECT digest,token FROM aliases`)
+	rows, err := v.db.QueryContext(ctx, `SELECT digest,token FROM aliases`)
 	if err != nil {
 		return nil, err
 	}
@@ -93,13 +93,18 @@ func (v *Vault) aliasOwners(ctx context.Context) (owners map[string]string, err 
 		}
 		owners[string(digest)] = handle
 	}
+	if v.stage != nil {
+		for digest, a := range v.stage.aliases {
+			owners[digest] = a.handle
+		}
+	}
 	return owners, rows.Err()
 }
 
 // A vault written before numeric forms were reserved still has each
 // original value; derive its form without writing anything.
 func (v *Vault) originalNumbers(ctx context.Context, owners map[string]string) (err error) {
-	rows, err := v.conn().QueryContext(ctx, `SELECT token,kind,sealed FROM entries
+	rows, err := v.db.QueryContext(ctx, `SELECT token,kind,sealed FROM entries
 		WHERE deleted IS NULL AND kind IN (?,?,?)`, token.PHONE, token.CARD, token.RRN)
 	if err != nil {
 		return err

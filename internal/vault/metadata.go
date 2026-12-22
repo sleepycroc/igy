@@ -26,7 +26,7 @@ func timestamp(n sql.NullInt64) time.Time {
 
 // List includes tombstones and orders entries by creation time then token.
 func (v *Vault) List(ctx context.Context) (entries []Metadata, err error) {
-	rows, err := v.conn().QueryContext(ctx,
+	rows, err := v.db.QueryContext(ctx,
 		`SELECT token,kind,provider,evidence,label,created,user_input,ai_output,deleted
 		FROM entries ORDER BY created,token`)
 	if err != nil {
@@ -48,7 +48,7 @@ func (v *Vault) List(ctx context.Context) (entries []Metadata, err error) {
 		m.LastAIOutput, m.DeletedAt = timestamp(output), timestamp(deleted)
 		entries = append(entries, m)
 	}
-	return entries, rows.Err()
+	return append(entries, v.stage.metadata()...), rows.Err()
 }
 
 func updated(row *sql.Row) error {
@@ -62,7 +62,7 @@ func updated(row *sql.Row) error {
 
 // SetLabel updates display metadata without changing the wire token.
 func (v *Vault) SetLabel(ctx context.Context, handle, label string) error {
-	return updated(v.conn().QueryRowContext(ctx,
+	return updated(v.db.QueryRowContext(ctx,
 		"UPDATE entries SET label=? WHERE token=? RETURNING token", label, handle))
 }
 
@@ -80,13 +80,18 @@ var ErrUsage = errors.New("vault: invalid usage")
 
 // Touch records the latest observation of a live token.
 func (v *Vault) Touch(ctx context.Context, handle string, event Usage) error {
+	if v.stage != nil {
+		return v.stageTouch(ctx, handle, event)
+	}
 	switch event {
 	case UserInput, AIOutput:
-		return updated(v.conn().QueryRowContext(ctx, `UPDATE entries SET
-			user_input=CASE WHEN ?1='input' THEN max(coalesce(user_input,?2),?2) ELSE user_input END,
-			ai_output=CASE WHEN ?1='output' THEN max(coalesce(ai_output,?2),?2) ELSE ai_output END
-			WHERE token=?3 AND deleted IS NULL RETURNING token`, event, v.now(), handle))
+		return updated(v.db.QueryRowContext(ctx, touchUpdate, event, v.now(), handle))
 	default:
 		return ErrUsage
 	}
 }
+
+const touchUpdate = `UPDATE entries SET
+	user_input=CASE WHEN ?1='input' THEN max(coalesce(user_input,?2),?2) ELSE user_input END,
+	ai_output=CASE WHEN ?1='output' THEN max(coalesce(ai_output,?2),?2) ELSE ai_output END
+	WHERE token=?3 AND deleted IS NULL RETURNING token`

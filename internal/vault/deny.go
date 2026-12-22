@@ -18,7 +18,7 @@ func (v *Vault) Denied(ctx context.Context, kind token.Type, value string) (bool
 	if err != nil {
 		return false, err
 	}
-	return id.denied(ctx, v.conn())
+	return id.denied(ctx, v.db)
 }
 
 type rowQuerier interface {
@@ -84,7 +84,7 @@ type Span struct{ Start, End int }
 type candidates map[uint64]map[string]bool
 
 func (v *Vault) filters(ctx context.Context) (result map[int]candidates, err error) {
-	rows, err := v.conn().QueryContext(ctx, `SELECT size,fingerprint,scan FROM deny`)
+	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,scan FROM deny`)
 	if err != nil {
 		return nil, err
 	}

@@ -59,7 +59,7 @@ func New(cfg config.Config, v *vault.Vault, mode Mode) (http.Handler, error) {
 type exchange struct {
 	*handler
 	// vault and engine are the handler's, except while the request is
-	// masked: then both work through one pending vault transaction.
+	// masked: then both work through one staged vault.
 	vault       *vault.Vault
 	engine      *engine.Engine
 	saved       *matcher
@@ -92,7 +92,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.Header.Del("X-Igy-Session")
 	out.Trailer = nil
 	if r.Method == http.MethodPost || x.known() {
-		data, err := x.pending(ctx, r)
+		data, err := x.staged(ctx, r)
 		if err != nil {
 			message := "[igy] blocked: cannot mask request. Check JSON and vault access."
 			var control *controlError
@@ -120,22 +120,34 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	x.reply(ctx, w, res)
 }
 
-// pending masks the request within one vault transaction and commits it only
-// when the request will be forwarded: a refused request leaves the vault as
-// it was, with nothing registered and no notice claimed.
-func (x *exchange) pending(ctx context.Context, r *http.Request) ([]byte, error) {
-	v, err := x.handler.vault.Pending(ctx)
+// staged reads the whole request, then masks it through a staged vault that
+// holds no lock while it works, and commits the staged writes only when the
+// request will be forwarded: a refused request leaves the vault as it was,
+// with nothing registered and no notice claimed. If another process changed
+// what the staged writes depend on, the request is masked again.
+func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) {
+	data, err := readRequest(r.Body)
 	if err != nil {
 		return nil, err
 	}
-	x.vault, x.engine = v, x.handler.engine.With(v)
-	defer func() { x.vault, x.engine = x.handler.vault, x.handler.engine }()
-	data, err := x.request(ctx, r)
-	if err != nil {
-		return nil, errors.Join(err, v.Rollback())
+	for range maskAttempts {
+		v := x.handler.vault.Staged()
+		attempt := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
+		masked, maskErr := attempt.request(ctx, r.Header, data)
+		if maskErr != nil {
+			return nil, maskErr
+		}
+		err = v.Commit(ctx)
+		if !errors.Is(err, vault.ErrConflict) {
+			*x = *attempt
+			x.vault, x.engine = x.handler.vault, x.handler.engine
+			return masked, err
+		}
 	}
-	return data, v.Commit()
+	return nil, err
 }
+
+const maskAttempts = 3
 
 func (x *exchange) known() bool {
 	return x.path == messages || x.path == chat || x.path == responses
