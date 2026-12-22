@@ -24,39 +24,28 @@ type message struct {
 	saved    map[string]detect.Kind
 	encoded  map[vault.Span]string
 	// kinds is each live handle's type; owned maps the span of each other
-	// accepted spelling (spelled) to the handle that owns it; touching
-	// holds those touching a number in a JSON document.
-	kinds    map[string]detect.Kind
-	owned    map[vault.Span]string
-	touching map[vault.Span]bool
-	spelled  []detect.Finding
-	numbers  []vault.Span
-	detect   detector
-	session  Session
-	source   Source
-	text     string
-	opts     detect.Options
-	// refuse makes a touching span an ErrSpellingInNumber, not a mask.
-	refuse bool
+	// accepted spelling (spelled) to the handle that owns it.
+	kinds   map[string]detect.Kind
+	owned   map[vault.Span]string
+	spelled []detect.Finding
+	numbers []vault.Span
+	detect  detector
+	session Session
+	source  Source
+	text    string
+	opts    detect.Options
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
 func (e *Engine) Mask(ctx context.Context, session Session, source Source, text string) (Result, error) {
-	return e.mask(ctx, session, source, text, nil, false)
+	return e.MaskOutside(ctx, session, source, text, nil)
 }
 
 // MaskOutside is Mask where no detector for new values ever sees the bytes
 // of the numbers spans (the number tokens of a JSON document): saved values
-// still match there. A request-bound text where another accepted spelling
-// touches a number in a JSON document fails with ErrSpellingInNumber.
+// still match there. Unsafe added spellings refuse the operation.
 func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source, text string,
 	numbers []vault.Span,
-) (Result, error) {
-	return e.mask(ctx, session, source, text, numbers, true)
-}
-
-func (e *Engine) mask(ctx context.Context, session Session, source Source, text string,
-	numbers []vault.Span, refuse bool,
 ) (Result, error) {
 	switch source {
 	case UserInput, ToolOutput, ModelBound:
@@ -67,23 +56,27 @@ func (e *Engine) mask(ctx context.Context, session Session, source Source, text 
 	if err != nil {
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
-	msg.session, msg.source, msg.text, msg.refuse = session, source, text, refuse
+	msg.session, msg.source, msg.text = session, source, text
 	msg.encoded, msg.numbers = make(map[vault.Span]string), numbers
-	if msg, err = e.withSpellings(ctx, msg); err != nil {
-		return Result{}, fmt.Errorf("scan saved spellings: %w", err)
+	standalone := e.plan == nil
+	if standalone {
+		e, err = e.ForRequest(ctx, text)
+		if err != nil {
+			return Result{}, fmt.Errorf("scan saved spellings: %w", err)
+		}
 	}
+	msg.own(e.plan.edits[text])
 	spans, err := e.components(ctx, msg)
 	if err != nil {
 		return Result{}, fmt.Errorf("filter findings: %w", err)
 	}
 	parts := make([]string, 0, 2*len(spans)+1)
 	var notices []string
-	offset, added := 0, false
+	offset := 0
 	for _, span := range spans {
 		if span.visible() {
 			continue
 		}
-		added = added || msg.covers(span.Start, span.End)
 		replacement, notice, replaceErr := e.replace(ctx, msg, span)
 		if replaceErr != nil {
 			return Result{}, fmt.Errorf("mask span: %w", replaceErr)
@@ -100,8 +93,13 @@ func (e *Engine) mask(ctx context.Context, session Session, source Source, text 
 	masked := strings.Join(parts, "")
 	// Another accepted spelling may only change the contents of JSON
 	// strings; the catalog's own masking stays as it was.
-	if refuse && added && !keepsDocuments(text, masked) {
+	if len(msg.owned) != 0 && !keepsDocuments(text, masked) {
 		return Result{}, ErrSpellingBreaksDocument
+	}
+	if standalone {
+		if err = e.CheckOutput(masked); err != nil {
+			return Result{}, err
+		}
 	}
 	return Result{Text: masked, Notices: notices}, nil
 }
@@ -114,13 +112,18 @@ func (e *Engine) Detects(ctx context.Context, texts []string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("list registrations: %w", err)
 	}
-	msg.source, msg.refuse = ModelBound, true
+	msg.source = ModelBound
 	for _, text := range texts {
-		msg.text, msg.encoded = text, make(map[vault.Span]string)
-		scoped, scanErr := e.withSpellings(ctx, msg)
-		if scanErr != nil {
-			return false, fmt.Errorf("scan saved spellings: %w", scanErr)
+		scoped := msg
+		scoped.text, scoped.encoded = text, make(map[vault.Span]string)
+		engine := e
+		if e.plan == nil {
+			engine, err = e.ForRequest(ctx, text)
+			if err != nil {
+				return false, err
+			}
 		}
+		scoped.own(engine.plan.edits[text])
 		spans, spanErr := e.components(ctx, scoped)
 		if spanErr != nil {
 			return false, fmt.Errorf("filter findings: %w", spanErr)

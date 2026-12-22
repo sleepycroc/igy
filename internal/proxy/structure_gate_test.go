@@ -83,8 +83,7 @@ func TestAddedSpellingNeverBreaksDocuments(t *testing.T) {
 	checkSpellingRecords(t, rng)
 }
 
-// Generate records with known outcomes, rather than accepting a refusal
-// for a safe edit or decoding colliding names into a last-wins map.
+// R8: even structurally safe encoded edits now require refusal.
 func checkSpellingRecords(t *testing.T, rng *rand.Rand) {
 	const dotted, spaced = "1.202.555.0175", "1 202 555 0175"
 	for i := range corpusSize(96, 12) {
@@ -128,7 +127,7 @@ func checkSpellingRecords(t *testing.T, rng *rand.Rand) {
 				f.refuses(x, strings.Join(lines, []string{"\n", "\r\n", "\r"}[i/4%3]))
 			case "safe":
 				s := strings.Replace(dotted, ".", "%2E", 1+rng.IntN(3))
-				requireSent(t, []string{`["` + owner + `"]`}, f.sends(x, `["`+s+`"]`))
+				f.refuses(x, `["`+s+`"]`)
 			}
 		})
 	}

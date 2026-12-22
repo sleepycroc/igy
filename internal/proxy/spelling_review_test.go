@@ -135,7 +135,7 @@ func (f *fixture) refuses(x exchange, contents ...string) {
 	t.Helper()
 	before := vaultState(t, f.cfg.Paths.VaultDB)
 	x.body = userBody(t, x.path, contents...)
-	f.refused(x)
+	require.Contains(t, f.refused(x), "[igy]")
 	require.Equal(t, before, vaultState(t, f.cfg.Paths.VaultDB))
 }
 
@@ -144,17 +144,14 @@ func (f *fixture) refuses(x exchange, contents ...string) {
 // reading would make of its digits.
 func TestReservedNumericFormInStrings(t *testing.T) {
 	spellingCase(t, token.PHONE, []string{"+0.1234-5678"}, func(t *testing.T, f *fixture, x exchange, h string) {
-		got := f.sends(x, "call 0.12345678 today", `{"n":0.12345678,"s":"0.12345678"}`)
-		requireSent(t, []string{"call " + h + " today"}, got[:1])
-		var doc map[string]string
-		require.NoError(t, json.Unmarshal([]byte(strings.Split(got[1], "\n[igy] ")[0]), &doc))
-		require.Equal(t, map[string]string{"n": h, "s": h}, doc)
+		got := f.sends(x, "call 0.12345678 today")
+		requireSent(t, []string{"call " + h + " today"}, got)
+		f.refuses(x, `{"n":0.12345678,"s":"0.12345678"}`)
 		f.refuses(x, "[0.12345678]\n[2]")
 	})
 }
 
-// Review 54-1 R1-2: a spelling added later under a handle is masked where
-// it is escaped inside prose, as the original is.
+// R1-2: strict mode refuses escaped additions, even in shadowed members.
 func TestLaterSpellingEscapedInProse(t *testing.T) {
 	for _, tc := range []struct {
 		kind    token.Type
@@ -164,16 +161,15 @@ func TestLaterSpellingEscapedInProse(t *testing.T) {
 		{token.KEY, `fak\u0065Marker`, []string{`"fakeMarker"`, "fakeMarker"}},
 		{token.NAME, `Cas\u0065y Mock`, []string{"Casey   Mock", "Casey Mock"}},
 	} {
-		spellingCase(t, tc.kind, tc.saved, func(t *testing.T, f *fixture, x exchange, h string) {
-			got := f.sends(x, `payload={"v":"`+tc.escaped+`"} sent`, `{"v":"`+tc.escaped+`","v":"safe"}`)
-			requireSent(t, []string{`payload={"v":"` + h + `"} sent`, `{"v":"` + h + `","v":"safe"}`}, got)
+		spellingCase(t, tc.kind, tc.saved, func(t *testing.T, f *fixture, x exchange, _ string) {
+			f.refuses(x, `payload={"v":"`+tc.escaped+`"} sent`)
+			f.refuses(x, `{"v":"`+tc.escaped+`","v":"safe"}`)
 		})
 	}
 }
 
-// Review 54-2 R2-1, 54-5 R5-3: an added spelling is masked wherever the
-// original is masked in the same place, judged by its decoded neighbours:
-// a letter of any script, an underscore, or an escape that decodes to one.
+// R2-1, R5-3: ordinary neighbours of any script allow a simple edit.
+// Delimiting quotes and escapes now refuse only the added spelling.
 func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 	places := []string{
 		"%s로", "번호는 %s로 연락", "%s번", "전화%s", "%s원", "тел%s", "电话%s号",
@@ -189,16 +185,21 @@ func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 		spellingCase(t, token.PHONE, tc.saved, func(t *testing.T, f *fixture, x exchange, h string) {
 			contents, want := make([]string, 0, 2*len(places)), make([]string, 0, 2*len(places))
 			for _, place := range share(x, places) {
-				contents = append(contents, fmt.Sprintf(place, tc.form), fmt.Sprintf(place, tc.original))
-				want = append(want, fmt.Sprintf(place, h), fmt.Sprintf(place, h))
+				if strings.HasPrefix(place, "%s") || strings.HasSuffix(place, "%s") || strings.Contains(place, `\`) {
+					f.refuses(x, fmt.Sprintf(place, tc.form))
+				} else {
+					contents = append(contents, fmt.Sprintf(place, tc.form))
+					want = append(want, fmt.Sprintf(place, h))
+				}
+				contents = append(contents, fmt.Sprintf(place, tc.original))
+				want = append(want, fmt.Sprintf(place, h))
 			}
 			requireSent(t, want, f.sends(x, contents...))
 		})
 	}
 }
 
-// Review 54-3 R3-1: next to an escape, an added spelling is judged by the
-// escaped character, as the original is: masked with the escape kept.
+// R3-1: the original keeps the escape; the added spelling must refuse.
 func TestSpellingNextToEscape(t *testing.T) {
 	places := []string{
 		`\u0020%s`, `%s\u0020`, `\u00a0%s`, `\uc804\ud654%s`, `%s\ub85c`, `\n%s`, `%s\n`, `\t%s`, `%s\t`,
@@ -206,10 +207,9 @@ func TestSpellingNextToEscape(t *testing.T) {
 	spellingCase(t, token.PHONE, []string{"1-202-555-0175", "1.202.555.0175"}, func(t *testing.T, f *fixture, x exchange, h string) {
 		contents, want := make([]string, 0, 4*len(places)), make([]string, 0, 4*len(places))
 		for _, place := range share(x, places) {
-			for _, spelling := range []string{"1.202.555.0175", "1-202-555-0175"} {
-				contents = append(contents, `payload={"v":"`+fmt.Sprintf(place, spelling)+`"}`)
-				want = append(want, `payload={"v":"`+fmt.Sprintf(place, h)+`"}`)
-			}
+			f.refuses(x, `payload={"v":"`+fmt.Sprintf(place, "1.202.555.0175")+`"}`)
+			contents = append(contents, `payload={"v":"`+fmt.Sprintf(place, "1-202-555-0175")+`"}`)
+			want = append(want, `payload={"v":"`+fmt.Sprintf(place, h)+`"}`)
 		}
 		requireSent(t, want, f.sends(x, contents...))
 	})

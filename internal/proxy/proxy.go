@@ -132,10 +132,17 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 	}
 	for range maskAttempts {
 		v := x.handler.vault.Staged()
-		attempt := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
+		scoped, planErr := x.handler.engine.With(v).ForRequest(ctx, string(data))
+		if planErr != nil {
+			return nil, planErr
+		}
+		attempt := &exchange{handler: x.handler, vault: v, engine: scoped, path: x.path}
 		masked, maskErr := attempt.request(ctx, r.Header, data)
 		if maskErr != nil {
 			return nil, maskErr
+		}
+		if err = scoped.CheckOutput(string(masked)); err != nil {
+			return nil, err
 		}
 		err = v.Commit(ctx)
 		if !errors.Is(err, vault.ErrConflict) {

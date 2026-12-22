@@ -12,8 +12,9 @@ func TestEverySavedSpellingInStrings(t *testing.T) {
 	saved := []string{"1-202-555-0175", "1.202.555.0175", "1 202 555 0175"}
 	spellingCase(t, token.PHONE, saved, func(t *testing.T, f *fixture, x exchange, h string) {
 		const unsaved = "call 1.202.555.0176, 2025550175 or 1-202-555-0176"
-		got := f.sends(x, "call 1.202.555.0175 today", "call 1 202 555 0175 today", `["1.202.555.0175"]`, unsaved)
-		requireSent(t, []string{"call " + h + " today", "call " + h + " today", `["` + h + `"]`, unsaved}, got)
+		got := f.sends(x, "call 1.202.555.0175 today", "call 1 202 555 0175 today", unsaved)
+		requireSent(t, []string{"call " + h + " today", "call " + h + " today", unsaved}, got)
+		f.refuses(x, `["1.202.555.0175"]`)
 	})
 }
 

@@ -3,9 +3,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
-	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -14,132 +13,185 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
-// ErrSpellingInNumber refuses a text where another accepted spelling of a
-// saved value is numeric-ambiguous: masking it could split a number, and
-// leaving it would send the saved digits.
-var ErrSpellingInNumber = errors.New("engine: saved spelling may be part of a number")
+// ErrUnsafeSpelling means a saved spelling cannot be masked as simple text.
+var ErrUnsafeSpelling = errors.New("engine: unsafe saved spelling")
 
-// withSpellings finds each other spelling the store accepted for a live
-// value in msg.text: a spelling added later under the same handle, or a
-// typed or numeric form. The catalog lists only originals. Each occurrence
-// is a finding at its own span, masked with the handle that owns it, so
-// nothing is registered for it.
-//
-// The text is decoded first, JSON escapes and percent triplets alike, and
-// only the decoded neighbours of a spelling count; its raw span is replaced,
-// keeping the escapes. A spelling that decodes to digits only is not this
-// path's: it gets exactly what the catalog and #49's number path give it.
-// Of the others, one whose edge digit has a neighbour a number can continue
-// with is numeric-ambiguous: it refuses the text when msg.refuse is set,
-// wherever it is. Any other spelling is masked like the original.
-func (e *Engine) withSpellings(ctx context.Context, msg message) (message, error) {
-	msg.owned, msg.spelled, msg.touching = make(map[vault.Span]string), nil, make(map[vault.Span]bool)
-	text, raw := msg.text, (func(int) int)(nil)
-	if strings.ContainsAny(msg.text, `\%`) {
-		for view, offsets := range exitcheck.DecodedViews(msg.text) {
-			text, raw = view, offsets
-		}
-	}
-	found, err := e.v.ScanSpellings(ctx, text)
-	if err != nil {
-		return message{}, err
-	}
-	msg.own(text, raw, found)
-	return msg, nil
+// A plan belongs to one request attempt. Only intact, literal string
+// contents can supply edits. A later scan of a fragment or decoded document
+// cannot authorize an edit that the original request did not authorize.
+type spellingPlan struct {
+	scan  func(string, bool) ([]vault.Spelling, error)
+	edits map[string][]vault.Spelling
 }
 
-// own adds the spellings found in text, msg.text fully decoded (raw maps
-// its offsets back), as findings of their owners. A numeric-ambiguous span
-// is recorded in msg.touching.
-func (msg *message) own(text string, raw func(int) int, found []vault.Spelling) {
-	units := exitcheck.JSONEscapeUnits(text)
-	for i, s := range found {
-		kind := msg.kinds[s.Handle]
-		value := text[s.Start:s.End]
-		// The catalog masks an original in every spelling itself, and a
-		// digits-only spelling is left to it and to #49's number path.
-		if kind == "" || msg.saved[value] != "" || digitsOnly(value) {
-			continue
-		}
-		f := detect.Finding{Type: kind, Start: s.Start, End: s.End, Registered: true}
-		if !fitEscapes(&f, units, raw != nil) {
-			continue
-		}
-		if raw != nil {
-			f.Start, f.End = raw(f.Start), raw(f.End)
-		}
-		span := vault.Span{Start: f.Start, End: f.End}
-		// A neighbour inside a longer spelling found here is that spelling's.
-		if ambiguous(text, s.Start, s.End) && !within(found, i) {
-			if !msg.refuse && continuesNumber(text, s.Start, s.End) {
-				continue
-			}
-			msg.touching[span] = msg.refuse
-		}
-		_, seen := msg.owned[span]
-		if seen || raw != nil && !json.Valid([]byte(`"`+msg.text[f.Start:f.End]+`"`)) {
-			continue
-		}
-		if msg.text[f.Start:f.End] != value {
-			msg.encoded[span] = value
-		}
-		msg.owned[span] = s.Handle
-		msg.spelled = append(msg.spelled, f)
-	}
-}
-
-// covers reports whether text[start:end] holds another accepted spelling
-// this message masks.
-func (msg message) covers(start, end int) bool {
-	for span := range msg.owned {
-		if start <= span.Start && span.End <= end {
-			return true
-		}
-	}
-	return false
-}
-
-// within reports whether found[i] lies inside another, longer spelling.
-func within(found []vault.Spelling, i int) bool {
-	s := found[i]
-	return slices.ContainsFunc(found, func(o vault.Spelling) bool {
-		return o.Start <= s.Start && s.End <= o.End && o.End-o.Start > s.End-s.Start
-	})
-}
-
-// findings is the catalog's candidates plus the other spellings they miss.
-func (msg message) findings() ([]detect.Finding, error) {
-	found, err := msg.candidates()
+// ForRequest checks the original wire bytes before the proxy splits the
+// request into fields. Use CheckOutput on the serialized result before commit.
+func (e *Engine) ForRequest(ctx context.Context, wire string) (*Engine, error) {
+	scoped := *e
+	scan, err := e.v.AddedSpellings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return msg.unowned(found)
+	scoped.plan = &spellingPlan{scan, make(map[string][]vault.Spelling)}
+	if err = scoped.plan.inspect(wire); err != nil {
+		return nil, err
+	}
+	return &scoped, nil
 }
 
-// unowned appends to found each other spelling the catalog's own matches
-// miss; one they cover keeps the catalog's handling. One they miss that is
-// numeric-ambiguous fails with ErrSpellingInNumber.
-func (msg message) unowned(found []detect.Finding) ([]detect.Finding, error) {
-	for _, f := range msg.spelled {
-		span := vault.Span{Start: f.Start, End: f.End}
-		if slices.ContainsFunc(found, func(c detect.Finding) bool {
-			return c.Registered && c.Start == f.Start && c.End == f.End
-		}) {
-			delete(msg.owned, span)
+// CheckOutput rejects residual or newly exposed spellings, including those
+// in fields the protocol handler copied without calling MaskOutside.
+func (e *Engine) CheckOutput(wire string) error {
+	hits, err := e.plan.scan(wire, true)
+	if err != nil {
+		return err
+	}
+	if len(hits) != 0 {
+		return ErrUnsafeSpelling
+	}
+	return e.plan.decodedViews(wire, 0, true)
+}
+
+func (p *spellingPlan) inspect(text string) error {
+	hits, err := p.scan(text, false)
+	if err != nil {
+		return err
+	}
+	if len(hits) == 0 {
+		return p.decodedViews(text, 0, false)
+	}
+	if json.Valid([]byte(text)) {
+		err = p.document(text, hits)
+	} else {
+		err = p.simple(text, hits)
+	}
+	if err != nil {
+		return err
+	}
+	// A literal plus can be part of a standalone credential. In the
+	// form interpretation only the hits without a plus survive.
+	allowed := len(hits)
+	for _, h := range hits {
+		if strings.Contains(text[h.Start:h.End], "+") {
+			allowed--
+		}
+	}
+	return p.decodedViews(text, allowed, false)
+}
+
+// Decode the entire source, not just the successful parse of one record.
+// JSON string escapes, URL triplets and form spaces are local rewrites:
+// this also visits string contents in repeated members, lines and fragments.
+// Every approved token is invariant under every rewrite (simple excludes
+// all introducers). Thus any additional hit, even of the same spelling,
+// must be refused. Bound the work of branching interpretations, failing shut.
+func (p *spellingPlan) decodedViews(text string, allowed int, output bool) error {
+	seen := map[string]bool{text: true}
+	queue := []string{text}
+	budget := 64*len(text) + 1<<16
+	for len(queue) != 0 {
+		view := queue[0]
+		queue = queue[1:]
+		if view != text {
+			hits, err := p.scan(view, output)
+			if err != nil {
+				return err
+			}
+			if len(hits) != allowed {
+				return ErrUnsafeSpelling
+			}
+		}
+		for next := range exitcheck.DecodeLayers(view) {
+			if !seen[next] {
+				budget -= len(next)
+				if budget < 0 {
+					return ErrUnsafeSpelling
+				}
+				seen[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return nil
+}
+
+func (p *spellingPlan) document(text string, hits []vault.Spelling) error {
+	dec := newDocumentDecoder(text)
+	var raw []vault.Spelling
+	for len(hits) != 0 {
+		at := int(dec.InputOffset())
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return ErrUnsafeSpelling
+		}
+		end := int(dec.InputOffset())
+		if hits[0].Start >= end {
 			continue
 		}
-		if msg.touching[span] {
-			return nil, ErrSpellingInNumber
+		// A complete native number belongs to #49, not the string
+		// matcher. CheckOutput still requires it to have been removed.
+		if tok.Kind() == jsontext.KindNumber && hits[0].Start == end-len(tok.String()) && hits[0].End == end {
+			hits = hits[1:]
+			continue
 		}
-		found = append(found, f)
+		if tok.Kind() != jsontext.KindString {
+			return ErrUnsafeSpelling
+		}
+		content := tok.String()
+		start := end - 1 - len(content)
+		if strings.ContainsAny(text[at:end], `\+`) {
+			return ErrUnsafeSpelling
+		}
+		var local []vault.Spelling
+		for len(hits) != 0 && hits[0].Start < end {
+			h := hits[0]
+			hits = hits[1:]
+			// Both neighbours must be content, not a delimiting quote.
+			if h.Start <= start || h.End >= end-1 {
+				return ErrUnsafeSpelling
+			}
+			raw = append(raw, h)
+			h.Start, h.End = h.Start-start, h.End-start
+			local = append(local, h)
+		}
+		if err = p.simple(content, local); err != nil {
+			return err
+		}
 	}
-	return found, nil
+	// Standalone Mask callers can supply a complete JSON body rather
+	// than walking its strings as the proxy does.
+	p.edits[text] = raw
+	return nil
 }
 
-// ambiguous reports whether a digit at either edge of text[start:end] has a
-// neighbour a number can hold there: a sign, decimal point, digit or a
-// digit's exponent before it; a decimal point, digit, exponent or sign
-// after it.
+func (p *spellingPlan) simple(text string, hits []vault.Spelling) error {
+	// Conservatively reject even unrelated escapes or record openers in
+	// this token: an inline record can start before the immediate neighbour.
+	if strings.ContainsAny(text, "\\\"%[]{}\r\n") || json.Valid([]byte(text)) {
+		return ErrUnsafeSpelling
+	}
+	end := 0
+	for _, hit := range hits {
+		if hit.Start < end || ambiguous(text, hit.Start, hit.End) ||
+			strings.ContainsAny(text[max(0, hit.Start-1):min(len(text), hit.End+1)], ":,") {
+			return ErrUnsafeSpelling
+		}
+		end = hit.End
+	}
+	p.edits[text] = hits
+	return nil
+}
+
+func (msg *message) own(hits []vault.Spelling) {
+	msg.owned = make(map[vault.Span]string, len(hits))
+	for _, hit := range hits {
+		msg.owned[hit.Span] = hit.Handle
+		msg.spelled = append(msg.spelled, detect.Finding{
+			Type: msg.kinds[hit.Handle], Start: hit.Start, End: hit.End, Registered: true,
+		})
+	}
+}
+
 func ambiguous(text string, start, end int) bool {
 	before, size := utf8.DecodeLastRuneInString(text[:start])
 	after, _ := utf8.DecodeRuneInString(text[end:])
@@ -148,21 +200,4 @@ func ambiguous(text string, start, end int) bool {
 		isDigit(text[end-1]) && strings.ContainsRune("0123456789.eE+-", after)
 }
 
-// continuesNumber reports whether a digit at either edge of text[start:end]
-// runs on into a longer number: digits, a fraction or an exponent.
-func continuesNumber(text string, start, end int) bool {
-	return isDigit(text[start]) && numberBefore.MatchString(text[max(0, start-3):start]) ||
-		isDigit(text[end-1]) && numberAfter.MatchString(text[end:min(len(text), end+3)])
-}
-
 func isDigit(b byte) bool { return b >= '0' && b <= '9' }
-
-func digitsOnly(s string) bool {
-	return !strings.ContainsFunc(s, func(r rune) bool { return r < '0' || r > '9' })
-}
-
-// The JSON number bytes that can run on into a digit, at most three.
-var (
-	numberBefore = regexp.MustCompile(`(?:[0-9]|[0-9]\.|[0-9][eE][+-]?)$`)
-	numberAfter  = regexp.MustCompile(`^(?:[0-9]|\.[0-9]|[eE][+-]?[0-9])`)
-)
