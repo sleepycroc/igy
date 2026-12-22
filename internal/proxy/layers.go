@@ -1,7 +1,7 @@
 package proxy
 
 import (
-	"encoding/json/jsontext"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -58,9 +58,7 @@ func sameLayers(text, masked string, result bool) bool {
 	}
 	edits, aligned := alignEdits(text, masked, 0, 0, handleSpans(masked))
 	if !aligned {
-		// A record re-encoded from its checked value: only its count.
-		after, afterErr := recordsIn(masked, result)
-		return afterErr == nil && len(after) == len(before)
+		return sameRecords(before, masked, result)
 	}
 	for _, r := range before {
 		inside, touched := editedInside(edits, r)
@@ -69,7 +67,7 @@ func sameLayers(text, masked string, result bool) bool {
 		}
 		after := masked[shift(edits, r.start):shift(edits, r.end)]
 		value, size := decodeRecord(after, result && after[0] != '"')
-		if value == nil || size != len(after) || !sameRaw(text[r.start:r.end], after, result) {
+		if value == nil || size != len(after) || !sameShape(r.value, value, result) {
 			return false
 		}
 	}
@@ -147,78 +145,77 @@ func alignEdits(text, masked string, i, j int, handles [][2]int) ([]change, bool
 	return nil, false
 }
 
-// sameRaw compares two JSON values, the second the first with handles
-// spliced in: members and items pair by position, so a handle's own text
-// never decides which values are compared. Masking may change strings and
-// member names, never numbers, literals or structure; a member a later one
-// of the same name shadows is not compared, as main never decoded it.
-func sameRaw(a, b string, result bool) bool {
-	ka, namesA, itemsA, okA := members(a)
-	kb, namesB, itemsB, okB := members(b)
-	if !okA || !okB || ka != kb || len(itemsA) != len(itemsB) {
+// sameRecords compares records in order when masked is not text with
+// handles spliced in (a record re-encoded from its decoded value).
+func sameRecords(before []record, masked string, result bool) bool {
+	after, err := recordsIn(masked, result)
+	if err != nil || len(after) != len(before) {
 		return false
 	}
-	switch ka {
-	case jsontext.KindString:
-		return sameString(a, b, result)
-	case jsontext.KindBeginObject, jsontext.KindBeginArray:
-		for i := range itemsA {
-			if namesA != nil && shadowed(namesA, i) {
-				continue
-			}
-			if namesA != nil && !sameString(namesA[i], namesB[i], result) || !sameRaw(itemsA[i], itemsB[i], result) {
-				return false
-			}
+	for i := range before {
+		if !sameShape(before[i].value, after[i].value, result) {
+			return false
 		}
-	case jsontext.KindInvalid, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue, jsontext.KindNumber,
-		jsontext.KindEndObject, jsontext.KindEndArray:
 	}
 	return true
 }
 
-// sameString compares two string tokens: equal content, or content whose
-// JSON layers masking kept.
-func sameString(a, b string, result bool) bool {
-	x, errX := jsontext.AppendUnquote(nil, a)
-	y, errY := jsontext.AppendUnquote(nil, b)
-	return errX == nil && errY == nil && (string(x) == string(y) || sameLayers(string(x), string(y), result))
-}
-
-// members splits a JSON value: an object into its raw names and values, an
-// array into its raw items; a scalar has neither.
-func members(raw string) (kind jsontext.Kind, names, items []string, ok bool) {
-	d := jsontext.NewDecoder(strings.NewReader(raw), duplicates)
-	kind = d.PeekKind()
-	if kind != '{' && kind != '[' {
-		_, err := d.ReadValue()
-		return kind, nil, nil, err == nil
-	}
-	if _, err := d.ReadToken(); err != nil {
-		return kind, nil, nil, false
-	}
-	for d.PeekKind() != '}' && d.PeekKind() != ']' {
-		if kind == '{' {
-			name, err := d.ReadValue()
-			if err != nil {
-				return kind, nil, nil, false
+// sameShape compares two decoded values kind by kind: masking may change
+// strings and member names, never numbers, literals or structure.
+func sameShape(a, b any, result bool) bool {
+	switch x := a.(type) {
+	case string:
+		y, ok := b.(string)
+		return ok && (x == y || sameLayers(x, y, result))
+	case json.Number:
+		_, ok := b.(json.Number)
+		return ok
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !sameShape(x[i], y[i], result) {
+				return false
 			}
-			names = append(names, string(name))
 		}
-		item, err := d.ReadValue()
-		if err != nil {
-			return kind, nil, nil, false
-		}
-		items = append(items, string(item))
+		return true
+	case object:
+		return sameMembers(x, b, result)
 	}
-	_, err := d.ReadToken()
-	return kind, names, items, err == nil
+	return a == b
 }
 
-// shadowed reports whether a later member has the same decoded name.
-func shadowed(names []string, i int) bool {
-	name, err := jsontext.AppendUnquote(nil, names[i])
-	return err == nil && slices.ContainsFunc(names[i+1:], func(other string) bool {
-		later, laterErr := jsontext.AppendUnquote(nil, other)
-		return laterErr == nil && string(later) == string(name)
-	})
+// sameMembers pairs members by name; members whose names masking changed
+// are paired in name order.
+func sameMembers(x object, b any, result bool) bool {
+	y, ok := b.(object)
+	if !ok || len(x) != len(y) {
+		return false
+	}
+	var gone, added []string
+	for name, v := range x {
+		w, kept := y[name]
+		if !kept {
+			gone = append(gone, name)
+			continue
+		}
+		if !sameShape(v, w, result) {
+			return false
+		}
+	}
+	for name := range y {
+		if _, kept := x[name]; !kept {
+			added = append(added, name)
+		}
+	}
+	slices.Sort(gone)
+	slices.Sort(added)
+	for i := range gone {
+		if !sameShape(x[gone[i]], y[added[i]], result) {
+			return false
+		}
+	}
+	return true
 }
