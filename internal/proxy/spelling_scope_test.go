@@ -11,22 +11,22 @@ import (
 )
 
 // #54 R10-1: force a collision in a label rather than waiting for a
-// random ID to contain z. Replayed handles and newly emitted handles must
+// random ID to contain the alias. Replayed and newly emitted handles must
 // both be opaque, without hiding an adjacent occurrence in caller text.
 func TestSpellingOutsideHandles(t *testing.T) {
 	f := setup(t)
-	entry := vault.Entry{Type: token.KEY, Value: `"z"`, Label: "z"}
+	entry := vault.Entry{Type: token.KEY, Value: `"zeta"`, Label: "zeta"}
 	owner, err := f.v.GetOrCreate(t.Context(), entry)
 	require.NoError(t, err)
-	require.Contains(t, owner, "z_")
-	entry.Value = "z"
+	require.Contains(t, owner, "zeta_")
+	entry.Value = "zeta"
 	second, err := f.v.GetOrCreate(t.Context(), entry)
 	require.NoError(t, err)
 	require.Equal(t, owner, second)
 	x := exchange{path: resp, mode: "restore", reply: `{}`}
-	requireSent(t, []string{"test " + owner + " here"}, f.sends(x, "test z here"))
-	requireSent(t, []string{owner + " and " + owner + " here"}, f.sends(x, owner+" and z here"))
-	f.refuses(x, owner+" and %7A here")
+	requireSent(t, []string{"test " + owner + " here"}, f.sends(x, "test zeta here"))
+	requireSent(t, []string{owner + " and " + owner + " here"}, f.sends(x, owner+" and zeta here"))
+	f.refuses(x, owner+" and %7Aeta here")
 }
 
 // R10-2: protocol, string notices and content blocks are not caller bytes.

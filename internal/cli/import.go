@@ -48,7 +48,7 @@ func runImport(cmd *cobra.Command, v *vault.Vault, args []string) (err error) {
 		if entry.Type == "" {
 			continue
 		}
-		handle, saveErr := v.GetOrCreate(cmd.Context(), entry)
+		handle, saveErr := v.Register(cmd.Context(), entry)
 		if saveErr != nil {
 			return fmt.Errorf("import line %d: %w", n, saveErr)
 		}

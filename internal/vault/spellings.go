@@ -20,11 +20,12 @@ type Spelling struct {
 // forms were reserved does not hold as an alias.
 type spellings struct {
 	windows
-	owners    map[string]string
-	original  map[string]bool
-	catalog   map[string]bool
-	addedOnly bool
-	output    bool
+	candidates map[string]string
+	owners     map[string]string
+	original   map[string]bool
+	catalog    map[string]bool
+	addedOnly  bool
+	output     bool
 }
 
 // ScanSpellings returns every window of text, ordered by start then end,
@@ -51,21 +52,31 @@ func (v *Vault) ScanSpellings(ctx context.Context, text string) ([]Spelling, err
 	return v.scanAccepted(ctx, text, accepted)
 }
 
+// SpellingIndex holds only keyed data for one request, not plaintext aliases.
+type SpellingIndex struct {
+	v        *Vault
+	ctx      context.Context
+	accepted spellings
+}
+
 // AddedSpellings freezes the saved aliases before request processing. New
 // detector claims cannot make the decision depend on member traversal order.
 // The original and its automatic catalog normalization belong to the old
 // matcher. A later exact claim is independent of that normalization.
 // A nil scanner means there are no additional windows to search.
-func (v *Vault) AddedSpellings(ctx context.Context) (func(text string, output bool) ([]Spelling, error), error) {
+func (v *Vault) AddedSpellings(ctx context.Context) (*SpellingIndex, error) {
 	accepted, err := v.storedSpellings(ctx, true)
 	if err != nil || len(accepted.digests) == 0 {
 		return nil, err
 	}
-	return func(text string, output bool) ([]Spelling, error) {
-		view := accepted
-		view.output = output
-		return v.scanAccepted(ctx, text, view)
-	}, nil
+	return &SpellingIndex{v, ctx, accepted}, nil
+}
+
+// Scan searches a caller region, without crossing any placeholder.
+func (index *SpellingIndex) Scan(text string, output bool) ([]Spelling, error) {
+	view := index.accepted
+	view.output = output
+	return index.v.scanAccepted(index.ctx, text, view)
 }
 
 func (v *Vault) scanAccepted(ctx context.Context, text string, accepted spellings) ([]Spelling, error) {
@@ -92,7 +103,8 @@ func (v *Vault) scanAccepted(ctx context.Context, text string, accepted spelling
 func (v *Vault) storedSpellings(ctx context.Context, addedOnly bool) (accepted spellings, err error) {
 	accepted = spellings{
 		windows: newWindows(), owners: make(map[string]string),
-		original: make(map[string]bool), catalog: make(map[string]bool), addedOnly: addedOnly,
+		candidates: make(map[string]string),
+		original:   make(map[string]bool), catalog: make(map[string]bool), addedOnly: addedOnly,
 	}
 	// Different domains can reserve the same bytes. Filter by the shared
 	// scan digest only after collecting every claim, independent of row order.
@@ -114,6 +126,7 @@ func (v *Vault) storedSpellings(ctx context.Context, addedOnly bool) (accepted s
 			exclude[string(scan)] = true
 		}
 		if !addedOnly || string(digest) != string(exact) && string(digest) != string(lookup) {
+			accepted.candidates[string(scan)] = handle
 			if err = accepted.add(size, fp, scan); err != nil {
 				return spellings{}, err
 			}
@@ -131,6 +144,7 @@ func (v *Vault) storedSpellings(ctx context.Context, addedOnly bool) (accepted s
 		if addedOnly && strings.Trim(form, "0123456789") == "" {
 			exclude[string(a.scan)] = true
 		} else {
+			accepted.candidates[string(a.scan)] = handle
 			addErr = errors.Join(addErr, accepted.add(a.size, a.fingerprint, a.scan))
 		}
 		if accepted.owners[string(a.digest)] == "" {
@@ -139,6 +153,7 @@ func (v *Vault) storedSpellings(ctx context.Context, addedOnly bool) (accepted s
 	})
 	for key := range exclude {
 		delete(accepted.digests, key)
+		delete(accepted.candidates, key)
 	}
 	return accepted, errors.Join(err, addErr)
 }
@@ -148,7 +163,7 @@ func (v *Vault) storedSpellings(ctx context.Context, addedOnly bool) (accepted s
 // a typed form in kinds order.
 func (v *Vault) spellingOwner(value string, accepted spellings) string {
 	exact := v.digest("exact", value)
-	if accepted.addedOnly && (accepted.original[string(exact)] || strings.Trim(value, "0123456789") == "") {
+	if accepted.addedOnly && (accepted.original[string(exact)] || !eligibleSpelling(value)) {
 		return ""
 	}
 	if h := accepted.owners[string(exact)]; h != "" {

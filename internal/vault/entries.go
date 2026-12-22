@@ -53,22 +53,40 @@ func (v *Vault) digest(domain, value string) []byte {
 // GetOrCreate serializes the deny check, lookup and insert across processes.
 // Existing entries retain the first spelling, label and provider.
 func (v *Vault) GetOrCreate(ctx context.Context, in Entry) (string, error) {
-	return v.claim(ctx, in, true)
+	return v.claim(ctx, in, createEntry)
 }
+
+// Register validates a user's explicit addition without changing automatic
+// catalog claims. Check the resolved owner in the reservation transaction:
+// an original, including a repeated original, is not an added spelling.
+func (v *Vault) Register(ctx context.Context, in Entry) (string, error) {
+	if v.stage != nil {
+		return "", errStaged
+	}
+	return v.claim(ctx, in, registerEntry)
+}
+
+type claimMode uint8
+
+const (
+	lookupEntry claimMode = iota
+	createEntry
+	registerEntry
+)
 
 // Lookup reserves both accepted spellings on a hit, but never creates an
 // entry. Like GetOrCreate it needs an immediate write transaction.
 func (v *Vault) Lookup(ctx context.Context, kind token.Type, value string) (string, error) {
-	return v.claim(ctx, Entry{Type: kind, Value: value}, false)
+	return v.claim(ctx, Entry{Type: kind, Value: value}, lookupEntry)
 }
 
-func (v *Vault) claim(ctx context.Context, in Entry, create bool) (string, error) {
+func (v *Vault) claim(ctx context.Context, in Entry, mode claimMode) (string, error) {
 	id, err := v.identify(in.Type, in.Value)
 	if err != nil {
 		return "", err
 	}
 	if v.stage != nil {
-		return v.stagedClaim(ctx, pending{Entry: in, identity: id}, create)
+		return v.stagedClaim(ctx, pending{Entry: in, identity: id}, mode != lookupEntry)
 	}
 	var handle string
 	err = v.write(ctx, func(tx *sql.Tx) error {
@@ -80,8 +98,15 @@ func (v *Vault) claim(ctx context.Context, in Entry, create bool) (string, error
 			return ErrDenied
 		}
 		found, e := id.lookup(ctx, tx)
-		if create && errors.Is(e, ErrUnknown) {
+		if mode != lookupEntry && errors.Is(e, ErrUnknown) {
 			found, e = v.insert(ctx, tx, pending{Entry: in, identity: id})
+		} else if e == nil && mode == registerEntry && !eligibleSpelling(in.Value) {
+			var original bool
+			const check = `SELECT exact=? FROM entries WHERE token=?`
+			e = tx.QueryRowContext(ctx, check, id.exact.digest, found).Scan(&original)
+			if e == nil && !original {
+				return ErrUnsafeAlias
+			}
 		}
 		if e != nil {
 			return e

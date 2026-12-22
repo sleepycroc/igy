@@ -37,10 +37,12 @@ func TestSpellingKeepsDocuments(t *testing.T) {
 		}
 		requireSent(t, near, f.sends(x, near...))
 	})
+	// Quote-edged additions are no longer eligible. A legacy reservation
+	// must not swallow the delimiters around a catalog-owned original.
 	for _, added := range []string{`"fakeMarker"`, `"fakeMarker`, `fakeMarker"`} {
-		spellingCase(t, token.KEY, []string{"fakeMarker", added}, func(t *testing.T, f *fixture, x exchange, _ string) {
-			f.refuses(x, `payload={"v":"fakeMarker"}`)
-			f.refuses(x, `payload={"fakeMarker":42}`)
+		spellingCase(t, token.KEY, []string{"fakeMarker", added}, func(t *testing.T, f *fixture, x exchange, h string) {
+			got := f.sends(x, `payload={"v":"fakeMarker"}`, `payload={"fakeMarker":42}`)
+			requireSent(t, []string{`payload={"v":"` + h + `"}`, `payload={"` + h + `":42}`}, got)
 			near := []string{`payload={"v":"fakeMarkor"}`}
 			requireSent(t, near, f.sends(x, near...))
 		})
@@ -56,9 +58,9 @@ func TestAddedSpellingNeverBreaksDocuments(t *testing.T) {
 	alphabet := []rune("ab9-.()+[]{}\\%:,")
 	cases := corpusSize(240, 24)
 	for i := range cases {
-		key := "k" + string(alphabet[rng.IntN(len(alphabet))]) + "7" + string(alphabet[rng.IntN(len(alphabet))]) + "z"
-		// The original is plain; the quoted spelling is the one added later.
-		saved := []string{key, `"` + key + `"`}
+		key := "kk" + string(alphabet[rng.IntN(len(alphabet))]) + "7" + string(alphabet[rng.IntN(len(alphabet))]) + "z"
+		// The quoted original and eligible unquoted addition share an owner.
+		saved := []string{`"` + key + `"`, key}
 		content := randomDocument(t, rng, saved[rng.IntN(2)])
 		mode := []proxy.Mode{proxy.Restore, proxy.MaskOnly}[i%2]
 		path := []string{anth, chat, resp}[i/2%3]

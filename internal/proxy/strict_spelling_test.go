@@ -20,8 +20,8 @@ func TestStrictSpellingRefusal(t *testing.T) {
 		saved []string
 		texts []string
 	}{
-		{token.EMAIL, []string{`"casey"@example.invalid`, `"Casey"@EXAMPLE.INVALID`}, []string{
-			`start\u0020done; call "Casey"@EXAMPLE.INVALID today`,
+		{token.EMAIL, []string{`c"asey"@example.invalid`, `C"asey"@EXAMPLE.INVALID`}, []string{
+			`start\u0020done; call C"asey"@EXAMPLE.INVALID today`,
 		}},
 		{token.PHONE, []string{"+0.1234-5678"}, []string{
 			`["%22,0.12345678,%22"]`, `50% done: %5B0.12345678%5D`,

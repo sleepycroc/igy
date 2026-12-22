@@ -79,6 +79,25 @@ Other commands:
 
 ## Configuration and policy
 
+### Additional saved spellings
+
+`igy add` and `.env` import can reuse a handle for another spelling of an existing value.
+For example, `1-202-555-0175` and `1.202.555.0175` can share a PHONE handle.
+The first value is still the one restored. An additional spelling must have at least four
+letters or digits and cannot be digits alone, a JSON literal with optional punctuation,
+an escape fragment (`\u` or `u00XX`), or a spelling with quotes, backslashes, commas,
+colons, brackets or braces at either edge. JSON member boundaries are excluded too.
+An invalid addition fails with an `[igy]` diagnostic; this does not restrict first saves.
+
+**Existing vaults:** incompatible aliases are not deleted, but the additional-spelling
+matcher ignores them. Do not rely on this matcher to protect those spellings. The original
+catalog and saved-number handling still apply independently, including to digits-only forms.
+The proxy masks simple literal additions with the existing handle. It can refuse an encoded,
+nested or ambiguous occurrence instead of sending it. If decoding reaches its work limit,
+a possible match on letters and digits alone can also cause a refusal.
+
+### Proxy settings
+
 `igy` reads `$IGY_HOME/config.toml` (default: `<user config dir>/igy/config.toml`). An invalid config is rejected and never widens permissions.
 
 ```toml

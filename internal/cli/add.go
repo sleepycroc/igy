@@ -36,7 +36,7 @@ func newAddCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			handle, err := v.GetOrCreate(cmd.Context(), entry)
+			handle, err := v.Register(cmd.Context(), entry)
 			if err != nil {
 				return fmt.Errorf("add value: %w", err)
 			}

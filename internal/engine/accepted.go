@@ -21,7 +21,7 @@ var ErrUnsafeSpelling = errors.New("engine: unsafe saved spelling")
 // contents can supply edits. A later scan of a fragment or decoded document
 // cannot authorize an edit that the original request did not authorize.
 type spellingPlan struct {
-	scan  func(string, bool) ([]vault.Spelling, error)
+	index *vault.SpellingIndex
 	edits map[string][]vault.Spelling
 }
 
@@ -33,7 +33,7 @@ func (e *Engine) ForRequest(ctx context.Context, wire string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	scoped.plan = &spellingPlan{scan: scan}
+	scoped.plan = &spellingPlan{index: scan}
 	if scan == nil {
 		return &scoped, nil
 	}
@@ -47,7 +47,7 @@ func (e *Engine) ForRequest(ctx context.Context, wire string) (*Engine, error) {
 // CheckRequest checks the masked caller payload before adding any notices
 // or protocol fields. Avoid a second serialization without added spellings.
 func (e *Engine) CheckRequest(body any) error {
-	if e.plan.scan == nil {
+	if e.plan.index == nil {
 		return nil
 	}
 	data, err := json.Marshal(body)
@@ -59,7 +59,7 @@ func (e *Engine) CheckRequest(body any) error {
 
 // CheckOutput rejects residual or newly exposed spellings in caller data.
 func (e *Engine) CheckOutput(wire string) error {
-	if e.plan.scan == nil {
+	if e.plan.index == nil {
 		return nil
 	}
 	hits, err := e.plan.callerHits(wire, true)
@@ -72,24 +72,38 @@ func (e *Engine) CheckOutput(wire string) error {
 	return e.plan.decodedViews(wire, 0, true)
 }
 
-// Keep valid handles opaque at every decoded layer, including handles
-// supplied in history. Never discard a hit that crosses a handle boundary.
+// A handle is a boundary, not text. Never put its bytes into the window
+// matcher or join its neighbours. Keep offsets relative to the full view.
 func (p *spellingPlan) callerHits(text string, output bool) ([]vault.Spelling, error) {
-	hits, err := p.scan(text, output)
-	if err != nil || len(hits) == 0 || !strings.Contains(text, "⟦") {
-		return hits, err
+	if !strings.Contains(text, "⟦") {
+		return p.index.Scan(text, output)
 	}
-	handles := token.Scan(text)
-	kept := hits[:0]
-	for _, hit := range hits {
-		for len(handles) != 0 && handles[0].End <= hit.Start {
-			handles = handles[1:]
+	var found []vault.Spelling
+	start := 0
+	scan := func(end int) error {
+		hits, err := p.index.Scan(text[start:end], output)
+		if err != nil {
+			return err
 		}
-		if len(handles) == 0 || handles[0].Err != nil || hit.Start < handles[0].Start || hit.End > handles[0].End {
-			kept = append(kept, hit)
+		for _, hit := range hits {
+			hit.Start, hit.End = hit.Start+start, hit.End+start
+			found = append(found, hit)
 		}
+		return nil
 	}
-	return kept, nil
+	for _, h := range token.Scan(text) {
+		if h.Err != nil {
+			continue
+		}
+		if err := scan(h.Start); err != nil {
+			return nil, err
+		}
+		start = h.End
+	}
+	if err := scan(len(text)); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 func (p *spellingPlan) inspect(text string) error {
@@ -124,7 +138,7 @@ func (p *spellingPlan) inspect(text string) error {
 // this also visits string contents in repeated members, lines and fragments.
 // Every approved token is invariant under every rewrite (simple excludes
 // all introducers). Thus any additional hit, even of the same spelling,
-// must be refused. Bound the work of branching interpretations, failing shut.
+// must be refused. At the work limit, require evidence of a possible match.
 func (p *spellingPlan) decodedViews(text string, allowed int, output bool) error {
 	seen := map[string]bool{text: true}
 	queue := []string{text}
@@ -145,7 +159,8 @@ func (p *spellingPlan) decodedViews(text string, allowed int, output bool) error
 			if !seen[next] {
 				budget -= len(next)
 				if budget < 0 {
-					return ErrUnsafeSpelling
+					seen[next] = true
+					return p.atLimit(seen)
 				}
 				seen[next] = true
 				queue = append(queue, next)
