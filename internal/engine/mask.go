@@ -24,6 +24,7 @@ type message struct {
 	saved    map[string]detect.Kind
 	encoded  map[vault.Span]string
 	numbers  []vault.Span
+	detect   detector
 	session  Session
 	source   Source
 	text     string
@@ -35,8 +36,9 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 	return e.MaskOutside(ctx, session, source, text, nil)
 }
 
-// MaskOutside is Mask where nothing new is detected in the numbers spans
-// (the number tokens of a JSON document): saved values still match there.
+// MaskOutside is Mask where no detector for new values ever sees the bytes
+// of the numbers spans (the number tokens of a JSON document): saved values
+// still match there.
 func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source, text string,
 	numbers []vault.Span,
 ) (Result, error) {
@@ -113,7 +115,10 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 	if err != nil {
 		return message{}, err
 	}
-	msg := message{metadata: indexMetadata(list), ignored: make(map[string]bool), saved: make(map[string]detect.Kind)}
+	msg := message{
+		metadata: indexMetadata(list), ignored: make(map[string]bool), saved: make(map[string]detect.Kind),
+		detect: e.detect,
+	}
 	msg.opts.Normalize = normalize
 	for _, m := range list {
 		if !m.DeletedAt.IsZero() {

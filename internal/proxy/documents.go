@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json/jsontext"
+	"slices"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -51,6 +52,7 @@ func numberSpans(s string) []vault.Span {
 	for i, n := range numbers {
 		spans[i] = vault.Span{Start: n.start, End: n.end}
 	}
+	slices.SortFunc(spans, func(a, b vault.Span) int { return a.Start - b.Start })
 	return spans
 }
 

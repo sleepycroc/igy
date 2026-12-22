@@ -65,8 +65,11 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	for _, f := range found {
 		if !f.Registered {
 			f.Start = fields.ContentStart(f.Start)
+			if f.Start >= f.End {
+				continue
+			}
 		}
-		if !considered(msg, f) || insideHandle(handles, f) {
+		if insideHandle(handles, f) {
 			continue
 		}
 		window := vault.Span{Start: f.Start, End: f.End}
@@ -91,13 +94,6 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		all = append(all, match{Finding: detect.Finding{Start: d.Start, End: d.End}, denials: 1})
 	}
 	return merge(all), nil
-}
-
-// considered drops an empty finding and any new one inside a number token.
-func considered(msg message, f detect.Finding) bool {
-	return f.Registered || f.Start < f.End && !slices.ContainsFunc(msg.numbers, func(s vault.Span) bool {
-		return s.Start < f.End && f.Start < s.End
-	})
 }
 
 // Candidates are in discovery order, not source order. Only live vault

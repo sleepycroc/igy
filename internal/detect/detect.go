@@ -30,6 +30,9 @@ type Options struct {
 	Filename   string
 	Label      string
 	Registered []Registered
+	// RegisteredOnly matches only the registered values, running none of
+	// the detectors for new values.
+	RegisteredOnly bool
 }
 
 // Finding identifies text[Start:End] by byte offset. Only keys have status
@@ -89,8 +92,10 @@ func Candidates(text string, opts Options) []Finding {
 
 func collect(text string, opts Options) scan {
 	s := scan{text: text, opts: opts}
-	s.keys()
-	s.personal()
+	if !opts.RegisteredOnly {
+		s.keys()
+		s.personal()
+	}
 	s.registered()
 	s.excludeNumbers()
 	if strings.ContainsAny(text, "$%<") || strings.Contains(text, "⟦") {

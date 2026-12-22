@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
@@ -13,7 +14,7 @@ import (
 // Only the input is decoded: a percent triplet in a password is data.
 func (msg message) candidates() ([]detect.Finding, error) {
 	if msg.source == "" || len(msg.saved) == 0 || !strings.ContainsAny(msg.text, `\%`) {
-		return detect.Candidates(msg.text, msg.opts), nil
+		return msg.discover(msg.opts), nil
 	}
 	aliases := make(map[string]string)
 	for value, kind := range msg.saved {
@@ -37,17 +38,58 @@ func (msg message) candidates() ([]detect.Finding, error) {
 	return scan.found, nil
 }
 
+// discover finds values in msg.text. Registered values are matched over
+// every byte; the detectors for new values run only on the pieces between
+// the number tokens in msg.numbers, so they never see a number's bytes.
+func (msg message) discover(opts detect.Options) []detect.Finding {
+	if len(msg.numbers) == 0 {
+		return msg.detect(msg.text, opts)
+	}
+	pieces := make([]vault.Span, 0, len(msg.numbers)+1)
+	at := 0
+	for _, n := range msg.numbers {
+		pieces = append(pieces, vault.Span{Start: at, End: n.Start})
+		at = n.End
+	}
+	pieces = append(pieces, vault.Span{Start: at, End: len(msg.text)})
+	within := func(f detect.Finding) bool {
+		return slices.ContainsFunc(pieces, func(p vault.Span) bool { return p.Start <= f.Start && f.End <= p.End })
+	}
+	registered := opts
+	registered.RegisteredOnly = true
+	var found []detect.Finding
+	for _, f := range msg.detect(msg.text, registered) {
+		if !within(f) {
+			found = append(found, f)
+		}
+	}
+	for _, p := range pieces {
+		for _, f := range msg.detect(msg.text[p.Start:p.End], opts) {
+			f.Start, f.End = f.Start+p.Start, f.End+p.Start
+			found = append(found, f)
+		}
+	}
+	return found
+}
+
 type spellingScan struct {
-	message
 	aliases map[string]string
 	found   []detect.Finding
+	message
 }
 
 // Bind matches to occurrences, not strings. The same bytes can be a
 // complete value in one member and the tail of a newline escape in another.
 func (s *spellingScan) layer(text string, raw func(int) int) {
 	units := exitcheck.JSONEscapeUnits(text)
-	for _, hit := range detect.Candidates(text, s.opts) {
+	hits := s.discover(s.opts)
+	if raw != nil {
+		// Decoded views only supply spellings of registered values.
+		opts := s.opts
+		opts.RegisteredOnly = true
+		hits = s.detect(text, opts)
+	}
+	for _, hit := range hits {
 		if !hit.Registered {
 			if raw == nil {
 				s.found = append(s.found, hit)
