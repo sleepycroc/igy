@@ -39,6 +39,7 @@ var (
 	depthTexts = []string{
 		"fakeBreeze", "%66akeBreeze", `fake\u0041Breeze`, `fake\\u0041Breeze`, `fake\/Breeze`, `fake\\/Breeze`,
 		"", "x", `\u0034\u0032`, "[§42§]", "call 42 now", "a,b", "fake,Breeze",
+		" [§42§] ", "[§42§]\\n", "new@example.invalid",
 	}
 	depthNames = []string{
 		"a", "b", "n", "", "42", "[§42§]", `[\"42\"]`, "fakeBreeze", "%66akeBreeze", `fake\u0041Breeze`,
@@ -178,10 +179,9 @@ func depthGroups() []depthGroup {
 	groups := make([]depthGroup, 0, 6*len(depthValues))
 	for _, values := range depthValues {
 		numbers := savedNumbers(values)
-		g.numbers = []string{"42", "43", "7", "-0", "1.5e3", "2E-03"}
-		if _, card := numbers["4111111111111111"]; card {
-			g.numbers = append(g.numbers, "4111111111111111")
-		}
+		// 4111111111111111 is a valid card number, saved only with CARD:
+		// unsaved, nothing may be detected from it.
+		g.numbers = []string{"42", "43", "7", "-0", "1.5e3", "2E-03", unsavedCard}
 		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 			for _, path := range []string{anth, chat, resp} {
 				group := depthGroup{Mode: mode, Values: values, Path: path}
@@ -194,6 +194,8 @@ func depthGroups() []depthGroup {
 						group.Inputs = append(group.Inputs, group.Inputs[10])
 						group.Twins = append(group.Twins, group.Twins[10])
 						continue
+					case row == 8:
+						docs = []string{g.pick([]string{" ", "\n", "\t "}) + docs[0] + g.pick([]string{"", " ", "\n"})}
 					case row == 9:
 						docs = []string{g.large()}
 					case row >= 14:
@@ -219,13 +221,21 @@ func depthGroups() []depthGroup {
 
 var numberMark = regexp.MustCompile(`§([^§]+)§`)
 
-// render spells every marked number; a saved one becomes the neutral number.
+// render spells every marked number. For a twin (saved non-nil) a saved
+// number becomes the neutral number and the unsaved card number a twin
+// f7a8f05 does not detect: f7a8f05 detects from numbers, head never does.
 func render(doc string, saved map[string]string) string {
 	return numberMark.ReplaceAllStringFunc(doc, func(mark string) string {
 		literal := strings.Trim(mark, "§")
 		if _, ok := saved[literal]; ok {
 			return neutral
 		}
+		if saved != nil && literal == unsavedCard {
+			return cardTwin
+		}
 		return literal
 	})
 }
+
+// unsavedCard is a valid card number; cardTwin, one digit off, is not.
+const unsavedCard, cardTwin = "4111111111111111", "4111111111111112"

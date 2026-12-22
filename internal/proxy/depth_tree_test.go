@@ -41,8 +41,10 @@ func structureKept(in, out string, reorderable bool) error {
 // callerTextKept requires every generated message whose content is not a
 // document to reach the provider exactly as in want, f7a8f05's body (or its
 // twin's): igy edits caller text only where the text path does. Handles of
-// values found in the conversation (numbered from saved on) compare by type
-// only: f7a8f05 also registers from numbers, which shifts its numbering.
+// values found in the conversation (numbered from saved on), and the notice
+// lines naming them, compare as one placeholder: f7a8f05 also registers
+// values from numbers, which shifts its numbering and can decide the type
+// a later detection resolves to.
 func callerTextKept(in, got, want string, saved int) error {
 	sent, mine, theirs := generated(decodeAny(in)), generated(decodeAny(got)), generated(decodeAny(want))
 	for i := range sent {
@@ -60,14 +62,20 @@ func callerTextKept(in, got, want string, saved int) error {
 var numberedHandle = regexp.MustCompile(`⟦([A-Z]+):#(\d+)⟧`)
 
 func foundHandles(s string, saved int) string {
-	return numberedHandle.ReplaceAllStringFunc(s, func(h string) string {
+	s = numberedHandle.ReplaceAllStringFunc(s, func(h string) string {
 		m := numberedHandle.FindStringSubmatch(h)
 		if n, err := strconv.Atoi(m[2]); err == nil && n >= saved {
-			return "⟦" + m[1] + ":found⟧"
+			return found
 		}
 		return h
 	})
+	return foundNotice.ReplaceAllString(s, "[igy] masked: found")
 }
+
+// found stands for any handle of a value found in the conversation.
+const found = "⟦found⟧"
+
+var foundNotice = regexp.MustCompile(`(?m)^\[igy\] (masked|token info): .*⟦found⟧.*$`)
 
 func carries(m map[string]any) bool {
 	_, ok := m["meta"]
@@ -141,15 +149,26 @@ func readNode(d *jsontext.Decoder) (node, error) {
 	return n, nil
 }
 
-// textKept: free text may change; a serialized document must still parse as
-// one of the same structure or be a whole handle.
+// textKept: free text may change only by masking (the result holds a
+// handle); a serialized document must still parse as one of the same
+// structure or be a whole handle, keeping the whitespace around it.
 func textKept(before, after string, ordered bool) bool {
-	if !isDoc(before) || handlePattern.MatchString(after) {
+	if !isDoc(before) {
+		return before == after || strings.Contains(after, "⟦")
+	}
+	if paddedHandle(before, after) {
 		return true
 	}
 	x, okX := parseNode(before)
 	y, okY := parseNode(after)
 	return okX && okY && nodeKept(x, y, ordered && hasNumber(before))
+}
+
+func paddedHandle(before, after string) bool {
+	const space = " \t\r\n"
+	lead := func(s string) string { return s[:len(s)-len(strings.TrimLeft(s, space))] }
+	trail := func(s string) string { return s[len(strings.TrimRight(s, space)):] }
+	return handlePattern.MatchString(strings.Trim(after, space)) && lead(before) == lead(after) && trail(before) == trail(after)
 }
 
 func nodeKept(x, y node, ordered bool) bool {

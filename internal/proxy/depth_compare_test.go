@@ -96,6 +96,9 @@ func (c comparison) same(got, want any) bool {
 var handleNumber = regexp.MustCompile(`^⟦[A-Z]+:#(\d+)⟧$`)
 
 func (c comparison) discovered(handle string) bool {
+	if handle == found {
+		return true
+	}
 	m := handleNumber.FindStringSubmatch(handle)
 	if len(m) != 2 {
 		return false
@@ -106,17 +109,19 @@ func (c comparison) discovered(handle string) bool {
 
 func (c comparison) number(got any, want json.Number) bool {
 	if g, ok := got.(json.Number); ok {
-		return g == want
+		return g == want || want == cardTwin && g == unsavedCard
 	}
 	g, ok := got.(string)
 	if !ok {
 		return false
 	}
-	// The neutral number stands only where the request held a saved number;
-	// head may show any handle the store has for it (one registered from
-	// text earlier in the conversation, say).
-	if string(want) == neutral {
-		return handleNumber.MatchString(g)
+	// The neutral number stands only where the request held a saved number,
+	// and the card twin where it held the unsaved card number; head may show
+	// any handle the store has for either, and for the card number itself
+	// (registered from text earlier in the conversation, which the twin
+	// never sent).
+	if string(want) == neutral || string(want) == cardTwin || string(want) == unsavedCard {
+		return g == found || handleNumber.MatchString(g)
 	}
 	return c.numbers[string(want)] == g
 }
@@ -139,6 +144,7 @@ func (c comparison) text(got, want string) bool {
 	if got == want {
 		return true
 	}
+	got, want = foundHandles(got, c.saved), foundHandles(want, c.saved)
 	gotDoc, gotRest := splitNotices(got)
 	wantDoc, wantRest := splitNotices(want)
 	if !sameLines(gotDoc, gotRest, wantRest) {

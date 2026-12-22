@@ -132,6 +132,54 @@ func keptCallerText(in, got, base, twin string, saved int) error {
 	return nil
 }
 
+// sameMessages compares the generated messages of two bodies, content and
+// meta, ignoring what igy adds around them.
+func (c comparison) sameMessages(in, got string) bool {
+	sent, forwarded := generated(decodeAny(in)), generated(decodeAny(got))
+	if len(sent) != len(forwarded) {
+		return false
+	}
+	for i := range sent {
+		if !c.same(forwarded[i]["content"], sent[i]["content"]) || !c.same(forwarded[i]["meta"], sent[i]["meta"]) {
+			return false
+		}
+	}
+	return true
+}
+
+// anyNumber reports whether a request holds a number token anywhere in its
+// generated messages, serialized documents included: only then do numbers
+// decide the outcome, so only then must head keep a structure f7a8f05 broke.
+func anyNumber(v any) bool {
+	for _, m := range generated(v) {
+		for _, part := range []any{m["content"], m["meta"]} {
+			if numberIn(part) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func numberIn(v any) bool {
+	switch t := v.(type) {
+	case json.Number:
+		return true
+	case string:
+		doc, _ := splitNotices(t)
+		return isDoc(doc) && numberIn(decodeAny(doc))
+	case []any:
+		return slices.ContainsFunc(t, numberIn)
+	case map[string]any:
+		for name, item := range t {
+			if numberIn(name) || numberIn(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // brokeDocument reports whether f7a8f05's forwarded body lost the request's
 // structure (a member dropped, a nested document made invalid).
 func brokeDocument(in, base string) bool {
@@ -158,13 +206,48 @@ func (d depthGroup) verdict(j int, got string) (string, error) {
 	if got == "" {
 		return refusal(in, base, savedNumbers(d.Values))
 	}
-	if err := structureKept(in, got, got == base); err != nil {
+	if got == base && !anyNumber(decodeAny(in)) {
+		return "byte-identical", nil
+	}
+	if err := structureKept(in, got, got == base || d.matchesReference(j, got)); err != nil {
 		return "", err
 	}
 	if got == base {
 		return "byte-identical", nil
 	}
 	return d.forwarded(j, got)
+}
+
+// matchesReference reports whether got equals f7a8f05's body or its twin's
+// up to member order and handles; the text path re-encodes documents as
+// f7a8f05 does, so their member order may differ from the request's.
+func (d depthGroup) matchesReference(j int, got string) bool {
+	compare := comparison{savedNumbers(d.Values), len(d.Values)}
+	for _, reference := range []string{d.Base[j], d.BaseTwin[j]} {
+		if reference != "" && compare.same(decodeAny(got), decodeAny(reference)) {
+			return true
+		}
+	}
+	return false
+}
+
+// unreferenced names the class of a body forwarded where f7a8f05 refused
+// the request and its twin, so only the request itself can be compared:
+// unchanged, or changed only by handles for numbers the store holds, and
+// with no saved value left anywhere.
+func (d depthGroup) unreferenced(j int, got string) (string, error) {
+	in := d.Inputs[j]
+	numbers := savedNumbers(d.Values)
+	if holdsNumber(decodeAny(got), numbers) || savedText(got, d.Values) != "" {
+		return "", fmt.Errorf("saved value forwarded where f7a8f05 refused: %s", got)
+	}
+	switch {
+	case unchanged(in, got):
+		return "forwarded unchanged where f7a8f05 refused", nil
+	case comparison{numbers, len(d.Values)}.sameMessages(in, got):
+		return "saved numbers made handles where f7a8f05 refused the request and its twin", nil
+	}
+	return "", fmt.Errorf("differs from the request where f7a8f05 refused it and its twin: %s", got)
 }
 
 // forwarded names the class of a forwarded body that differs from f7a8f05's.
@@ -175,8 +258,8 @@ func (d depthGroup) forwarded(j int, got string) (string, error) {
 	if err := keptCallerText(in, got, base, twin, len(d.Values)); err != nil {
 		return "", err
 	}
-	if base == "" && twin == "" && unchanged(in, got) && !holdsNumber(decodeAny(got), numbers) && savedText(got, d.Values) == "" {
-		return "forwarded unchanged where f7a8f05 refused", nil
+	if base == "" && twin == "" {
+		return d.unreferenced(j, got)
 	}
 	if base != "" && compare.same(decodeAny(got), decodeAny(base)) {
 		return "saved numbers made handles", nil
