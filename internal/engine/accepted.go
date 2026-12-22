@@ -88,6 +88,17 @@ func (msg *message) own(text string, raw func(int) int, found []vault.Spelling) 
 	}
 }
 
+// covers reports whether text[start:end] holds another accepted spelling
+// this message masks.
+func (msg message) covers(start, end int) bool {
+	for span := range msg.owned {
+		if start <= span.Start && span.End <= end {
+			return true
+		}
+	}
+	return false
+}
+
 // within reports whether found[i] lies inside another, longer spelling.
 func within(found []vault.Spelling, i int) bool {
 	s := found[i]

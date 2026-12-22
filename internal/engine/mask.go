@@ -78,11 +78,12 @@ func (e *Engine) mask(ctx context.Context, session Session, source Source, text 
 	}
 	parts := make([]string, 0, 2*len(spans)+1)
 	var notices []string
-	offset := 0
+	offset, added := 0, false
 	for _, span := range spans {
 		if span.visible() {
 			continue
 		}
+		added = added || msg.covers(span.Start, span.End)
 		replacement, notice, replaceErr := e.replace(ctx, msg, span)
 		if replaceErr != nil {
 			return Result{}, fmt.Errorf("mask span: %w", replaceErr)
@@ -96,7 +97,13 @@ func (e *Engine) mask(ctx context.Context, session Session, source Source, text 
 		}
 	}
 	parts = append(parts, text[offset:])
-	return Result{Text: strings.Join(parts, ""), Notices: notices}, nil
+	masked := strings.Join(parts, "")
+	// Another accepted spelling may only change the contents of JSON
+	// strings; the catalog's own masking stays as it was.
+	if refuse && added && !keepsDocuments(text, masked) {
+		return Result{}, ErrSpellingBreaksDocument
+	}
+	return Result{Text: masked, Notices: notices}, nil
 }
 
 // Detects reports whether MaskOutside would change any of texts, without
