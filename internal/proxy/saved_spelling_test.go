@@ -1,78 +1,51 @@
 package proxy_test
 
 import (
-	"encoding/json"
-	"fmt"
-	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-
-	"github.com/sleepycroc/igy/internal/proxy"
 	"github.com/sleepycroc/igy/internal/token"
-	"github.com/sleepycroc/igy/internal/vault"
 )
 
+// An added spelling with a separator is masked in ordinary string content.
 func TestEverySavedSpellingInStrings(t *testing.T) {
-	bodies := map[string]string{
-		anth: `{"model":"fake","max_tokens":64,"messages":[{"role":"user","content":%s}]}`,
-		chat: `{"model":"fake","messages":[{"role":"user","content":%s}]}`,
-		resp: `{"model":"fake","input":[{"role":"user","content":%s}]}`,
-	}
 	for _, tc := range []struct {
-		name, content, leak, masked string
-		saved                       []string
+		content, masked string
+		saved           []string
 	}{
-		{"added digits", "call 12025550175 today", "12025550175", "call H today", []string{"1-202-555-0175", "12025550175"}},
-		{"added dots", "call 1.202.555.0175", "1.202.555.0175", "call H", []string{"1-202-555-0175", "1.202.555.0175"}},
-		{"dashed only", "call 12025550175 today", "12025550175", "call H today", []string{"1-202-555-0175"}},
-		// A record whose saved number would become a bare handle is refused.
-		{"dashed only record", "[12025550175]\n[2]", "12025550175", "", []string{"1-202-555-0175"}},
-		{"document", `[12025550175,"12025550175"]`, "12025550175", `["H","H"]`, []string{"1-202-555-0175", "12025550175"}},
-		{"korean digits", "tel 821012345678", "821012345678", "tel H", []string{"010-1234-5678", "+82 10-1234-5678"}},
+		{"call 1.202.555.0175 today", "call H today", []string{"1-202-555-0175", "1.202.555.0175"}},
+		{"call 1 202 555 0175 today", "call H today", []string{"1-202-555-0175", "1 202 555 0175"}},
+		{`["1.202.555.0175"]`, `["H"]`, []string{"1-202-555-0175", "1.202.555.0175"}},
 	} {
-		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
-			for path, body := range bodies {
-				t.Run(tc.name+"/"+string(mode)+path, func(t *testing.T) {
-					f := setup(t)
-					var handle string
-					for _, spelling := range tc.saved {
-						got, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: spelling})
-						require.NoError(t, err)
-						require.Contains(t, []string{"", got}, handle)
-						handle = got
-					}
-					content, err := json.Marshal(tc.content)
-					require.NoError(t, err)
-					x := exchange{mode: mode, path: path, body: fmt.Sprintf(body, content), reply: `{}`}
-					if tc.masked == "" {
-						f.refused(x)
-						return
-					}
-					sent, _ := f.post(x)
-					require.NotContains(t, sent, tc.leak)
-					want, err := json.Marshal(strings.ReplaceAll(tc.masked, "H", handle))
-					require.NoError(t, err)
-					notice := `\n[igy] masked: phone in model-bound text`
-					require.Contains(t, sent, `"content":`+strings.TrimSuffix(string(want), `"`)+notice)
-				})
-			}
-		}
+		spellingCase(t, token.PHONE, tc.saved, func(t *testing.T, f *fixture, x exchange, h string) {
+			requireSent(t, []string{replaceH(tc.masked, h)}, f.sends(x, tc.content))
+		})
 	}
 }
 
-func TestUnsavedSpellingStaysInStrings(t *testing.T) {
-	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
-		f := setup(t)
-		for _, spelling := range []string{"1-202-555-0175", "12025550175"} {
-			_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: spelling})
-			require.NoError(t, err)
-		}
-		const content = `"call 12025550176, 2025550175 or 1-202-555-0176"`
-		sent, _ := f.post(exchange{
-			mode: mode, path: chat, reply: `{}`,
-			body: `{"model":"fake","messages":[{"role":"user","content":` + content + `}]}`,
-		})
-		require.Contains(t, sent, `"content":`+content)
+// Review 54-6: a spelling that decodes to digits only, raw, escaped or
+// percent-encoded, gets exactly what 8f9a7ad gives it, in either member
+// order: these strings pass as sent, and only #49's number path quotes a
+// saved JSON number.
+func TestDigitsOnlySpellingAsOnMain(t *testing.T) {
+	kept := []string{
+		"call 12025550175 today", `payload={"v":"12025\u003550175"}`, "call%2012025550175", "payload=[12025550175]",
+		`{"v":"[12025\u003550175]","v":2}` + "\n[2]", `{"v":2,"v":"[12025\u003550175]"}` + "\n[2]",
+		"[12025550175]\n[2]", "[12025550175]\n[igy] hello",
 	}
+	for _, saved := range [][]string{{"1-202-555-0175"}, {"1-202-555-0175", "12025550175"}} {
+		spellingCase(t, token.PHONE, saved, func(t *testing.T, f *fixture, x exchange, h string) {
+			requireSent(t, kept, f.sends(x, kept...))
+			requireSent(t, []string{`["` + h + `","12025550175"]`}, f.sends(x, `[12025550175,"12025550175"]`))
+		})
+	}
+	spellingCase(t, token.PHONE, []string{"+01-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, _ string) {
+		requireSent(t, []string{"call 012025550175 today"}, f.sends(x, "call 012025550175 today"))
+	})
+}
+
+func TestUnsavedSpellingStaysInStrings(t *testing.T) {
+	spellingCase(t, token.PHONE, []string{"1-202-555-0175", "1.202.555.0175"}, func(t *testing.T, f *fixture, x exchange, _ string) {
+		const content = "call 1.202.555.0176, 2025550175 or 1-202-555-0176"
+		requireSent(t, []string{content}, f.sends(x, content))
+	})
 }

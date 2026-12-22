@@ -27,10 +27,11 @@ var ErrSpellingInNumber = errors.New("engine: saved spelling may be part of a nu
 //
 // The text is decoded first, JSON escapes and percent triplets alike, and
 // only the decoded neighbours of a spelling count; its raw span is replaced,
-// keeping the escapes. A spelling whose edge digit has a neighbour a number
-// can continue with is numeric-ambiguous: it refuses the text when
-// msg.refuse is set, wherever it is. Any other spelling is masked like the
-// original.
+// keeping the escapes. A spelling that decodes to digits only is not this
+// path's: it gets exactly what the catalog and #49's number path give it.
+// Of the others, one whose edge digit has a neighbour a number can continue
+// with is numeric-ambiguous: it refuses the text when msg.refuse is set,
+// wherever it is. Any other spelling is masked like the original.
 func (e *Engine) withSpellings(ctx context.Context, msg message) (message, error) {
 	msg.owned, msg.spelled, msg.touching = make(map[vault.Span]string), nil, make(map[vault.Span]bool)
 	text, raw := msg.text, (func(int) int)(nil)
@@ -55,8 +56,9 @@ func (msg *message) own(text string, raw func(int) int, found []vault.Spelling) 
 	for i, s := range found {
 		kind := msg.kinds[s.Handle]
 		value := text[s.Start:s.End]
-		// The catalog masks an original in every spelling itself.
-		if kind == "" || msg.saved[value] != "" {
+		// The catalog masks an original in every spelling itself, and a
+		// digits-only spelling is left to it and to #49's number path.
+		if kind == "" || msg.saved[value] != "" || digitsOnly(value) {
 			continue
 		}
 		f := detect.Finding{Type: kind, Start: s.Start, End: s.End, Registered: true}
@@ -143,6 +145,10 @@ func continuesNumber(text string, start, end int) bool {
 }
 
 func isDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+func digitsOnly(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r < '0' || r > '9' })
+}
 
 // The JSON number bytes that can run on into a digit, at most three.
 var (
