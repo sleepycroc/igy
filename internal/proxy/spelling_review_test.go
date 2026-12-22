@@ -75,18 +75,23 @@ func (f *fixture) refuses(x exchange, contents ...string) {
 // reading would make of its digits.
 func TestReservedNumericFormInStrings(t *testing.T) {
 	// 012025550175 is no JSON number, so its bracketed line is prose.
-	for _, tc := range []struct{ saved, form, doc string }{
-		{"+0.1234-5678", "0.12345678", `{"n":0.12345678,"s":"0.12345678"}`},
-		{"+01-202-555-0175", "012025550175", `{"s":"012025550175"}`},
+	for _, tc := range []struct {
+		saved, form, doc string
+		fields           []string
+	}{
+		{"+0.1234-5678", "0.12345678", `{"n":0.12345678,"s":"0.12345678"}`, []string{"n", "s"}},
+		{"+01-202-555-0175", "012025550175", `{"s":"012025550175"}`, []string{"s"}},
 	} {
 		spellingCase(t, token.PHONE, []string{tc.saved}, func(t *testing.T, f *fixture, x exchange, h string) {
 			got := f.sends(x, "call "+tc.form+" today", tc.doc)
 			require.Equal(t, "call "+h+" today", got[0])
 			var doc map[string]string
 			require.NoError(t, json.Unmarshal([]byte(got[1]), &doc))
-			for _, v := range doc {
-				require.Equal(t, h, v)
+			want := make(map[string]string)
+			for _, name := range tc.fields {
+				want[name] = h
 			}
+			require.Equal(t, want, doc)
 			if json.Valid([]byte(tc.form)) {
 				f.refuses(x, "["+tc.form+"]\n[2]")
 			} else {
@@ -123,6 +128,7 @@ func TestSpellingTokenBoundaries(t *testing.T) {
 		longer := []string{
 			"{\"n\":\"[120255501750]\",\"n\":2}\n[2]", "[120255501750]\n[2]", "id 120255501750 or 0.12025550175",
 			"12025550175.5 3.12025550175 12025550175e5 1e12025550175 12025550175E-3",
+			`payload={"v":"\u003112025550175"} and {"v":"12025550175\u0035"}`,
 		}
 		require.Equal(t, longer, f.sends(x, longer...))
 	})
@@ -151,12 +157,39 @@ func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 	}
 }
 
-// A record whose negative number holds saved digits would break around a
-// bare handle, so it is refused, for an added spelling and an original.
-func TestNegativeSavedNumberRefusesRecord(t *testing.T) {
-	for _, saved := range [][]string{{"1-202-555-0175"}, {"12025550175"}} {
-		spellingCase(t, token.PHONE, saved, func(_ *testing.T, f *fixture, x exchange, _ string) {
-			f.refuses(x, "[-12025550175]\n[2]")
-		})
+// Review 54-3 R3-1: next to an escape, an added spelling is judged by the
+// escaped character, as the original is: masked with the escape kept.
+func TestSpellingNextToEscape(t *testing.T) {
+	places := []string{
+		`\u0020%s`, `%s\u0020`, `\u00a0%s`, `\uc804\ud654%s`, `%s\ub85c`, `\n%s`, `%s\n`, `\t%s`, `%s\t`,
 	}
+	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, h string) {
+		contents, want := make([]string, 0, 2*len(places)), make([]string, 0, 2*len(places))
+		for _, place := range places {
+			for _, spelling := range []string{"12025550175", "1-202-555-0175"} {
+				contents = append(contents, `payload={"v":"`+fmt.Sprintf(place, spelling)+`"}`)
+				want = append(want, `payload={"v":"`+fmt.Sprintf(place, h)+`"}`)
+			}
+		}
+		require.Equal(t, want, f.sends(x, contents...))
+	})
+}
+
+// Review 54-3 R3-2: a signed, fractional or exponent number holding an added
+// spelling's digits inside a serialized document is that number, left to
+// #49's number path, whichever member a repeated name shadows. A record a
+// masked original breaks is refused.
+func TestSignedNumberInDocumentKept(t *testing.T) {
+	kept := []string{
+		"{\"n\":\"[-12025550175]\",\"n\":2}\n[2]", "{\"n\":2,\"n\":\"[-12025550175]\"}\n[2]",
+		"{\"n\":\"[-12025550175]\"}\n[2]", "{\"n\":\"{\\\"a\\\": -12025550175}\",\"n\":2}\n[2]",
+		"{\"n\":\"[0.12025550175]\",\"n\":2}\n[2]", "{\"n\":\"[-12025550175e2]\",\"n\":2}\n[2]",
+		"{\"n\":\"[1, -12025550175]\",\"n\":2}\n[2]", "[-12025550175]\n[2]",
+	}
+	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, _ string) {
+		require.Equal(t, kept, f.sends(x, kept...))
+	})
+	spellingCase(t, token.PHONE, []string{"12025550175"}, func(_ *testing.T, f *fixture, x exchange, _ string) {
+		f.refuses(x, "[-12025550175]\n[2]")
+	})
 }
