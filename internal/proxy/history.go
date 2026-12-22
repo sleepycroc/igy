@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
 )
 
@@ -187,7 +188,7 @@ func (h *history) record(ctx context.Context, call object) error {
 		}
 	}
 	text := func(s string) (string, error) {
-		m, err := h.maskText(ctx, "", s, nil, false)
+		m, err := h.engine.MaskOutside(ctx, "", engine.ModelBound, s, numberSpans(s))
 		for _, span := range token.Scan(m.Text) {
 			if span.Err == nil {
 				restored(token.Format(span.Token))

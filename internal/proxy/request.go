@@ -115,12 +115,12 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 	if body := obj(raw); body != nil {
 		wrapControls(body)
 	}
-	mask := func(s string, carried []vault.Span) (string, error) {
-		m, err := x.maskText(ctx, "", s, carried, false)
+	mask := func(s string, numbers []vault.Span) (string, error) {
+		m, err := x.engine.MaskOutside(ctx, "", engine.ModelBound, s, numbers)
 		return m.Text, err
 	}
 	scan := textMask{
-		scan:    func(s string) (string, error) { return x.escaped(ctx, s, false, mask) },
+		scan:    func(s string) (string, error) { return x.escaped(ctx, s, mask) },
 		detects: func(texts []string) (bool, error) { return x.engine.Detects(ctx, texts) },
 	}
 	value := func(s string) (string, error) { return scan.documentStrings(x.numbers, s) }
@@ -174,12 +174,12 @@ func (h *history) textMask(ctx context.Context, result bool) textMask {
 	// separate user-visible events. Never share this cache across results.
 	scanned := make(map[string]string)
 	shown := make(map[string]bool)
-	mask := func(raw string, carried []vault.Span) (string, error) {
-		key := fmt.Sprint(raw, carried)
+	mask := func(raw string, numbers []vault.Span) (string, error) {
+		key := fmt.Sprint(raw, numbers)
 		if safe, ok := scanned[key]; ok {
 			return safe, nil
 		}
-		safe, err := h.maskRaw(ctx, raw, rawMask{carried, result}, shown)
+		safe, err := h.maskRaw(ctx, raw, numbers, shown)
 		if err == nil {
 			scanned[key] = safe
 		}
@@ -187,20 +187,13 @@ func (h *history) textMask(ctx context.Context, result bool) textMask {
 	}
 	return textMask{
 		result:  result,
-		scan:    func(raw string) (string, error) { return h.escaped(ctx, raw, result, mask) },
+		scan:    func(raw string) (string, error) { return h.escaped(ctx, raw, mask) },
 		detects: func(texts []string) (bool, error) { return h.engine.Detects(ctx, texts) },
 	}
 }
 
-// rawMask is how one raw text is masked: the number spans it carried over
-// a splice and whether it is a tool result.
-type rawMask struct {
-	carried []vault.Span
-	result  bool
-}
-
-func (h *history) maskRaw(ctx context.Context, s string, how rawMask, shown map[string]bool) (string, error) {
-	m, err := h.maskText(ctx, "", s, how.carried, how.result)
+func (h *history) maskRaw(ctx context.Context, s string, numbers []vault.Span, shown map[string]bool) (string, error) {
+	m, err := h.engine.MaskOutside(ctx, "", engine.ModelBound, s, numbers)
 	if err != nil {
 		return "", err
 	}
@@ -219,7 +212,7 @@ func (h *history) maskRaw(ctx context.Context, s string, how rawMask, shown map[
 		}
 	}
 	if h.session != "" && len(m.Notices) > 0 {
-		m, err = h.maskText(ctx, h.session, s, how.carried, how.result)
+		m, err = h.engine.MaskOutside(ctx, h.session, engine.ModelBound, s, numbers)
 		if err != nil {
 			return "", err
 		}

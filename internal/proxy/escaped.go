@@ -16,13 +16,13 @@ import (
 // sees truncated records and members shadowed by a duplicate name. Only
 // splice matched ranges into the original, keeping all other escapes
 // verbatim. A handle has no quote, backslash or control byte, so it is
-// valid unescaped content on every layer. mask also receives the number
-// tokens text held before any splice, clipped to the bytes a splice left:
-// a splice can leave a nested document unparseable, or take part of a
-// number, but the rest of that number is still a number.
-func (x *exchange) escaped(ctx context.Context, text string, result bool, mask spanMask) (string, error) {
+// valid unescaped content on every layer. mask receives the number-token
+// spans of the text it masks, found in text before any splice: a splice
+// can leave a nested document unparseable, but its numbers stay numbers.
+func (x *exchange) escaped(ctx context.Context, text string, mask spanMask) (string, error) {
+	numbers := numberSpans(text)
 	if !strings.Contains(text, `\`) {
-		return mask(text, nil)
+		return mask(text, numbers)
 	}
 	m, err := x.savedMatcher(ctx)
 	if err != nil {
@@ -61,40 +61,33 @@ func (x *exchange) escaped(ctx context.Context, text string, result bool, mask s
 		pos = hit.end
 	}
 	if pos == 0 {
-		return mask(text, nil)
+		return mask(text, numbers)
 	}
-	return mask(strings.Join(append(parts, text[pos:]), ""), shifted(numberSpans(text, result), splices))
+	return mask(strings.Join(append(parts, text[pos:]), ""), shifted(numbers, splices))
 }
 
-// spanMask masks a text given the number-token spans it carried over from
-// before a splice; maskText adds the spans of the text itself.
-type spanMask func(text string, carried []vault.Span) (string, error)
+// spanMask masks a text whose number-token spans are given.
+type spanMask func(text string, numbers []vault.Span) (string, error)
 
 // splice is text[start:end] replaced by a handle of the given length.
 type splice struct{ start, end, length int }
 
-// shifted moves number spans to where they are once the splices are made.
-// A splice that takes part of a span leaves the rest of it a span.
+// shifted moves number spans to where they are once the splices are made,
+// dropping any span a splice overlaps.
 func shifted(numbers []vault.Span, splices []splice) []vault.Span {
-	var out []vault.Span
+	out := make([]vault.Span, 0, len(numbers))
 	for _, n := range numbers {
-		start, delta := n.Start, 0
+		delta, kept := 0, true
 		for _, s := range splices {
-			if s.end <= start {
+			if s.start < n.End && n.Start < s.end {
+				kept = false
+			}
+			if s.end <= n.Start {
 				delta += s.length - (s.end - s.start)
-				continue
 			}
-			if s.start >= n.End {
-				break
-			}
-			if s.start > start {
-				out = append(out, vault.Span{Start: start + delta, End: s.start + delta})
-			}
-			delta += s.length - (s.end - s.start)
-			start = s.end
 		}
-		if start < n.End {
-			out = append(out, vault.Span{Start: start + delta, End: n.End + delta})
+		if kept {
+			out = append(out, vault.Span{Start: n.Start + delta, End: n.End + delta})
 		}
 	}
 	return out
