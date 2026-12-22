@@ -103,6 +103,32 @@ func TestSavedNumberInMixedRecordRefused(t *testing.T) {
 	}
 }
 
+// Review 23: with PW 42 and PW "[42] kg" saved, a quoted line that only
+// starts like a document is prose, as on f7a8f05: it forwards with the
+// longer value masked, lone surrogate or not.
+func TestDocumentPrefixIsProse(t *testing.T) {
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		for _, path := range []string{anth, chat, resp} {
+			t.Run(fmt.Sprint(mode, path), func(t *testing.T) {
+				f := setup(t)
+				for _, value := range []string{"42", "[42] kg"} {
+					_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: value})
+					require.NoError(t, err)
+				}
+				for _, text := range []string{
+					`"[42] kg \ud800"`,
+					`"[42] kg \ud800"` + "\nann@example.invalid",
+					`"[42] \ud800"` + "\nann@example.invalid",
+				} {
+					sent, _ := f.post(exchange{mode: mode, path: path, body: userMessages(t, text), reply: `{}`})
+					require.NotContains(t, sent, "[42] kg", text)
+					require.NotContains(t, sent, "example.invalid", text)
+				}
+			})
+		}
+	}
+}
+
 // Where a mixed-record case is sent: as a tool result, as user messages.
 const (
 	inResults = 1 << iota
