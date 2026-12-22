@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,6 +27,22 @@ func savedSpellings(t *testing.T, path string) string {
 
 // spellingCase runs body for every API and mode against a fresh vault that
 // holds saved, each spelling under one handle.
+// share is every item under the golden tag; otherwise each API and mode
+// takes its own sixth, so the default run still covers every item once.
+func share(x exchange, items []string) []string {
+	if fullCorpus {
+		return items
+	}
+	turn := slices.Index([]proxy.Mode{proxy.Restore, proxy.MaskOnly}, x.mode)*3 + slices.Index([]string{anth, chat, resp}, x.path)
+	var mine []string
+	for i, item := range items {
+		if i%6 == turn {
+			mine = append(mine, item)
+		}
+	}
+	return mine
+}
+
 func spellingCase(t *testing.T, kind token.Type, saved []string, body func(*testing.T, *fixture, exchange, string)) {
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 		for _, path := range []string{anth, chat, resp} {
@@ -148,7 +165,7 @@ func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 	} {
 		spellingCase(t, token.PHONE, []string{tc.original}, func(t *testing.T, f *fixture, x exchange, h string) {
 			contents, want := make([]string, 0, 2*len(places)), make([]string, 0, 2*len(places))
-			for _, place := range places {
+			for _, place := range share(x, places) {
 				contents = append(contents, fmt.Sprintf(place, tc.form), fmt.Sprintf(place, tc.original))
 				want = append(want, fmt.Sprintf(place, h), fmt.Sprintf(place, h))
 			}
@@ -164,8 +181,8 @@ func TestSpellingNextToEscape(t *testing.T) {
 		`\u0020%s`, `%s\u0020`, `\u00a0%s`, `\uc804\ud654%s`, `%s\ub85c`, `\n%s`, `%s\n`, `\t%s`, `%s\t`,
 	}
 	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, h string) {
-		contents, want := make([]string, 0, 2*len(places)), make([]string, 0, 2*len(places))
-		for _, place := range places {
+		contents, want := make([]string, 0, 4*len(places)), make([]string, 0, 4*len(places))
+		for _, place := range share(x, places) {
 			for _, spelling := range []string{"12025550175", "1-202-555-0175"} {
 				contents = append(contents, `payload={"v":"`+fmt.Sprintf(place, spelling)+`"}`)
 				want = append(want, `payload={"v":"`+fmt.Sprintf(place, h)+`"}`)
@@ -187,7 +204,8 @@ func TestSignedNumberInDocumentKept(t *testing.T) {
 		"{\"n\":\"[1, -12025550175]\",\"n\":2}\n[2]", "[-12025550175]\n[2]",
 	}
 	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, _ string) {
-		require.Equal(t, kept, f.sends(x, kept...))
+		mine := share(x, kept)
+		require.Equal(t, mine, f.sends(x, mine...))
 	})
 	spellingCase(t, token.PHONE, []string{"12025550175"}, func(_ *testing.T, f *fixture, x exchange, _ string) {
 		f.refuses(x, "[-12025550175]\n[2]")
