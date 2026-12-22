@@ -58,10 +58,11 @@ func (mask textMask) textPath(n *numberIndex, s string) (string, error) {
 	whole := func(x string) bool {
 		hits, hitErr := m.find(x, true)
 		findErr = errors.Join(findErr, hitErr)
-		start, end := len(x)-len(strings.TrimLeft(x, jsonSpace)), len(strings.TrimRight(x, jsonSpace))
-		return slices.ContainsFunc(hits, func(h escapedMatch) bool { return h.start == start && h.end == end })
+		return slices.ContainsFunc(hits, func(h escapedMatch) bool {
+			return strings.Trim(x[:h.start], jsonSpace) == "" && strings.Trim(x[h.end:], jsonSpace) == ""
+		})
 	}
-	kept := wholeHandle(s, result) || sameUnordered(s, result, whole)
+	kept := wholeHandle(s, result, whole) || sameUnordered(s, result, whole)
 	if findErr != nil {
 		return "", findErr
 	}
@@ -75,11 +76,15 @@ func (mask textMask) textPath(n *numberIndex, s string) (string, error) {
 const jsonSpace = " \t\r\n"
 
 // wholeHandle reports whether masking turned a whole document into one
-// handle, keeping the whitespace around it byte for byte.
-func wholeHandle(source, masked string) bool {
-	lead := func(s string) string { return s[:len(s)-len(strings.TrimLeft(s, jsonSpace))] }
-	trail := func(s string) string { return s[len(strings.TrimRight(s, jsonSpace)):] }
-	return handle(strings.Trim(masked, jsonSpace)) && lead(source) == lead(masked) && trail(source) == trail(masked)
+// handle: what the handle replaced is one saved value (its own whitespace
+// included), and the caller's whitespace outside it survives byte for byte.
+func wholeHandle(source, masked string, whole func(string) bool) bool {
+	inner := strings.Trim(masked, jsonSpace)
+	lead := masked[:len(masked)-len(strings.TrimLeft(masked, jsonSpace))]
+	trail := masked[len(strings.TrimRight(masked, jsonSpace)):]
+	return handle(inner) && len(source) >= len(lead)+len(trail) &&
+		strings.HasPrefix(source, lead) && strings.HasSuffix(source, trail) &&
+		whole(source[len(lead):len(source)-len(trail)])
 }
 
 // stringEdits masks every string and name of one document layer; nested
