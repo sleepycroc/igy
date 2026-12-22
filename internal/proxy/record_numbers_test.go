@@ -189,3 +189,12 @@ func toolResult(t *testing.T, path, output string) string {
 	require.NoError(t, err)
 	return string(data)
 }
+
+// Review 54-1 R1-3: a saved number in a member a repeated name shadows, in
+// a record the strict decoder rejects (an unpaired surrogate escape), still
+// refuses the record its bare handle would break, with nothing written.
+func TestShadowedSavedNumberRefusesRecord(t *testing.T) {
+	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(_ *testing.T, f *fixture, x exchange, _ string) {
+		f.refuses(x, `{"n":"[12025550175]","n":2,"x":"\ud800"}`+"\n[2]")
+	})
+}
