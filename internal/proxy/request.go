@@ -114,7 +114,7 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 		wrapControls(body)
 	}
 	mask := func(s string) (string, error) {
-		m, err := x.engine.Mask(ctx, "", engine.ModelBound, s)
+		m, err := x.engine.MaskOutside(ctx, "", engine.ModelBound, s, numberSpans(s))
 		return m.Text, err
 	}
 	scan := textMask{
@@ -190,7 +190,8 @@ func (h *history) textMask(ctx context.Context, result bool) textMask {
 }
 
 func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) (string, error) {
-	m, err := h.engine.Mask(ctx, "", engine.ModelBound, s)
+	numbers := numberSpans(s)
+	m, err := h.engine.MaskOutside(ctx, "", engine.ModelBound, s, numbers)
 	if err != nil {
 		return "", err
 	}
@@ -209,7 +210,7 @@ func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) 
 		}
 	}
 	if h.session != "" && len(m.Notices) > 0 {
-		m, err = h.engine.Mask(ctx, h.session, engine.ModelBound, s)
+		m, err = h.engine.MaskOutside(ctx, h.session, engine.ModelBound, s, numbers)
 		if err != nil {
 			return "", err
 		}

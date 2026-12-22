@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -67,24 +68,70 @@ func tableRows(t *testing.T, db *sql.DB, name string) []string {
 }
 
 // Review 13 R13-1: a refused request leaves the vault byte-identical: no
-// value is registered from a number and no notice is claimed, so the next
-// request is treated as if the refused one never came.
+// value is registered and no notice is claimed, so the next request is
+// treated as if the refused one never came. Here the refusal comes after
+// masking found a new email: a top-level control holds a saved number.
 func TestRefusedRequestLeavesVaultUnchanged(t *testing.T) {
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 		for _, path := range []string{anth, chat, resp} {
 			t.Run(fmt.Sprint(mode, path), func(t *testing.T) {
 				f := setup(t)
-				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "fake,Breeze"})
+				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.CARD, Value: "4111 1111 1111 1111"})
 				require.NoError(t, err)
-				send := func(content string) string {
-					sent, _ := f.post(exchange{mode: mode, path: path, body: userMessages(t, content), reply: `{}`})
-					return userContents(t, sent)[0]
-				}
-				require.Equal(t, "[4111111111111111]", send("[4111111111111111]"))
+				const content = "mail fresh@example.invalid"
 				before := vaultState(t, f.cfg.Paths.VaultDB)
-				f.refused(exchange{mode: mode, path: path, body: userMessages(t, `["fake,Breeze",4111111111111111]`)})
+				f.refused(exchange{mode: mode, path: path, body: withControl(t, userMessages(t, content))})
 				require.Equal(t, before, vaultState(t, f.cfg.Paths.VaultDB))
-				require.Equal(t, "[4111111111111111]", send("[4111111111111111]"))
+				sent, _ := f.post(exchange{mode: mode, path: path, body: userMessages(t, content), reply: `{}`})
+				got := userContents(t, sent)[0]
+				require.NotContains(t, got, "fresh@example.invalid")
+				require.Contains(t, got, "⟦EMAIL:")
+			})
+		}
+	}
+}
+
+// withControl adds a top-level max_tokens equal to the saved card number.
+func withControl(t *testing.T, body string) string {
+	t.Helper()
+	var m map[string]any
+	d := json.NewDecoder(strings.NewReader(body))
+	d.UseNumber()
+	require.NoError(t, d.Decode(&m))
+	m["max_tokens"] = json.Number("4111111111111111")
+	data, err := json.Marshal(m)
+	require.NoError(t, err)
+	return string(data)
+}
+
+// Review 14 R14-1: nothing new is ever detected from a number token, on any
+// path: with a structural saved value present (which sends the document to
+// the text path), an unsaved card-like number is forwarded unchanged while
+// the email beside it and the saved value are masked.
+func TestUnsavedNumbersNeverDetected(t *testing.T) {
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		for _, path := range []string{anth, chat, resp} {
+			t.Run(fmt.Sprint(mode, path), func(t *testing.T) {
+				f := setup(t)
+				pw, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "absent,word"})
+				require.NoError(t, err)
+				for _, content := range []string{
+					`[4111111111111111,"new@example.invalid"]`,
+					`["absent,word",4111111111111111,"new@example.invalid"]`,
+					`{"at":1700000000000,"to":"new@example.invalid"}`,
+				} {
+					sent, _ := f.post(exchange{mode: mode, path: path, body: userMessages(t, content), reply: `{}`})
+					got := userContents(t, sent)[0]
+					require.NotContains(t, got, "new@example.invalid", content)
+					require.Contains(t, got, "⟦EMAIL:", content)
+					require.NotContains(t, got, "absent,word", content)
+					for _, number := range []string{"4111111111111111", "1700000000000"} {
+						require.Equal(t, strings.Count(content, number), strings.Count(got, number), content)
+					}
+					if strings.Contains(content, "absent,word") {
+						require.Contains(t, got, pw)
+					}
+				}
 			})
 		}
 	}

@@ -23,6 +23,7 @@ type message struct {
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
 	encoded  map[vault.Span]string
+	numbers  []vault.Span
 	session  Session
 	source   Source
 	text     string
@@ -31,6 +32,14 @@ type message struct {
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
 func (e *Engine) Mask(ctx context.Context, session Session, source Source, text string) (Result, error) {
+	return e.MaskOutside(ctx, session, source, text, nil)
+}
+
+// MaskOutside is Mask where nothing new is detected in the numbers spans
+// (the number tokens of a JSON document): saved values still match there.
+func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source, text string,
+	numbers []vault.Span,
+) (Result, error) {
 	switch source {
 	case UserInput, ToolOutput, ModelBound:
 	default:
@@ -41,7 +50,7 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
 	msg.session, msg.source, msg.text = session, source, text
-	msg.encoded = make(map[vault.Span]string)
+	msg.encoded, msg.numbers = make(map[vault.Span]string), numbers
 	spans, err := e.components(ctx, msg)
 	if err != nil {
 		return Result{}, fmt.Errorf("filter findings: %w", err)

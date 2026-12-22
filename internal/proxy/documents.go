@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/sleepycroc/igy/internal/vault"
 )
 
 // A numeric document is a string whose whole content is a JSON object or
@@ -33,6 +35,23 @@ type scalar struct {
 func isDocument(s string) bool {
 	body := strings.TrimLeft(s, " \t\r\n")
 	return body != "" && (body[0] == '{' || body[0] == '[') && jsontext.Value(s).IsValid(duplicates)
+}
+
+// numberSpans lists the number tokens of a document at every depth, the
+// spans where nothing new is ever detected. Other text has none.
+func numberSpans(s string) []vault.Span {
+	if !isDocument(s) {
+		return nil
+	}
+	numbers, err := numberEdits(s, func(string) (string, error) { return "-", nil })
+	if err != nil {
+		return nil
+	}
+	spans := make([]vault.Span, len(numbers))
+	for i, n := range numbers {
+		spans[i] = vault.Span{Start: n.start, End: n.end}
+	}
+	return spans
 }
 
 func numericDocument(s string) bool {
