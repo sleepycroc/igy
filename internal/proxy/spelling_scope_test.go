@@ -75,5 +75,23 @@ func TestSpellingLossIsRecordLocal(t *testing.T) {
 		masked := "call " + owner + " today"
 		got := f.sends(x, record+"\n"+prose, prose+"\n"+record)
 		requireSent(t, []string{record + "\n" + masked, masked + "\n" + record}, got)
+		quoted := mustJSON(t, record)
+		requireSent(t, []string{quoted + "\n" + masked}, f.sends(x, quoted+"\n"+prose))
+		// The strict reader already recognized this record on #49. Its
+		// enclosing-scan decision remains unchanged.
+		f.refuses(x, `{"n":"[12025550175]","n":2,"x":"ok"}`+"\n"+prose)
 	})
+}
+
+// R10 shadow10: replacing a whole registered string is not the same as
+// inserting an unquoted handle for the number inside its array.
+func TestWholeSpellingInTolerantRecord(t *testing.T) {
+	f := setup(t)
+	_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "42"})
+	require.NoError(t, err)
+	h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "[42]"})
+	require.NoError(t, err)
+	const doc = `{"n":"[42]","n":2,"x":"\ud800"}`
+	x := exchange{path: resp, reply: `{}`}
+	requireSent(t, []string{strings.Replace(doc, "[42]", h, 1)}, f.sends(x, doc))
 }

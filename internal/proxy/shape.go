@@ -27,8 +27,14 @@ func sameStructure(source, masked string, ordered bool) bool {
 	if !ordered {
 		return sameUnordered(source, masked, nil)
 	}
-	in := jsontext.NewDecoder(strings.NewReader(source), duplicates)
-	out := jsontext.NewDecoder(strings.NewReader(masked), duplicates)
+	return sameOrdered(source, masked, false)
+}
+
+// Tolerant records can have an unpaired surrogate. Read all occurrences
+// (including shadowed strings) under the same rules on both sides.
+func sameOrdered(source, masked string, tolerant bool) bool {
+	in := jsontext.NewDecoder(strings.NewReader(source), duplicates, jsontext.AllowInvalidUTF8(tolerant))
+	out := jsontext.NewDecoder(strings.NewReader(masked), duplicates, jsontext.AllowInvalidUTF8(tolerant))
 	var objects []nameMap
 	for {
 		a, errA := in.ReadToken()
@@ -36,7 +42,7 @@ func sameStructure(source, masked string, ordered bool) bool {
 		if errA != nil || errB != nil {
 			return errors.Is(errA, io.EOF) && errors.Is(errB, io.EOF)
 		}
-		if !sameToken(a, b) {
+		if !sameToken(a, b, tolerant) {
 			return false
 		}
 		kind, length := in.StackIndex(in.StackDepth())
@@ -62,11 +68,18 @@ func sameUnordered(source, masked string, saved func(string) bool) bool {
 	return okA && okB && a == b
 }
 
-func sameToken(a, b jsontext.Token) bool {
+func sameToken(a, b jsontext.Token, tolerant bool) bool {
 	switch a.Kind() {
 	case jsontext.KindNumber:
 		return b.Kind() == jsontext.KindNumber && a.String() == b.String() || isHandle(b)
 	case jsontext.KindString:
+		if tolerant && b.Kind() == jsontext.KindString && a.String() != b.String() && !handle(b.String()) {
+			text := strings.TrimLeft(a.String(), jsonSpace)
+			if text != "" && (text[0] == '[' || text[0] == '{') &&
+				jsontext.Value(text).IsValid(duplicates, jsontext.AllowInvalidUTF8(true)) {
+				return sameOrdered(text, b.String(), true)
+			}
+		}
 		return b.Kind() == jsontext.KindString && sameContent(a.String(), b.String())
 	case jsontext.KindInvalid, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue,
 		jsontext.KindBeginObject, jsontext.KindEndObject, jsontext.KindBeginArray, jsontext.KindEndArray:
