@@ -141,11 +141,12 @@ func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 		{"+0.1234-5678", "0.12345678"},
 	} {
 		spellingCase(t, token.PHONE, []string{tc.original}, func(t *testing.T, f *fixture, x exchange, h string) {
+			contents, want := make([]string, 0, 2*len(places)), make([]string, 0, 2*len(places))
 			for _, place := range places {
-				got := f.sends(x, fmt.Sprintf(place, tc.form), fmt.Sprintf(place, tc.original))
-				want := fmt.Sprintf(place, h)
-				require.Equal(t, []string{want, want}, got, place)
+				contents = append(contents, fmt.Sprintf(place, tc.form), fmt.Sprintf(place, tc.original))
+				want = append(want, fmt.Sprintf(place, h), fmt.Sprintf(place, h))
 			}
+			require.Equal(t, want, f.sends(x, contents...))
 		})
 	}
 }
