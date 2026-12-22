@@ -135,15 +135,12 @@ func (mask textMask) settled(n *numberIndex, doc string) error {
 	if err != nil || !m.structural {
 		return err
 	}
-	numbers, err := numberEdits(doc, func(string) (string, error) { return "-", nil })
-	if err != nil {
-		return err
-	}
+	numbers := numberSpans(doc, false)
 	pieces := make([]string, 0, len(numbers)+1)
 	at := 0
 	for _, number := range numbers {
-		pieces = append(pieces, doc[at:number.start])
-		at = number.end
+		pieces = append(pieces, doc[at:number.Start])
+		at = number.End
 	}
 	found, err := mask.detects(append(pieces, doc[at:]))
 	if err != nil || !found {

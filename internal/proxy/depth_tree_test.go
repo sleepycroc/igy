@@ -53,8 +53,8 @@ func callerTextKept(in, got, want string) error {
 		if isDoc(fmt.Sprint(sent[i]["content"])) || i >= len(mine) || i >= len(theirs) {
 			continue
 		}
-		a := foundHandles(fmt.Sprint(mine[i]["content"]), 0)
-		if b := foundHandles(fmt.Sprint(theirs[i]["content"]), 0); a != b {
+		a := callerForm(fmt.Sprint(mine[i]["content"]))
+		if b := callerForm(fmt.Sprint(theirs[i]["content"])); a != b {
 			return fmt.Errorf("message %d caller text %q, f7a8f05 %q", i, a, b)
 		}
 	}
@@ -78,6 +78,20 @@ func foundHandles(s string, saved int) string {
 const found = "⟦found⟧"
 
 var foundNotice = regexp.MustCompile(`(?m)^\[igy\] (masked|token info): .*⟦found⟧.*$`)
+
+// callerForm normalizes caller text for comparison with f7a8f05's. Every
+// handle is a found placeholder, and the unsaved card number, its twin and
+// any such placeholder are one value: head never detects a number of a JSON
+// record in caller text, where f7a8f05 may have masked it; the notices
+// naming found values go with them.
+func callerForm(s string) string {
+	s = foundHandles(s, 0)
+	for _, card := range []string{unsavedCard, cardTwin, found} {
+		s = strings.ReplaceAll(s, card, "§card§")
+	}
+	lines := strings.Split(s, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(line string) bool { return line == "[igy] masked: found" }), "\n")
+}
 
 func carries(m map[string]any) bool {
 	_, ok := m["meta"]

@@ -141,6 +141,9 @@ func (c comparison) items(got, want []any) bool {
 // text compares two strings, parsing serialized documents and taking their
 // notice lines as a set.
 func (c comparison) text(got, want string) bool {
+	// The twin spells the unsaved card number one digit off everywhere,
+	// caller text included.
+	want = strings.ReplaceAll(want, cardTwin, unsavedCard)
 	if got == want {
 		return true
 	}

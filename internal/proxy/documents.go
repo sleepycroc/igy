@@ -38,22 +38,86 @@ func isDocument(s string) bool {
 	return body != "" && (body[0] == '{' || body[0] == '[') && jsontext.Value(s).IsValid(duplicates)
 }
 
-// numberSpans lists the number tokens of a document at every depth, the
-// spans where nothing new is ever detected. Other text has none.
-func numberSpans(s string) []vault.Span {
-	if !isDocument(s) {
-		return nil
+// numberSpans lists the number tokens of every JSON layer in s, the spans
+// where nothing new is ever detected: those of a whole document, or of each
+// record the text path decodes (JSON Lines and standalone quoted strings,
+// and in tool results records inside prose), and, in any of them, those of
+// every string whose decoded content holds such records, at any depth.
+func numberSpans(s string, result bool) []vault.Span {
+	ranges := recordRanges(s, result)
+	spans := make([]vault.Span, 0, len(ranges))
+	for _, r := range ranges {
+		spans = append(spans, valueNumbers(s[r.Start:r.End], r.Start)...)
 	}
-	numbers, err := numberEdits(s, func(string) (string, error) { return "-", nil })
+	return mergeSpans(spans)
+}
+
+// recordRanges finds the JSON values in s exactly as textMask.records does.
+func recordRanges(s string, result bool) []vault.Span {
+	if isDocument(s) {
+		return []vault.Span{{Start: 0, End: len(s)}}
+	}
+	var ranges []vault.Span
+	budget := 4 * len(s)
+	for pos := 0; pos < len(s); {
+		start := recordStart(s, pos, result)
+		if start == len(s) {
+			break
+		}
+		pos = start + 1
+		value, size := decodeRecord(s[start:], result && s[start] != '"')
+		if value == nil {
+			if budget -= size; budget < 0 {
+				break
+			}
+			continue
+		}
+		ranges = append(ranges, vault.Span{Start: start, End: start + size})
+		pos = start + size
+	}
+	return ranges
+}
+
+// valueNumbers lists the number tokens of one JSON value at offset base,
+// including those inside its strings' decoded content.
+func valueNumbers(value string, base int) []vault.Span {
+	values, err := scalarsOf(value)
 	if err != nil {
 		return nil
 	}
-	spans := make([]vault.Span, len(numbers))
-	for i, n := range numbers {
-		spans[i] = vault.Span{Start: n.start, End: n.end}
+	var spans []vault.Span
+	for _, v := range values {
+		switch v.kind {
+		case jsontext.KindNumber:
+			spans = append(spans, vault.Span{Start: base + v.start, End: base + v.end})
+		case jsontext.KindString:
+			content, offsets, unquoteErr := unquote(v.raw)
+			if unquoteErr != nil {
+				continue
+			}
+			at := base + v.start
+			for _, n := range numberSpans(content, false) {
+				spans = append(spans, vault.Span{Start: at + offsets[n.Start], End: at + offsets[n.End]})
+			}
+		case jsontext.KindInvalid, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue,
+			jsontext.KindBeginObject, jsontext.KindEndObject, jsontext.KindBeginArray, jsontext.KindEndArray:
+		}
 	}
-	slices.SortFunc(spans, func(a, b vault.Span) int { return a.Start - b.Start })
 	return spans
+}
+
+// mergeSpans sorts spans and joins those that overlap or touch.
+func mergeSpans(spans []vault.Span) []vault.Span {
+	slices.SortFunc(spans, func(a, b vault.Span) int { return a.Start - b.Start })
+	merged := spans[:0]
+	for _, s := range spans {
+		if last := len(merged) - 1; last >= 0 && s.Start <= merged[last].End {
+			merged[last].End = max(merged[last].End, s.End)
+			continue
+		}
+		merged = append(merged, s)
+	}
+	return merged
 }
 
 func numericDocument(s string) bool {
