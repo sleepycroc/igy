@@ -74,6 +74,10 @@ func (n *numberIndex) lookup(literal string) string {
 	return n.owner(literal)
 }
 
+func (n *numberIndex) isSaved(literal string) bool {
+	return n.lookup(literal) != ""
+}
+
 // numberPass is pass 2 over a whole request whose strings are all masked.
 // The index is read again first, so a spelling the store accepted from
 // text earlier in this same request counts. Names and strings other than

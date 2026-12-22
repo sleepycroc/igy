@@ -72,7 +72,9 @@ type textMask struct {
 	// detects reports, without side effects, whether masking would change
 	// any of the texts.
 	detects func([]string) (bool, error)
-	result  bool
+	// saved reports whether a number literal is saved (read-only).
+	saved  func(string) bool
+	result bool
 }
 
 func (mask textMask) text(text string) (string, error) {
@@ -107,7 +109,7 @@ func (mask textMask) document(text, raw string, value any) (string, error) {
 			return raw, nil
 		}
 		scanned, parseErr := decode(strings.NewReader(raw))
-		if parseErr != nil {
+		if parseErr != nil || mask.lostInStrings(value, safe, scanned) {
 			return "", errWire
 		}
 		if reflect.DeepEqual(scanned, safe) {
@@ -146,13 +148,9 @@ func (mask textMask) records(text, raw string) (string, error) {
 		end := start + size
 		pos = end
 		record := text[start:end]
-		scanned := record
-		if raw != text {
-			var err error
-			scanned, err = mask.scan(record)
-			if err != nil {
-				return "", err
-			}
+		scanned, err := mask.scanRecord(text, raw, record)
+		if err != nil {
+			return "", err
 		}
 		safe, err := mask.document(record, scanned, value)
 		if err != nil {
