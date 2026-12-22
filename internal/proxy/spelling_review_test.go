@@ -120,7 +120,42 @@ func TestLaterSpellingEscapedInProse(t *testing.T) {
 // spelling.
 func TestSpellingTokenBoundaries(t *testing.T) {
 	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, _ string) {
-		longer := []string{"{\"n\":\"[120255501750]\",\"n\":2}\n[2]", "[120255501750]\n[2]", "id 120255501750 or 0.12025550175"}
+		longer := []string{
+			"{\"n\":\"[120255501750]\",\"n\":2}\n[2]", "[120255501750]\n[2]", "id 120255501750 or 0.12025550175",
+			"12025550175.5 3.12025550175 12025550175e5 1e12025550175 12025550175E-3",
+		}
 		require.Equal(t, longer, f.sends(x, longer...))
 	})
+}
+
+// Review 54-2 R2-1: an added spelling is masked wherever the original is
+// masked in the same place, next to a letter of any script, an underscore
+// or a sign; only a longer number holds it back (R1-3).
+func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
+	places := []string{
+		"%s로", "번호는 %s로 연락", "%s번", "전화%s", "%s원", "тел%s", "电话%s号",
+		"x%s", "%s_", "a_%s", "-%s", "list:\n-%s",
+	}
+	for _, tc := range []struct{ original, form string }{
+		{"1-202-555-0175", "12025550175"},
+		{"+0.1234-5678", "0.12345678"},
+	} {
+		spellingCase(t, token.PHONE, []string{tc.original}, func(t *testing.T, f *fixture, x exchange, h string) {
+			for _, place := range places {
+				got := f.sends(x, fmt.Sprintf(place, tc.form), fmt.Sprintf(place, tc.original))
+				want := fmt.Sprintf(place, h)
+				require.Equal(t, []string{want, want}, got, place)
+			}
+		})
+	}
+}
+
+// A record whose negative number holds saved digits would break around a
+// bare handle, so it is refused, for an added spelling and an original.
+func TestNegativeSavedNumberRefusesRecord(t *testing.T) {
+	for _, saved := range [][]string{{"1-202-555-0175"}, {"12025550175"}} {
+		spellingCase(t, token.PHONE, saved, func(_ *testing.T, f *fixture, x exchange, _ string) {
+			f.refuses(x, "[-12025550175]\n[2]")
+		})
+	}
 }
