@@ -12,11 +12,13 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
-// Review 18: a saved number only a detector finds (the bare spelling of a
-// saved PHONE) inside a JSON Lines record, a standalone quoted record or a
-// tool result's inline record is refused, as on f7a8f05, never forwarded in
-// a record its bare handle broke, and the vault is unchanged. A lone
-// document still gets the quoted handle.
+// Reviews 18 and 19: a saved number only a detector finds (the bare
+// spelling of a saved PHONE) inside a JSON Lines record, a standalone
+// quoted record or a tool result's inline record is refused, as on
+// f7a8f05, never forwarded in a record its bare handle broke, also when a
+// string beside it is masked too (its dashed spelling, a saved password, a
+// new email), and the vault is unchanged: nothing is registered from the
+// number. A lone document still gets the quoted handle.
 func TestSavedNumberInRecordRefused(t *testing.T) {
 	const number = "378282246310005"
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
@@ -27,12 +29,21 @@ func TestSavedNumberInRecordRefused(t *testing.T) {
 				require.NoError(t, err)
 				_, err = f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: number})
 				require.NoError(t, err)
-				for _, body := range []string{
+				bodies := append(make([]string, 0, 13),
 					userMessages(t, "["+number+"]\n[2]"),
 					userMessages(t, "[2]\n["+number+"]"),
 					userMessages(t, `"[`+number+`]"`),
-					toolResult(t, path, `INFO {"n":`+number+`} done`),
-				} {
+					toolResult(t, path, `INFO {"n":`+number+`} done`))
+				for _, beside := range []string{`"378-282-246310005"`, `"` + fake + `"`, `"fresh@example.invalid"`} {
+					record := "[" + number + "," + beside + "]"
+					quoted, marshalErr := json.Marshal(record)
+					require.NoError(t, marshalErr)
+					bodies = append(bodies,
+						userMessages(t, record+"\n[2]"),
+						userMessages(t, string(quoted)),
+						toolResult(t, path, `INFO {"n":`+number+`,"s":`+beside+`} done`))
+				}
+				for _, body := range bodies {
 					before := vaultState(t, f.cfg.Paths.VaultDB)
 					f.refused(exchange{mode: mode, path: path, body: body})
 					require.Equal(t, before, vaultState(t, f.cfg.Paths.VaultDB), body)

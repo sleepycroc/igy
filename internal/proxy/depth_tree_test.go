@@ -153,8 +153,21 @@ func readNode(d *jsontext.Decoder) (node, error) {
 
 // textKept: free text may change only by masking (the result holds a
 // handle); a serialized document must still parse as one of the same
-// structure or be a whole handle, keeping the whitespace around it.
+// structure or be a whole handle, keeping the whitespace around it, and
+// JSON Lines must keep every line so.
 func textKept(before, after string, ordered bool) bool {
+	if lines := jsonLines(before); lines != nil {
+		masked := strings.Split(after, "\n")
+		if len(masked) != len(lines) {
+			return false
+		}
+		for i := range lines {
+			if !textKept(lines[i], masked[i], ordered) {
+				return false
+			}
+		}
+		return true
+	}
 	if !isDoc(before) {
 		return before == after || strings.Contains(after, "⟦")
 	}
@@ -164,6 +177,15 @@ func textKept(before, after string, ordered bool) bool {
 	x, okX := parseNode(before)
 	y, okY := parseNode(after)
 	return okX && okY && nodeKept(x, y, ordered && hasNumber(before))
+}
+
+// jsonLines splits text of two or more lines that are each a document.
+func jsonLines(text string) []string {
+	lines := strings.Split(text, "\n")
+	if len(lines) < 2 || slices.ContainsFunc(lines, func(l string) bool { return !isDoc(l) }) {
+		return nil
+	}
+	return lines
 }
 
 // paddedHandle reports whether after is one handle for before with only

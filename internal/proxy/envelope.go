@@ -72,9 +72,7 @@ type textMask struct {
 	// detects reports, without side effects, whether masking would change
 	// any of the texts.
 	detects func([]string) (bool, error)
-	// saved reports whether a number literal is saved (read-only).
-	saved  func(string) bool
-	result bool
+	result  bool
 }
 
 func (mask textMask) text(text string) (string, error) {
@@ -85,7 +83,16 @@ func (mask textMask) text(text string) (string, error) {
 	if !strings.ContainsAny(text, `[{"`) {
 		return raw, nil
 	}
-	return mask.records(text, raw)
+	masked, err := mask.records(text, raw)
+	if err != nil {
+		return "", err
+	}
+	// Each scan excludes a different set of numbers from detection, so the
+	// text actually sent is checked as main's record scan refused it.
+	if masked != text && !sameLayers(text, masked, mask.result) {
+		return "", errWire
+	}
+	return masked, nil
 }
 
 func (mask textMask) document(text, raw string, value any) (string, error) {
@@ -109,7 +116,7 @@ func (mask textMask) document(text, raw string, value any) (string, error) {
 			return raw, nil
 		}
 		scanned, parseErr := decode(strings.NewReader(raw))
-		if parseErr != nil || mask.lostInStrings(value, safe, scanned) {
+		if parseErr != nil {
 			return "", errWire
 		}
 		if reflect.DeepEqual(scanned, safe) {
@@ -126,39 +133,27 @@ func (mask textMask) document(text, raw string, value any) (string, error) {
 // Only tool results can mix records with same-line prose. Elsewhere keep
 // whole documents and JSON Lines, including standalone quoted strings.
 func (mask textMask) records(text, raw string) (string, error) {
+	found, err := recordsIn(text, mask.result)
+	if err != nil {
+		return "", err
+	}
 	var parts []string
 	copied := 0
-	budget := 4 * len(text)
-	for pos := 0; pos < len(text); {
-		start := recordStart(text, pos, mask.result)
-		if start == len(text) {
-			break
-		}
-		pos = start + 1
-		value, size := decodeRecord(text[start:], mask.result && text[start] != '"')
-		if value == nil {
-			// Malformed outer brackets may contain valid inner records.
-			// Bound overlapping failed parses, never forward unscanned text.
-			budget -= size
-			if budget < 0 {
-				return "", errWire
+	for _, r := range found {
+		record := text[r.start:r.end]
+		scanned := record
+		if raw != text {
+			if scanned, err = mask.scan(record); err != nil {
+				return "", err
 			}
-			continue
 		}
-		end := start + size
-		pos = end
-		record := text[start:end]
-		scanned, err := mask.scanRecord(text, raw, record)
-		if err != nil {
-			return "", err
-		}
-		safe, err := mask.document(record, scanned, value)
-		if err != nil {
-			return "", err
+		safe, docErr := mask.document(record, scanned, r.value)
+		if docErr != nil {
+			return "", docErr
 		}
 		if safe != scanned {
-			parts = append(parts, text[copied:start], safe)
-			copied = end
+			parts = append(parts, text[copied:r.start], safe)
+			copied = r.end
 		}
 	}
 	if copied == 0 {
@@ -169,7 +164,7 @@ func (mask textMask) records(text, raw string) (string, error) {
 	if raw == text {
 		return joined, nil
 	}
-	if _, err := token.Parse(raw); err == nil || raw == engine.DeletedMarker {
+	if _, parseErr := token.Parse(raw); parseErr == nil || raw == engine.DeletedMarker {
 		return raw, nil
 	}
 	return mask.scan(joined)
