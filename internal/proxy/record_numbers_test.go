@@ -51,7 +51,8 @@ func TestSavedNumberInRecordRefused(t *testing.T) {
 func TestSavedNumberInMixedRecordRefused(t *testing.T) {
 	const number = "378282246310005"
 	names := `{"ann@example.invalid":1,"bob@example.invalid":"x"`
-	// Inline records exist only in tool results.
+	// Inline records exist only in tool results. Refusals leave the vault
+	// unchanged, so one vault serves every case in order.
 	cases := []struct {
 		text           string
 		refuse, inline bool
@@ -68,17 +69,17 @@ func TestSavedNumberInMixedRecordRefused(t *testing.T) {
 	}
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 		for _, path := range []string{anth, chat, resp} {
-			for i, c := range cases {
-				t.Run(fmt.Sprint(mode, path, i), func(t *testing.T) {
-					f := setup(t)
-					for _, e := range []vault.Entry{
-						{Type: token.PHONE, Value: "378-282-246310005"},
-						{Type: token.PHONE, Value: number},
-						{Type: token.PW, Value: "fakeBreeze"},
-					} {
-						_, err := f.v.GetOrCreate(t.Context(), e)
-						require.NoError(t, err)
-					}
+			t.Run(fmt.Sprint(mode, path), func(t *testing.T) {
+				f := setup(t)
+				for _, e := range []vault.Entry{
+					{Type: token.PHONE, Value: "378-282-246310005"},
+					{Type: token.PHONE, Value: number},
+					{Type: token.PW, Value: "fakeBreeze"},
+				} {
+					_, err := f.v.GetOrCreate(t.Context(), e)
+					require.NoError(t, err)
+				}
+				for _, c := range cases {
 					bodies := []string{toolResult(t, path, c.text)}
 					if !c.inline {
 						bodies = append(bodies, userMessages(t, c.text))
@@ -86,8 +87,8 @@ func TestSavedNumberInMixedRecordRefused(t *testing.T) {
 					for _, body := range bodies {
 						f.refusedOrMasked(exchange{mode: mode, path: path, body: body}, c.refuse)
 					}
-				})
-			}
+				}
+			})
 		}
 	}
 }
