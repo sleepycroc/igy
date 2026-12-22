@@ -138,27 +138,14 @@ func TestLaterSpellingEscapedInProse(t *testing.T) {
 	}
 }
 
-// Review 54-1 R1-3, 54-4 R4-3: in prose a saved spelling inside a longer
-// number, written plainly or with escaped digits, is not that spelling.
-func TestSpellingTokenBoundaries(t *testing.T) {
-	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, _ string) {
-		longer := []string{
-			"id 120255501750 or 0.12025550175", "12025550175.5 3.12025550175 12025550175e5 1e12025550175 12025550175E-3",
-			`12025550175.\u0033 or 12025550175e\u0033 or \u003112025550175 or 12025550175\u0035`,
-		}
-		require.Equal(t, longer, f.sends(x, longer...))
-	})
-}
-
-// Review 54-2 R2-1: an added spelling is masked wherever the original is
-// masked in the same place, next to a letter of any script, an underscore
-// or a sign; only a longer number holds it back (R1-3).
+// Review 54-2 R2-1, 54-5 R5-3: an added spelling is masked wherever the
+// original is masked in the same place, judged by its decoded neighbours:
+// a letter of any script, an underscore, or an escape that decodes to one.
 func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 	places := []string{
 		"%s로", "번호는 %s로 연락", "%s번", "전화%s", "%s원", "тел%s", "电话%s号",
-		"x%s", "%s_", "a_%s", "-%s", "list:\n-%s", "call me, -%s, tomorrow", "x.%s",
+		"x%s", "%s_", "a_%s", "call%%20%s\\n", "call\\\\u0020%s\\n",
 	}
-	// Review 54-4 R4-1: a sign before a spelling in prose is no number sign.
 	for _, tc := range []struct {
 		original, form string
 		saved          []string
@@ -196,27 +183,45 @@ func TestSpellingNextToEscape(t *testing.T) {
 	})
 }
 
-// Review 54-3 R3-2, 54-4 R4-2 and R4-3: inside a JSON document an added
-// spelling next to a character a number token can hold (a digit, sign,
-// decimal point or exponent, escaped or plain, after any padding) is
-// refused, never split, whichever member a repeated name shadows. A record
-// a masked original breaks is refused too.
-func TestSpellingTouchingNumberInDocumentRefused(t *testing.T) {
+// Review 54-5: an added spelling whose decoded neighbour a number can hold
+// (a sign, decimal point or digit before it; a decimal point, digit,
+// exponent or sign after it) is numeric-ambiguous and refuses the request,
+// in prose and in documents alike, whatever the member order, depth or
+// prefix length; it is never split. Covers R1-3, R3-2, R4-1..R4-3 and
+// R5-1..R5-2. A record a masked original breaks is refused too, and a near
+// miss in the same shape goes through as sent.
+func TestNumericAmbiguousSpellingRefused(t *testing.T) {
 	pad := strings.Repeat(" ", 31)
-	refused := []string{
+	shapes := []string{
+		"id 120255501750 now", "0.12025550175", "12025550175.5", "3.12025550175", "12025550175e5", "1e12025550175",
+		`12025550175.\u0033 in prose`, "-12025550175", "list:\n-12025550175", "call me, -12025550175, tomorrow",
+		"x.12025550175", "call 12025550175.", "12025550175-3",
 		`{"n":"[-12025550175]","n":2}` + "\n[2]", `{"n":2,"n":"[-12025550175]"}` + "\n[2]",
 		`{"n":"[-12025550175]"}` + "\n[2]", `{"n":"{\"a\": -12025550175}","n":2}` + "\n[2]",
-		`{"n":"[\t-12025550175]"}` + "\n[2]", `{"n":"[\n-12025550175]","n":2}` + "\n[2]",
-		`{"n":"[` + pad + `-12025550175]","n":2}` + "\n[2]", `{"n":"[-12025550175 ` + pad + `]","n":2}` + "\n[2]",
-		`{"n":"[0.12025550175]","n":2}` + "\n[2]", `{"n":"[12025550175.\u0033]","n":2}` + "\n[2]",
-		`{"n":"[12025550175e\u0033]","n":2}` + "\n[2]", `{"n":"[1e+12025550175]"}` + "\n[2]",
-		"[-12025550175e2]\n[2]", "[120255501750]\n[2]", `payload={"v":"12025550175.\u0033"}`,
-		`payload={"v":"\u003112025550175"}`, "[-12025550175]\n[2]",
+		`{"n":"[\t-12025550175]"}` + "\n[2]", `{"n":"[` + pad + `-12025550175]","n":2}` + "\n[2]",
+		`{"n":"[-12025550175 ` + pad + `]","n":2}` + "\n[2]", `{"n":"[12025550175.\u0033]","n":2}` + "\n[2]",
+		`{"n":"[12025550175e\u0033]","n":2}` + "\n[2]", `{"n":"[1e12025550175]"}` + "\n[2]",
+		"[120255501750]\n[2]", "[-12025550175]\n[2]", `payload={"v":"12025550175.\u0033"}`,
+		`payload=["\n",-12025550175]`, `payload=["text",-12025550175]`, `payload=[-12025550175,"\t"]`,
+		`payload=["%22",-12025550175]`,
 	}
-	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(_ *testing.T, f *fixture, x exchange, _ string) {
-		for _, content := range share(x, refused) {
-			f.refuses(x, content)
+	prefixed := func(n int) []string {
+		inner := "[" + strings.Repeat("[],", n) + "-12025550175]"
+		return []string{
+			`{"v":"` + inner + `","v":2}` + "\n[2]", `{"v":2,"v":"` + inner + `"}` + "\n[2]",
+			`{"v":"` + inner + `"}` + "\n[2]",
 		}
+	}
+	shapes = slices.Concat(shapes, prefixed(63), prefixed(64), prefixed(65))
+	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, _ string) {
+		for _, shape := range share(x, shapes) {
+			f.refuses(x, shape)
+			near := strings.ReplaceAll(shape, "12025550175", "12025550176")
+			require.Equal(t, []string{near}, f.sends(x, near))
+		}
+	})
+	spellingCase(t, token.PHONE, []string{"1-202-555-0175", "1.202.555.0175"}, func(_ *testing.T, f *fixture, x exchange, _ string) {
+		f.refuses(x, "call me, -1.202.555.0175, tomorrow")
 	})
 	spellingCase(t, token.PHONE, []string{"12025550175"}, func(_ *testing.T, f *fixture, x exchange, _ string) {
 		f.refuses(x, "[-12025550175]\n[2]")
