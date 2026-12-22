@@ -10,6 +10,7 @@ import (
 
 	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/exitcheck"
+	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
@@ -32,17 +33,36 @@ func (e *Engine) ForRequest(ctx context.Context, wire string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	scoped.plan = &spellingPlan{scan, make(map[string][]vault.Spelling)}
+	scoped.plan = &spellingPlan{scan: scan}
+	if scan == nil {
+		return &scoped, nil
+	}
+	scoped.plan.edits = make(map[string][]vault.Spelling)
 	if err = scoped.plan.inspect(wire); err != nil {
 		return nil, err
 	}
 	return &scoped, nil
 }
 
-// CheckOutput rejects residual or newly exposed spellings, including those
-// in fields the protocol handler copied without calling MaskOutside.
+// CheckRequest checks the masked caller payload before adding any notices
+// or protocol fields. Avoid a second serialization without added spellings.
+func (e *Engine) CheckRequest(body any) error {
+	if e.plan.scan == nil {
+		return nil
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return e.CheckOutput(string(data))
+}
+
+// CheckOutput rejects residual or newly exposed spellings in caller data.
 func (e *Engine) CheckOutput(wire string) error {
-	hits, err := e.plan.scan(wire, true)
+	if e.plan.scan == nil {
+		return nil
+	}
+	hits, err := e.plan.callerHits(wire, true)
 	if err != nil {
 		return err
 	}
@@ -52,8 +72,28 @@ func (e *Engine) CheckOutput(wire string) error {
 	return e.plan.decodedViews(wire, 0, true)
 }
 
+// Keep valid handles opaque at every decoded layer, including handles
+// supplied in history. Never discard a hit that crosses a handle boundary.
+func (p *spellingPlan) callerHits(text string, output bool) ([]vault.Spelling, error) {
+	hits, err := p.scan(text, output)
+	if err != nil || len(hits) == 0 || !strings.Contains(text, "⟦") {
+		return hits, err
+	}
+	handles := token.Scan(text)
+	kept := hits[:0]
+	for _, hit := range hits {
+		for len(handles) != 0 && handles[0].End <= hit.Start {
+			handles = handles[1:]
+		}
+		if len(handles) == 0 || handles[0].Err != nil || hit.Start < handles[0].Start || hit.End > handles[0].End {
+			kept = append(kept, hit)
+		}
+	}
+	return kept, nil
+}
+
 func (p *spellingPlan) inspect(text string) error {
-	hits, err := p.scan(text, false)
+	hits, err := p.callerHits(text, false)
 	if err != nil {
 		return err
 	}
@@ -93,7 +133,7 @@ func (p *spellingPlan) decodedViews(text string, allowed int, output bool) error
 		view := queue[0]
 		queue = queue[1:]
 		if view != text {
-			hits, err := p.scan(view, output)
+			hits, err := p.callerHits(view, output)
 			if err != nil {
 				return err
 			}

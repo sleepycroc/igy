@@ -148,7 +148,7 @@ func (mask textMask) records(text, raw string) (string, error) {
 		end := start + size
 		pos = end
 		record := text[start:end]
-		scanned, err := mask.scanRecord(text, raw, record)
+		scanned, err := mask.scanRecord(text, raw, start, end)
 		if err != nil {
 			return "", err
 		}

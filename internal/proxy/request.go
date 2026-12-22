@@ -39,6 +39,8 @@ type history struct {
 	calls    map[string][]string
 	lines    []string
 	appends  []func()
+	// Responses can insert whole notice messages between caller entries.
+	withNotices []any
 }
 
 // readRequest reads the whole body before any masking starts, so no vault
@@ -102,11 +104,23 @@ func (x *exchange) request(ctx context.Context, header http.Header, data []byte)
 	default:
 		return nil, errWire
 	}
-	if _, err = x.numbers.numberPass(body); err != nil {
+	return h.finish(body, key)
+}
+
+// Only the caller's masked payload is subject to the final spelling
+// check. Do not try to recognize generated notices by their text.
+func (h *history) finish(body object, key string) ([]byte, error) {
+	if _, err := h.numbers.numberPass(body); err != nil {
+		return nil, err
+	}
+	if err := h.engine.CheckRequest(body); err != nil {
 		return nil, err
 	}
 	h.flushNotices()
-	x.protocol(body)
+	if h.withNotices != nil {
+		body[key] = h.withNotices
+	}
+	h.protocol(body)
 	return json.Marshal(body)
 }
 
@@ -132,7 +146,11 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 	if masked, err = x.numbers.numberPass(masked); err != nil {
 		return nil, err
 	}
-	return json.Marshal(masked)
+	data, err := json.Marshal(masked)
+	if err != nil {
+		return nil, err
+	}
+	return data, x.engine.CheckOutput(string(data))
 }
 
 func (x *exchange) protocol(body object) {

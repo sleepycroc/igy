@@ -36,7 +36,7 @@ type spellings struct {
 // exact spelling, else as a numeric form (as SavedNumbers reads a number),
 // else as a typed form. It only reads the store.
 func (v *Vault) ScanSpellings(ctx context.Context, text string) ([]Spelling, error) {
-	accepted, err := v.storedSpellings(ctx)
+	accepted, err := v.storedSpellings(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -55,12 +55,12 @@ func (v *Vault) ScanSpellings(ctx context.Context, text string) ([]Spelling, err
 // detector claims cannot make the decision depend on member traversal order.
 // The original and its automatic catalog normalization belong to the old
 // matcher. A later exact claim is independent of that normalization.
+// A nil scanner means there are no additional windows to search.
 func (v *Vault) AddedSpellings(ctx context.Context) (func(text string, output bool) ([]Spelling, error), error) {
-	accepted, err := v.storedSpellings(ctx)
-	if err != nil {
+	accepted, err := v.storedSpellings(ctx, true)
+	if err != nil || len(accepted.digests) == 0 {
 		return nil, err
 	}
-	accepted.addedOnly = true
 	return func(text string, output bool) ([]Spelling, error) {
 		view := accepted
 		view.output = output
@@ -89,11 +89,14 @@ func (v *Vault) scanAccepted(ctx context.Context, text string, accepted spelling
 	return found, nil
 }
 
-func (v *Vault) storedSpellings(ctx context.Context) (accepted spellings, err error) {
+func (v *Vault) storedSpellings(ctx context.Context, addedOnly bool) (accepted spellings, err error) {
 	accepted = spellings{
 		windows: newWindows(), owners: make(map[string]string),
-		original: make(map[string]bool), catalog: make(map[string]bool),
+		original: make(map[string]bool), catalog: make(map[string]bool), addedOnly: addedOnly,
 	}
+	// Different domains can reserve the same bytes. Filter by the shared
+	// scan digest only after collecting every claim, independent of row order.
+	exclude := make(map[string]bool)
 	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,scan,digest,token,exact,lookup
 		FROM aliases JOIN entries USING(token) WHERE deleted IS NULL`)
 	if err != nil {
@@ -107,8 +110,13 @@ func (v *Vault) storedSpellings(ctx context.Context) (accepted spellings, err er
 		if err = rows.Scan(&size, &fp, &scan, &digest, &handle, &exact, &lookup); err != nil {
 			return spellings{}, err
 		}
-		if err = accepted.add(size, fp, scan); err != nil {
-			return spellings{}, err
+		if addedOnly && string(digest) == string(exact) {
+			exclude[string(scan)] = true
+		}
+		if !addedOnly || string(digest) != string(exact) && string(digest) != string(lookup) {
+			if err = accepted.add(size, fp, scan); err != nil {
+				return spellings{}, err
+			}
 		}
 		accepted.owners[string(digest)] = handle
 		accepted.original[string(exact)] = true
@@ -120,11 +128,18 @@ func (v *Vault) storedSpellings(ctx context.Context) (accepted spellings, err er
 	var addErr error
 	err = v.originalNumbers(ctx, func(handle, form string) {
 		a := v.alias(numberDomain, form)
-		addErr = errors.Join(addErr, accepted.add(a.size, a.fingerprint, a.scan))
+		if addedOnly && strings.Trim(form, "0123456789") == "" {
+			exclude[string(a.scan)] = true
+		} else {
+			addErr = errors.Join(addErr, accepted.add(a.size, a.fingerprint, a.scan))
+		}
 		if accepted.owners[string(a.digest)] == "" {
 			accepted.owners[string(a.digest)] = handle
 		}
 	})
+	for key := range exclude {
+		delete(accepted.digests, key)
+	}
 	return accepted, errors.Join(err, addErr)
 }
 

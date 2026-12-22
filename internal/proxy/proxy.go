@@ -141,9 +141,6 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 		if maskErr != nil {
 			return nil, maskErr
 		}
-		if err = scoped.CheckOutput(string(masked)); err != nil {
-			return nil, err
-		}
 		err = v.Commit(ctx)
 		if !errors.Is(err, vault.ErrConflict) {
 			*x = *attempt

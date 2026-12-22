@@ -23,14 +23,40 @@ import (
 // main's record scan did too and refused the record its handle broke. That
 // holds whatever else the record's own scan masks, so the record is checked
 // first.
-func (mask textMask) scanRecord(text, raw, record string) (string, error) {
+func (mask textMask) scanRecord(text, raw string, start, end int) (string, error) {
+	record := text[start:end]
 	if raw == text {
 		return record, nil
 	}
 	if mask.lostSaved(record, text, raw) {
-		return "", errWire
+		before, after := recordRegion(text, raw, start, end)
+		if strings.Count(after, record) < strings.Count(before, record) && mask.lostSaved(record, before, after) {
+			return "", errWire
+		}
 	}
 	return mask.scan(record)
+}
+
+// The enclosing scan replaces spans with handles; it never inserts line
+// breaks. Compare just the lines containing this record. If a replacement
+// consumed a line boundary, alignment is ambiguous: keep the refusal.
+func recordRegion(text, raw string, start, end int) (string, string) {
+	breaks := func(s string) int { return strings.Count(s, "\n") + strings.Count(s, "\r") }
+	if breaks(text) != breaks(raw) {
+		return text, raw
+	}
+	left := strings.LastIndexAny(text[:start], "\r\n") + 1
+	right := len(text)
+	if i := strings.IndexAny(text[end:], "\r\n"); i >= 0 {
+		right = end + i
+	}
+	for range breaks(text[:left]) {
+		raw = raw[strings.IndexAny(raw, "\r\n")+1:]
+	}
+	for range breaks(text[right:]) {
+		raw = raw[:strings.LastIndexAny(raw, "\r\n")]
+	}
+	return text[left:right], raw
 }
 
 // lostSaved reports whether a saved number literal of doc (at any depth;
