@@ -122,6 +122,7 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 	scan := textMask{
 		scan:    func(s string) (string, error) { return x.escaped(ctx, s, mask) },
 		detects: func(texts []string) (bool, error) { return x.engine.Detects(ctx, texts) },
+		saved:   x.numbers.isSaved,
 	}
 	value := func(s string) (string, error) { return scan.documentStrings(x.numbers, s) }
 	masked, err := walk(raw, value, scan.text)
@@ -189,6 +190,7 @@ func (h *history) textMask(ctx context.Context, result bool) textMask {
 		result:  result,
 		scan:    func(raw string) (string, error) { return h.escaped(ctx, raw, mask) },
 		detects: func(texts []string) (bool, error) { return h.engine.Detects(ctx, texts) },
+		saved:   h.numbers.isSaved,
 	}
 }
 

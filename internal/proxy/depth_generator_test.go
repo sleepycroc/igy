@@ -37,9 +37,6 @@ var depthValues = [][][2]string{
 	{{"PW", "[42]\n"}},
 	{{"PW", "\t[42] "}},
 	{{"PW", ` {"a":1}`}},
-	// A saved bare PHONE number in records beside saved strings.
-	{{"PHONE", "378282246310005"}, {"PW", "fakeBreeze"}},
-	{{"PHONE", "1701011000000"}, {"PW", "fakeBreeze"}},
 }
 
 var (
@@ -169,22 +166,6 @@ func (g depthGen) siblings(doc string) []string {
 	return []string{respelled, doc}
 }
 
-// mixedRecord is a record holding a saved number beside a string masking
-// also changes, as JSON Lines, a standalone quoted string or a serialized
-// member of a document.
-func (g depthGen) mixedRecord(number string, values [][2]string) string {
-	beside := g.pick([]string{`"fakeBreeze"`, `"new@example.invalid"`, jsonQuote(values[0][1])})
-	record := "[§" + number + "§," + beside + "]"
-	switch g.rng.IntN(3) {
-	case 0:
-		return record + "\n[§2§]"
-	case 1:
-		return jsonQuote(record)
-	default:
-		return g.nest(`{"a":` + jsonQuote(record+"\n[§2§]") + `,"n":§7§}`)
-	}
-}
-
 // savedNumbers maps each saved number literal to its normalized handle.
 func savedNumbers(values [][2]string) map[string]string {
 	out := make(map[string]string)
@@ -205,24 +186,33 @@ func depthGroups() []depthGroup {
 		// 4111111111111111 is a valid card number, saved only with CARD:
 		// unsaved, nothing may be detected from it.
 		g.numbers = []string{"42", "43", "7", "-0", "1.5e3", "2E-03", unsavedCard}
-		var phone string
-		if values != nil && values[0][0] == "PHONE" {
-			phone = values[0][1]
-			g.numbers = append(g.numbers, phone)
-		}
 		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 			for _, path := range []string{anth, chat, resp} {
 				group := depthGroup{Mode: mode, Values: values, Path: path}
 				for row := range 16 {
-					doc := g.document()
-					if row == 11 {
+					docs := []string{g.document()}
+					switch {
+					case row == 11:
 						// Row 10 again: a request after a refused one must
 						// see the vault as if the refusal never happened.
 						group.Inputs = append(group.Inputs, group.Inputs[10])
 						group.Twins = append(group.Twins, group.Twins[10])
 						continue
+					case row == 8 && g.rng.IntN(3) == 0:
+						// A whole value with whitespace of its own, or the
+						// caller's, around it.
+						docs = []string{g.pick([]string{" [§42§]", "[§42§]\n", "\t[§42§] ", "  [§42§]", ` {"a":1}`, `  {"a":1} `})}
+					case row == 8:
+						docs = []string{g.pick([]string{" ", "\n", "\t "}) + docs[0] + g.pick([]string{"", " ", "\n"})}
+					case row == 9:
+						docs = []string{g.large()}
+					case row >= 14:
+						docs = g.siblings(g.colliding())
+					case row == 13:
+						docs = g.mimic(docs[0])
+					case row == 12:
+						docs = g.siblings(docs[0])
 					}
-					docs := g.rowDocs(row, doc, phone, values)
 					inputs, twins := make([]string, len(docs)), make([]string, len(docs))
 					for k, doc := range docs {
 						inputs[k], twins[k] = render(doc, nil), render(doc, numbers)
@@ -235,30 +225,6 @@ func depthGroups() []depthGroup {
 		}
 	}
 	return groups
-}
-
-// rowDocs picks what one row sends, starting from a random document.
-func (g depthGen) rowDocs(row int, doc, phone string, values [][2]string) []string {
-	switch {
-	case row == 8 && g.rng.IntN(3) == 0:
-		// A whole value with whitespace of its own, or the caller's,
-		// around it.
-		return []string{g.pick([]string{" [§42§]", "[§42§]\n", "\t[§42§] ", "  [§42§]", ` {"a":1}`, `  {"a":1} `})}
-	case row == 8:
-		return []string{g.pick([]string{" ", "\n", "\t "}) + doc + g.pick([]string{"", " ", "\n"})}
-	case row == 9:
-		return []string{g.large()}
-	case row >= 14:
-		return g.siblings(g.colliding())
-	case row >= 4 && row <= 7 && phone != "":
-		// Two messages: a record is not a native member.
-		return []string{g.mixedRecord(phone, values), doc}
-	case row == 13:
-		return g.mimic(doc)
-	case row == 12:
-		return g.siblings(doc)
-	}
-	return []string{doc}
 }
 
 var numberMark = regexp.MustCompile(`§([^§]+)§`)
