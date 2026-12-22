@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
+	"github.com/sleepycroc/igy/internal/vault"
 )
 
 func sessionID(h http.Header, body object) engine.Session {
@@ -113,8 +115,8 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 	if body := obj(raw); body != nil {
 		wrapControls(body)
 	}
-	mask := func(s string) (string, error) {
-		m, err := x.engine.MaskOutside(ctx, "", engine.ModelBound, s, numberSpans(s))
+	mask := func(s string, numbers []vault.Span) (string, error) {
+		m, err := x.engine.MaskOutside(ctx, "", engine.ModelBound, s, numbers)
 		return m.Text, err
 	}
 	scan := textMask{
@@ -172,13 +174,14 @@ func (h *history) textMask(ctx context.Context, result bool) textMask {
 	// separate user-visible events. Never share this cache across results.
 	scanned := make(map[string]string)
 	shown := make(map[string]bool)
-	mask := func(raw string) (string, error) {
-		if safe, ok := scanned[raw]; ok {
+	mask := func(raw string, numbers []vault.Span) (string, error) {
+		key := fmt.Sprint(raw, numbers)
+		if safe, ok := scanned[key]; ok {
 			return safe, nil
 		}
-		safe, err := h.maskRaw(ctx, raw, shown)
+		safe, err := h.maskRaw(ctx, raw, numbers, shown)
 		if err == nil {
-			scanned[raw] = safe
+			scanned[key] = safe
 		}
 		return safe, err
 	}
@@ -189,8 +192,7 @@ func (h *history) textMask(ctx context.Context, result bool) textMask {
 	}
 }
 
-func (h *history) maskRaw(ctx context.Context, s string, shown map[string]bool) (string, error) {
-	numbers := numberSpans(s)
+func (h *history) maskRaw(ctx context.Context, s string, numbers []vault.Span, shown map[string]bool) (string, error) {
 	m, err := h.engine.MaskOutside(ctx, "", engine.ModelBound, s, numbers)
 	if err != nil {
 		return "", err

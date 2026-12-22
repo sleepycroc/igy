@@ -188,7 +188,7 @@ func (h *history) record(ctx context.Context, call object) error {
 		}
 	}
 	text := func(s string) (string, error) {
-		m, err := h.engine.Mask(ctx, "", engine.ModelBound, s)
+		m, err := h.engine.MaskOutside(ctx, "", engine.ModelBound, s, numberSpans(s))
 		for _, span := range token.Scan(m.Text) {
 			if span.Err == nil {
 				restored(token.Format(span.Token))

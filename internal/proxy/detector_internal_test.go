@@ -26,22 +26,86 @@ func TestFallbackDetectorNeverSeesNumbers(t *testing.T) {
 	for _, mode := range []Mode{Restore, MaskOnly} {
 		for _, path := range []string{messages, chat, responses} {
 			t.Run(string(mode)+path, func(t *testing.T) {
-				forwarded, seen := detectedOnce(t, mode, path, `[`+number+`,"new@example.invalid"]`)
-				require.Contains(t, forwarded, number)
-				require.NotContains(t, forwarded, "new@example.invalid")
-				require.NotEmpty(t, seen)
-				for _, input := range seen {
-					require.NotContains(t, input, number)
-				}
+				got := spied(t, mode, path, []string{"absent,word"}, userBody(t, path, `[`+number+`,"new@example.invalid"]`))
+				require.Equal(t, http.StatusOK, got.code)
+				require.Contains(t, got.forwarded, number)
+				require.NotContains(t, got.forwarded, "new@example.invalid")
+				got.neverSaw(t, number)
 			})
 		}
 	}
 }
 
-// detectedOnce sends content once, with the structural password absent,word
-// saved, and returns the forwarded body and every text a detector for new
-// values was given.
-func detectedOnce(t *testing.T, mode Mode, path, content string) (string, []string) {
+// Review 16: when the escaped-spelling pass splices a handle into a nested
+// document, that document no longer parses, but its numbers stay numbers:
+// the detectors never see them, whether the request is forwarded or not.
+func TestEscapedFallbackDetectorNeverSeesNumbers(t *testing.T) {
+	const number = "4111111111111111"
+	for _, mode := range []Mode{Restore, MaskOnly} {
+		for _, path := range []string{messages, chat, responses} {
+			t.Run(string(mode)+path, func(t *testing.T) {
+				got := spied(t, mode, path, []string{`"foo"`}, userBody(t, path, `["[`+number+`,\"foo\"]"]`))
+				got.neverSaw(t, number)
+				require.NotContains(t, got.forwarded, `"foo"`)
+			})
+		}
+	}
+}
+
+// Review 16: indexing a tool call's serialized arguments in restore mode,
+// where a member name is itself a document, never detects or registers a
+// value from its number.
+func TestToolCallIndexingNeverDetectsNumbers(t *testing.T) {
+	const number = "4111111111111111"
+	args := `{"[` + number + `]":1}`
+	bodies := map[string]string{
+		messages: `{"model":"fake","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"lookup","input":` +
+			args + `}]}]}`,
+		chat: `{"model":"fake","messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function",` +
+			`"function":{"name":"lookup","arguments":` + jsonString(t, args) + `}}]}]}`,
+		responses: `{"model":"fake","input":[{"type":"function_call","name":"lookup","call_id":"c","arguments":` +
+			jsonString(t, args) + `}]}`,
+	}
+	for _, mode := range []Mode{Restore, MaskOnly} {
+		for path, body := range bodies {
+			t.Run(string(mode)+path, func(t *testing.T) {
+				got := spied(t, mode, path, nil, body)
+				require.Zero(t, got.entries, "no value may be registered from a number")
+				got.neverSaw(t, number)
+			})
+		}
+	}
+}
+
+// spiedRequest is what one request through a spied handler produced.
+type spiedRequest struct {
+	forwarded string
+	seen      []string
+	code      int
+	entries   int
+}
+
+func (r spiedRequest) neverSaw(t *testing.T, number string) {
+	t.Helper()
+	require.NotEmpty(t, r.seen)
+	for _, input := range r.seen {
+		require.NotContains(t, input, number)
+	}
+}
+
+func userBody(t *testing.T, path, content string) string {
+	t.Helper()
+	if path == responses {
+		return `{"model":"fake","input":` + jsonString(t, content) + `}`
+	}
+	return `{"model":"fake","messages":[{"role":"user","content":` + jsonString(t, content) + `}]}`
+}
+
+// spied sends body once, with the given passwords saved and a detector spy
+// in the engine. It returns the status, the forwarded body if any, every
+// text a detector for new values was given and the entries the vault holds
+// beyond the saved ones afterwards.
+func spied(t *testing.T, mode Mode, path string, saved []string, body string) spiedRequest {
 	t.Helper()
 	t.Setenv("IGY_HOME", t.TempDir())
 	cfg, err := config.Load(t.Context())
@@ -49,8 +113,10 @@ func detectedOnce(t *testing.T, mode Mode, path, content string) (string, []stri
 	v, err := (vault.Options{}).Create(t.Context(), cfg.Paths.VaultDB, vault.Keys{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, v.Close()) })
-	_, err = v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "absent,word"})
-	require.NoError(t, err)
+	for _, pw := range saved {
+		_, err = v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: pw})
+		require.NoError(t, err)
+	}
 	sent := make(chan string, 1)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, readErr := io.ReadAll(r.Body)
@@ -80,16 +146,20 @@ func detectedOnce(t *testing.T, mode Mode, path, content string) (string, []stri
 		}
 		return detect.Candidates(text, opts)
 	})
-	body := `{"model":"fake","messages":[{"role":"user","content":` + jsonString(t, content) + `}]}`
-	if path == responses {
-		body = `{"model":"fake","input":` + jsonString(t, content) + `}`
-	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body)))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	out := spiedRequest{code: rec.Code}
+	select {
+	case out.forwarded = <-sent:
+	default:
+	}
+	list, err := v.List(t.Context())
+	require.NoError(t, err)
+	out.entries = len(list) - len(saved)
 	mu.Lock()
 	defer mu.Unlock()
-	return <-sent, slices.Clone(seen)
+	out.seen = slices.Clone(seen)
+	return out
 }
 
 func jsonString(t *testing.T, s string) string {
