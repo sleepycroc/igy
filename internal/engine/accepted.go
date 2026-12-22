@@ -2,50 +2,121 @@ package engine
 
 import (
 	"context"
-	"maps"
+	"encoding/json"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/exitcheck"
+	"github.com/sleepycroc/igy/internal/vault"
 )
 
-// withSpellings registers each other spelling the store accepted for a
-// live value that msg.text holds, raw or in a decoded view, so it is masked
-// like the original: a spelling added later under the same handle, or a
-// typed or numeric form. The catalog lists only originals; any text holding
-// none of these spellings keeps the catalog as it is.
+// withSpellings finds each other spelling the store accepted for a live
+// value in msg.text, raw or in a decoded view: a spelling added later
+// under the same handle, or a typed or numeric form. The catalog lists only
+// originals. Each occurrence is a finding at its own span, masked with the
+// handle that owns it, so nothing is registered for it; one that continues
+// a longer number or word is not that spelling and stays as it is.
 func (e *Engine) withSpellings(ctx context.Context, msg message) (message, error) {
-	views := []string{msg.text}
+	msg.owned, msg.spelled = make(map[vault.Span]string), nil
+	find := func(text string, raw func(int) int) error {
+		found, err := e.v.ScanSpellings(ctx, text)
+		if err == nil && len(found) > 0 {
+			msg.own(text, raw, found)
+		}
+		return err
+	}
+	if err := find(msg.text, nil); err != nil {
+		return message{}, err
+	}
 	if strings.ContainsAny(msg.text, `\%`) {
-		for text := range exitcheck.DecodedViews(msg.text) {
-			views = append(views, text)
+		for text, raw := range exitcheck.DecodedViews(msg.text) {
+			if err := find(text, raw); err != nil {
+				return message{}, err
+			}
 		}
 	}
-	has := func(list []detect.Registered, value string) bool {
-		return slices.ContainsFunc(list, func(r detect.Registered) bool { return r.Normalized == value })
-	}
-	var found []detect.Registered
-	for _, text := range views {
-		spellings, err := e.v.ScanSpellings(ctx, text)
-		if err != nil {
-			return message{}, err
+	return msg, nil
+}
+
+// own adds the spellings found in text, msg.text itself or one of its
+// decoded views (raw maps its offsets back), as findings of their owners.
+func (msg *message) own(text string, raw func(int) int, found []vault.Spelling) {
+	units := exitcheck.JSONEscapeUnits(text)
+	for _, s := range found {
+		kind := msg.kinds[s.Handle]
+		value := text[s.Start:s.End]
+		f := detect.Finding{Type: kind, Start: s.Start, End: s.End, Registered: true}
+		// The catalog masks an original in every spelling itself.
+		if kind == "" || msg.saved[value] != "" || !bounded(text, s.Start, s.End) {
+			continue
 		}
-		for _, s := range spellings {
-			value := text[s.Start:s.End]
-			if has(msg.opts.Registered, value) || has(found, value) {
+		if !fitEscapes(&f, units, raw != nil) {
+			continue
+		}
+		if raw != nil {
+			f.Start, f.End = raw(f.Start), raw(f.End)
+			if spelling := msg.text[f.Start:f.End]; spelling == value || !json.Valid([]byte(`"`+spelling+`"`)) {
 				continue
 			}
-			found = append(found, detect.Registered{Type: detect.Kind(s.Type), Normalized: value})
 		}
+		span := vault.Span{Start: f.Start, End: f.End}
+		if _, seen := msg.owned[span]; seen {
+			continue
+		}
+		if msg.text[f.Start:f.End] != value {
+			msg.encoded[span] = value
+		}
+		msg.owned[span] = s.Handle
+		msg.spelled = append(msg.spelled, f)
 	}
-	if len(found) == 0 {
-		return msg, nil
+}
+
+// unowned appends to found each other spelling the catalog's own matches
+// miss; one they cover keeps the catalog's handling.
+func (msg message) unowned(found []detect.Finding) []detect.Finding {
+	for _, f := range msg.spelled {
+		span := vault.Span{Start: f.Start, End: f.End}
+		if slices.ContainsFunc(found, func(c detect.Finding) bool {
+			return c.Registered && c.Start == f.Start && c.End == f.End
+		}) {
+			delete(msg.owned, span)
+			continue
+		}
+		found = append(found, f)
 	}
-	msg.saved = maps.Clone(msg.saved)
-	for _, r := range found {
-		msg.saved[r.Normalized] = r.Type
+	return found
+}
+
+// bounded reports whether text[start:end] is a whole token: a letter or
+// digit at either edge does not continue into another, a number does not
+// continue across a decimal point, and a leading digit is not the tail of
+// a signed number.
+func bounded(text string, start, end int) bool {
+	first, _ := utf8.DecodeRuneInString(text[start:])
+	last, _ := utf8.DecodeLastRuneInString(text[:end])
+	before, size := utf8.DecodeLastRuneInString(text[:start])
+	after, _ := utf8.DecodeRuneInString(text[end:])
+	ahead, _ := utf8.DecodeLastRuneInString(text[:start-size])
+	beyond := byte(0)
+	if end+1 < len(text) {
+		beyond = text[end+1]
 	}
-	msg.opts.Registered = slices.Concat(msg.opts.Registered, found)
-	return msg, nil
+	switch {
+	case word(first) && word(before), word(last) && word(after):
+		return false
+	case unicode.IsDigit(first) && before == '.' && unicode.IsDigit(ahead):
+		return false
+	case unicode.IsDigit(first) && before == '-' && !word(ahead):
+		return false
+	case unicode.IsDigit(last) && after == '.' && beyond >= '0' && beyond <= '9':
+		return false
+	}
+	return true
+}
+
+func word(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }

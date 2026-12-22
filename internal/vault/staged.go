@@ -26,7 +26,7 @@ type stage struct {
 	touches  []stagedTouch
 	notices  map[Notice]bool
 	// spellings caches the store's accepted spellings (ScanSpellings).
-	spellings *windows
+	spellings *spellings
 	claimed   []Notice
 }
 

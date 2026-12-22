@@ -4,50 +4,53 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-
-	"github.com/sleepycroc/igy/internal/token"
 )
 
-// Spelling is a window of a text that is an accepted spelling of a live
-// saved value: Lookup with Type resolves its bytes to that value's handle.
+// Spelling is a window of a text that is an accepted spelling of the live
+// value saved under Handle.
 type Spelling struct {
-	Type token.Type
+	Handle string
 	Span
 }
 
-// Types tried for a spelling that is not an exact spelling the store
-// accepted, personal types first: a digit run that is a saved phone's form
-// is never classed as a key.
-var spellingTypes = [...]token.Type{token.PHONE, token.CARD, token.RRN, token.EMAIL, token.NAME, token.KEY}
+// spellings is the keyed window data of every accepted spelling, plus the
+// owner of each original's numeric form a vault written before numeric
+// forms were reserved does not hold as an alias.
+type spellings struct {
+	windows
+	originals map[string]string
+}
 
 // ScanSpellings returns every window of text, ordered by start then end,
 // that is a spelling the store accepted for a live value: the exact bytes,
 // typed form or numeric form of any claim (this staged vault's included)
 // and the numeric form of every original. The store keeps only keyed
 // digests of these spellings, so the text is scanned for them as it is for
-// deleted values. It only reads the store.
+// deleted values. A window belongs to the handle owning its bytes as an
+// exact spelling, else as a numeric form (as SavedNumbers reads a number),
+// else as a typed form. It only reads the store.
 func (v *Vault) ScanSpellings(ctx context.Context, text string) ([]Spelling, error) {
-	accepted, err := v.spellingWindows(ctx)
+	accepted, err := v.spellingIndex(ctx)
 	if err != nil {
 		return nil, err
 	}
-	hits, err := v.scan(ctx, text, accepted)
+	hits, err := v.scan(ctx, text, accepted.windows)
 	if err != nil {
 		return nil, err
 	}
-	types := make(map[string]token.Type)
+	owners := make(map[string]string)
 	var found []Spelling
 	for _, hit := range hits {
 		value := text[hit.Start:hit.End]
-		kind, known := types[value]
+		owner, known := owners[value]
 		if !known {
-			if kind, err = v.spellingType(ctx, value); err != nil {
+			if owner, err = v.spellingOwner(ctx, value, accepted.originals); err != nil {
 				return nil, err
 			}
-			types[value] = kind
+			owners[value] = owner
 		}
-		if kind != "" {
-			found = append(found, Spelling{Type: kind, Span: hit})
+		if owner != "" {
+			found = append(found, Spelling{Handle: owner, Span: hit})
 		}
 	}
 	return found, nil
@@ -55,92 +58,78 @@ func (v *Vault) ScanSpellings(ctx context.Context, text string) ([]Spelling, err
 
 // A staged vault reads the store's spellings once, like the rest of one
 // unit of work, and adds its own reservations as it makes them.
-func (v *Vault) spellingWindows(ctx context.Context) (windows, error) {
+func (v *Vault) spellingIndex(ctx context.Context) (spellings, error) {
 	if v.stage == nil {
 		return v.storedSpellings(ctx)
 	}
 	if v.stage.spellings == nil {
 		stored, err := v.storedSpellings(ctx)
 		if err != nil {
-			return windows{}, err
+			return spellings{}, err
 		}
 		v.stage.spellings = &stored
 	}
 	accepted := *v.stage.spellings
 	for _, a := range v.stage.aliases {
 		if err := accepted.add(a.size, a.fingerprint, a.scan); err != nil {
-			return windows{}, err
+			return spellings{}, err
 		}
 	}
 	return accepted, nil
 }
 
-func (v *Vault) storedSpellings(ctx context.Context) (windows, error) {
-	accepted := newWindows()
+func (v *Vault) storedSpellings(ctx context.Context) (spellings, error) {
+	accepted := spellings{windows: newWindows(), originals: make(map[string]string)}
 	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,scan FROM aliases`)
 	if err != nil {
-		return windows{}, err
+		return spellings{}, err
 	}
 	if err = accepted.addRows(rows); err != nil {
-		return windows{}, err
+		return spellings{}, err
 	}
-	err = v.originalNumbers(ctx, func(_, form string) {
+	err = v.originalNumbers(ctx, func(handle, form string) {
 		a := v.alias(numberDomain, form)
 		err = errors.Join(err, accepted.add(a.size, a.fingerprint, a.scan))
+		if accepted.originals[string(a.digest)] == "" {
+			accepted.originals[string(a.digest)] = handle
+		}
 	})
 	return accepted, err
 }
 
-// spellingType is the first type under which Lookup resolves value to a
-// live handle, or "": the type of the entry owning value as an exact
-// spelling first, then spellingTypes.
-func (v *Vault) spellingType(ctx context.Context, value string) (token.Type, error) {
-	kinds := spellingTypes[:]
-	owner, err := v.entryKind(ctx, v.digest("exact", value))
-	if err != nil {
-		return "", err
-	}
-	if owner != "" {
-		kinds = append([]token.Type{owner}, kinds...)
-	}
+// spellingOwner is the handle whose alias value is, or "": as an exact
+// spelling, as a numeric form (a reserved one, then an original's), then as
+// a typed form in kinds order.
+func (v *Vault) spellingOwner(ctx context.Context, value string, originals map[string]string) (string, error) {
+	number := v.digest(numberDomain, value)
+	digests := [][]byte{v.digest("exact", value), number}
 	for _, kind := range kinds {
-		id, idErr := v.identify(kind, value)
-		if idErr != nil {
-			return "", idErr
+		if norm, err := normalized(kind, value); err == nil {
+			digests = append(digests, v.digest(string(kind), norm))
 		}
-		lookup := func() (string, error) { return id.lookup(ctx, v.db) }
-		if v.stage != nil {
-			lookup = func() (string, error) { return v.stagedLookup(ctx, id) }
+	}
+	for i, digest := range digests {
+		owner, err := v.aliasOwner(ctx, digest)
+		if err != nil || owner != "" {
+			return owner, err
 		}
-		_, err = lookup()
-		if errors.Is(err, ErrUnknown) {
-			continue
+		if i == 1 && originals[string(number)] != "" {
+			return originals[string(number)], nil
 		}
-		if err != nil {
-			return "", err
-		}
-		return kind, nil
 	}
 	return "", nil
 }
 
-// entryKind is the type of the entry an alias digest belongs to, or "".
-func (v *Vault) entryKind(ctx context.Context, digest []byte) (token.Type, error) {
-	handle := ""
+// aliasOwner is the handle an alias digest is reserved for, staged or
+// stored, or "".
+func (v *Vault) aliasOwner(ctx context.Context, digest []byte) (string, error) {
 	if a, ok := v.stage.alias(digest); ok {
-		handle = a.handle
+		return a.handle, nil
 	}
-	if e := v.stage.entry(handle); e != nil {
-		return e.Type, nil
-	}
-	var kind token.Type
-	query, arg := `SELECT e.kind FROM aliases a JOIN entries e ON e.token=a.token WHERE a.digest=?`, any(digest)
-	if handle != "" {
-		query, arg = `SELECT kind FROM entries WHERE token=?`, handle
-	}
-	err := v.db.QueryRowContext(ctx, query, arg).Scan(&kind)
+	var handle string
+	err := v.db.QueryRowContext(ctx, `SELECT token FROM aliases WHERE digest=?`, digest).Scan(&handle)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
-	return kind, err
+	return handle, err
 }

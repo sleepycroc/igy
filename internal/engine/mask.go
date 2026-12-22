@@ -23,12 +23,17 @@ type message struct {
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
 	encoded  map[vault.Span]string
-	numbers  []vault.Span
-	detect   detector
-	session  Session
-	source   Source
-	text     string
-	opts     detect.Options
+	// kinds is each live handle's type; owned maps the span of each other
+	// accepted spelling (spelled) to the handle that owns it.
+	kinds   map[string]detect.Kind
+	owned   map[vault.Span]string
+	spelled []detect.Finding
+	numbers []vault.Span
+	detect  detector
+	session Session
+	source  Source
+	text    string
+	opts    detect.Options
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
@@ -124,7 +129,7 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 	}
 	msg := message{
 		metadata: indexMetadata(list), ignored: make(map[string]bool), saved: make(map[string]detect.Kind),
-		detect: e.detect,
+		kinds: make(map[string]detect.Kind), detect: e.detect,
 	}
 	msg.opts.Normalize = normalize
 	for _, m := range list {
@@ -143,6 +148,7 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 			return message{}, classErr
 		}
 		msg.saved[r.Value] = detect.Kind(effective)
+		msg.kinds[m.Token] = detect.Kind(effective)
 		ignored, ignoreErr := e.v.Ignored(ctx, effective, r.Value)
 		if ignoreErr != nil {
 			return message{}, ignoreErr
@@ -191,7 +197,11 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose
 	}
-	handle, err := e.v.GetOrCreate(ctx, entry)
+	handle, owned := msg.owned[vault.Span{Start: m.Start, End: m.End}]
+	var err error
+	if !owned {
+		handle, err = e.v.GetOrCreate(ctx, entry)
+	}
 	if errors.Is(err, vault.ErrDenied) {
 		return DeletedMarker, deletedNotice, nil
 	}
