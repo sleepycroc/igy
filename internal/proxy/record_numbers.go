@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"encoding/json/jsontext"
 	"slices"
 	"strings"
@@ -36,17 +37,59 @@ func (mask textMask) scanRecord(text, raw, record string) (string, error) {
 // after than in before, outside handles: a scan replaced it. Handles are
 // skipped so their random ids never count as an occurrence.
 func (mask textMask) lostSaved(doc, before, after string) bool {
+	return slices.ContainsFunc(recordNumbers(doc), func(n string) bool {
+		return mask.saved(n) && countOutsideHandles(after, n) < countOutsideHandles(before, n)
+	})
+}
+
+// recordNumbers lists the number literals of a record at every depth. A
+// record the strict decoder rejects (an unpaired surrogate escape, say) is
+// read the way decodeRecord recognised it; text that cannot be decoded at
+// all holds no number to lose, so it is never refused for that alone.
+func recordNumbers(doc string) []string {
 	if strings.HasPrefix(doc, `"`) {
 		content, err := jsontext.AppendUnquote(nil, doc)
 		if err != nil {
-			return true
+			return tolerantNumbers(doc)
 		}
 		doc = string(content)
 	}
-	_, numbers, err := documentParts(doc)
-	return err != nil || slices.ContainsFunc(numbers, func(n string) bool {
-		return mask.saved(n) && countOutsideHandles(after, n) < countOutsideHandles(before, n)
-	})
+	if _, numbers, err := documentParts(doc); err == nil {
+		return numbers
+	}
+	return tolerantNumbers(doc)
+}
+
+func tolerantNumbers(doc string) []string {
+	d := json.NewDecoder(strings.NewReader(doc))
+	d.UseNumber()
+	var value any
+	if d.Decode(&value) != nil {
+		return nil
+	}
+	return numbersIn(value)
+}
+
+func numbersIn(value any) []string {
+	var numbers []string
+	switch v := value.(type) {
+	case json.Number:
+		numbers = append(numbers, string(v))
+	case string:
+		if body := strings.TrimLeft(v, jsonSpace); body != "" && (body[0] == '{' || body[0] == '[') {
+			numbers = append(numbers, tolerantNumbers(v)...)
+		}
+	case []any:
+		for _, item := range v {
+			numbers = append(numbers, numbersIn(item)...)
+		}
+	case object:
+		for key, item := range v {
+			numbers = append(numbers, numbersIn(key)...)
+			numbers = append(numbers, numbersIn(item)...)
+		}
+	}
+	return numbers
 }
 
 func countOutsideHandles(s, n string) int {

@@ -63,9 +63,17 @@ func TestSavedNumberInMixedRecordRefused(t *testing.T) {
 		{`"[` + number + `,\"fakeBreeze\"]"`, true, false},
 		{`{"d":"[` + number + `,\"fakeBreeze\"]"}` + "\n" + `{ "ann\u0040example.invalid" : 1, "bob@example.invalid" : "x" }`, true, false},
 		{`{"d":"[` + number + `]"}` + "\n" + `{"ann\u0040example.invalid":1,"bob@example.invalid":"x"}`, true, false},
+		{`["\ud800",` + number + `]` + "\n[2]", true, false},
+		{`"[\"\\ud800\",` + number + `]"` + "\nann@example.invalid", true, false},
 		{names + "}\n" + `{"n":2}`, false, false},
 		{names + `,"\u0061nn@example.invalid":null}` + "\n" + `{"n":2}`, false, false},
 		{names + `,"k":"\ud800"}` + "\n" + `{"n":2}`, false, false},
+		// Review 22: text the strict decoder rejects holds no number to lose.
+		{`"\ud800"` + "\nann@example.invalid", false, false},
+		{`"\udc00 tail"` + "\nann@example.invalid", false, false},
+		{"ann@example.invalid\n" + `"\ud800"`, false, false},
+		{`"\ud800 x"` + "\nmy pw is fakeBreeze", false, false},
+		{`"\x"` + "\nann@example.invalid", false, false},
 	}
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 		for _, path := range []string{anth, chat, resp} {
@@ -94,14 +102,16 @@ func TestSavedNumberInMixedRecordRefused(t *testing.T) {
 }
 
 // refusedOrMasked checks that x is refused with the vault unchanged, or
-// forwarded with every e-mail masked.
+// forwarded with every e-mail and saved value masked.
 func (f *fixture) refusedOrMasked(x exchange, refuse bool) {
 	t := f.t
 	t.Helper()
 	if !refuse {
 		x.reply = `{}`
 		sent, _ := f.post(x)
-		require.NotContains(t, sent, "example.invalid", x.body)
+		for _, plain := range []string{"example.invalid", "fakeBreeze", "378282246310005"} {
+			require.NotContains(t, sent, plain, x.body)
+		}
 		return
 	}
 	before := vaultState(t, f.cfg.Paths.VaultDB)
