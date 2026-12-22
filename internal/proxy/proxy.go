@@ -58,7 +58,12 @@ func New(cfg config.Config, v *vault.Vault, mode Mode) (http.Handler, error) {
 
 type exchange struct {
 	*handler
+	// vault and engine are the handler's, except while the request is
+	// masked: then both work through one staged vault.
+	vault       *vault.Vault
+	engine      *engine.Engine
 	saved       *matcher
+	numbers     *numberIndex
 	path        string
 	session     engine.Session
 	visible     []string
@@ -69,7 +74,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
 	path := strings.TrimSuffix(r.URL.Path, "/")
-	x := &exchange{handler: h, path: path}
+	x := &exchange{handler: h, vault: h.vault, engine: h.engine, path: path}
 	out := r.Clone(ctx)
 	base := h.cfg.OpenAIBaseURL
 	if path == messages || path == messages+"/count_tokens" ||
@@ -87,9 +92,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.Header.Del("X-Igy-Session")
 	out.Trailer = nil
 	if r.Method == http.MethodPost || x.known() {
-		data, err := x.request(ctx, r)
+		data, err := x.staged(ctx, r)
 		if err != nil {
-			http.Error(w, "[igy] blocked: cannot mask request. Check JSON and vault access.", http.StatusBadRequest)
+			message := "[igy] blocked: cannot mask request. Check JSON and vault access."
+			var control *controlError
+			if errors.As(err, &control) {
+				message = "[igy] blocked: cannot mask request. Field " + control.field +
+					" holds a saved value; remove it and retry."
+			}
+			http.Error(w, message, http.StatusBadRequest)
 			return
 		}
 		out.Body = io.NopCloser(bytes.NewReader(data))
@@ -108,6 +119,35 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	x.reply(ctx, w, res)
 }
+
+// staged reads the whole request, then masks it through a staged vault that
+// holds no lock while it works, and commits the staged writes only when the
+// request will be forwarded: a refused request leaves the vault as it was,
+// with nothing registered and no notice claimed. If another process changed
+// what the staged writes depend on, the request is masked again.
+func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) {
+	data, err := readRequest(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	for range maskAttempts {
+		v := x.handler.vault.Staged()
+		attempt := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
+		masked, maskErr := attempt.request(ctx, r.Header, data)
+		if maskErr != nil {
+			return nil, maskErr
+		}
+		err = v.Commit(ctx)
+		if !errors.Is(err, vault.ErrConflict) {
+			*x = *attempt
+			x.vault, x.engine = x.handler.vault, x.handler.engine
+			return masked, err
+		}
+	}
+	return nil, err
+}
+
+const maskAttempts = 3
 
 func (x *exchange) known() bool {
 	return x.path == messages || x.path == chat || x.path == responses

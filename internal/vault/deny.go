@@ -46,7 +46,7 @@ func (id identity) denied(ctx context.Context, q rowQuerier) (bool, error) {
 // type. The retire_aliases trigger moves each affected token's aliases in
 // the same statement. Repeating a deletion preserves the tombstone time.
 func (v *Vault) Delete(ctx context.Context, handle string) error {
-	return transaction(ctx, v.db, func(tx *sql.Tx) error {
+	return v.write(ctx, func(tx *sql.Tx) error {
 		r, err := v.resolve(tx.QueryRowContext(ctx, selectCiphertext, handle), handle)
 		if err != nil {
 			return err

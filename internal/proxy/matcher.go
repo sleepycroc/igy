@@ -14,6 +14,8 @@ type matcher struct {
 	// Exact matching, plus collapsed whitespace when a Name is saved.
 	modes []bool
 	first [256]bool
+	// structural is set when a saved value touches JSON structure.
+	structural bool
 }
 
 type trieNode struct {
@@ -30,6 +32,7 @@ func newMatcher(values []detect.Registered) *matcher {
 		if v.Normalized == "" {
 			continue
 		}
+		m.structural = m.structural || structural(v.Normalized)
 		m.first[v.Normalized[0]] = true
 		n := &m.root
 		for i := range len(v.Normalized) {
@@ -61,14 +64,15 @@ type escapedMatch struct {
 // includes an unescaped delimiter. Units are decoded once per layer and raw
 // offset, so restarting at every offset stays linear even in text encoded
 // many times. Runaway input fails closed instead of being forwarded unscanned.
-func (m *matcher) find(text string) ([]escapedMatch, error) {
+// With raw set, plain matches in the text itself are reported as well.
+func (m *matcher) find(text string, raw bool) ([]escapedMatch, error) {
 	d := units{text: text, budget: 64*len(text) + 1<<16}
 	var hits []escapedMatch
 	for start := range len(text) {
 		if text[start] != '\\' && !m.first[text[start]] {
 			continue
 		}
-		hits = m.from(&d, start, hits)
+		hits = m.from(&d, start, raw, hits)
 		if d.budget < 0 {
 			return nil, errWire
 		}
@@ -78,11 +82,11 @@ func (m *matcher) find(text string) ([]escapedMatch, error) {
 
 // Layer 0 is the raw text, which the engine scans itself. A deeper layer
 // differs only after its input reveals a backslash.
-func (m *matcher) from(d *units, start int, hits []escapedMatch) []escapedMatch {
+func (m *matcher) from(d *units, start int, raw bool, hits []escapedMatch) []escapedMatch {
 	for _, collapse := range m.modes {
 		for depth := 0; ; depth++ {
 			value, end, backslash := m.walk(d, depth, start, collapse)
-			if depth > 0 && value != "" && d.text[start:end] != value {
+			if value != "" && (raw && depth == 0 || depth > 0 && d.text[start:end] != value) {
 				hits = append(hits, escapedMatch{value, ambiguousStart(d.text, start, depth), end})
 			}
 			if !backslash {

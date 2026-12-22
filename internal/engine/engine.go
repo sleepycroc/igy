@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/config"
+	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/exitcheck"
 	"github.com/sleepycroc/igy/internal/vault"
 )
@@ -58,8 +59,12 @@ type Result struct {
 // (vault.Options.Now). It does not cache plaintext between calls.
 type Engine struct {
 	v      *vault.Vault
+	detect detector
 	policy exitcheck.Policy
 }
+
+// detector finds registered and new sensitive values in a text.
+type detector func(string, detect.Options) []detect.Finding
 
 // ErrVault means no opened vault was supplied.
 var ErrVault = errors.New("engine: opened vault required")
@@ -77,7 +82,24 @@ func New(cfg config.Config, v *vault.Vault) (*Engine, error) {
 	if v == nil {
 		return nil, ErrVault
 	}
-	return &Engine{v: v, policy: exitcheck.Policy{AllowedPaths: slices.Clone(cfg.Policy.AllowedPaths)}}, nil
+	policy := exitcheck.Policy{AllowedPaths: slices.Clone(cfg.Policy.AllowedPaths)}
+	return &Engine{v: v, detect: detect.Candidates, policy: policy}, nil
+}
+
+// With returns an engine that works through v, a staged vault for one
+// request, say.
+func (e *Engine) With(v *vault.Vault) *Engine {
+	scoped := *e
+	scoped.v = v
+	return &scoped
+}
+
+// WithDetector returns an engine that finds values with d instead of
+// detect.Candidates, so a test can observe every text a detector sees.
+func (e *Engine) WithDetector(d func(string, detect.Options) []detect.Finding) *Engine {
+	scoped := *e
+	scoped.detect = d
+	return &scoped
 }
 
 func validPath(path string) bool {

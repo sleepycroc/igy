@@ -67,8 +67,11 @@ func (v *Vault) claim(ctx context.Context, in Entry, create bool) (string, error
 	if err != nil {
 		return "", err
 	}
+	if v.stage != nil {
+		return v.stagedClaim(ctx, pending{Entry: in, identity: id}, create)
+	}
 	var handle string
-	err = transaction(ctx, v.db, func(tx *sql.Tx) error {
+	err = v.write(ctx, func(tx *sql.Tx) error {
 		blocked, e := id.denied(ctx, tx)
 		if e != nil {
 			return e
@@ -112,45 +115,78 @@ func (in Entry) wireLabel() string {
 
 func (v *Vault) insert(ctx context.Context, tx *sql.Tx, in pending) (string, error) {
 	for range 32 {
-		t, err := token.Generate(in.Type, in.wireLabel(), v.opts.random())
+		e, err := v.seal(in)
 		if err != nil {
 			return "", err
 		}
-		handle := token.Format(t)
-		nonce := make([]byte, v.aead.NonceSize())
-		if _, err = io.ReadFull(v.opts.random(), nonce); err != nil {
-			return "", err
+		stored, err := e.store(ctx, tx)
+		if err != nil || stored {
+			return e.handle, err
 		}
-		sealed := v.aead.Seal(nonce, nonce, []byte(in.Value), []byte(handle))
-		var stored string
-		err = tx.QueryRowContext(ctx, `INSERT INTO entries
-			(token,kind,lookup,exact,sealed,provider,evidence,label,created)
-			VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
-			handle, in.Type, in.typed.digest, in.exact.digest, sealed,
-			in.Provider, in.Evidence, in.Label, v.now()).Scan(&stored)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		// Only originals participate in deletion cascades, never later
-		// aliases. Index their strict forms without storing the spellings.
-		for _, digest := range in.forms {
-			_, err = tx.ExecContext(ctx, `INSERT INTO original_forms(digest,token) VALUES(?,?)`, digest, stored)
-			if err != nil {
-				return "", err
-			}
-		}
-		return stored, nil
 	}
 	return "", ErrCollision
+}
+
+// sealedEntry is a new entry ready to store under a freshly generated token.
+type sealedEntry struct {
+	handle string
+	sealed []byte
+	pending
+	created int64
+}
+
+// seal generates a token and seals the value to it. Generation is
+// serialized because the injected random reader need not be safe for
+// concurrent use.
+func (v *Vault) seal(in pending) (sealedEntry, error) {
+	v.gen.Lock()
+	defer v.gen.Unlock()
+	t, err := token.Generate(in.Type, in.wireLabel(), v.opts.random())
+	if err != nil {
+		return sealedEntry{}, err
+	}
+	handle := token.Format(t)
+	nonce := make([]byte, v.aead.NonceSize())
+	if _, err = io.ReadFull(v.opts.random(), nonce); err != nil {
+		return sealedEntry{}, err
+	}
+	sealed := v.aead.Seal(nonce, nonce, []byte(in.Value), []byte(handle))
+	return sealedEntry{pending: in, handle: handle, sealed: sealed, created: v.now()}, nil
+}
+
+// store inserts the entry and its original forms, reporting false when its
+// token is already taken.
+func (e sealedEntry) store(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var stored string
+	err := tx.QueryRowContext(ctx, `INSERT INTO entries
+		(token,kind,lookup,exact,sealed,provider,evidence,label,created)
+		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
+		e.handle, e.Type, e.typed.digest, e.exact.digest, e.sealed,
+		e.Provider, e.Evidence, e.Label, e.created).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Only originals participate in deletion cascades, never later
+	// aliases. Index their strict forms without storing the spellings.
+	for _, digest := range e.forms {
+		_, err = tx.ExecContext(ctx, `INSERT INTO original_forms(digest,token) VALUES(?,?)`, digest, stored)
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 const selectCiphertext = `SELECT sealed FROM entries WHERE token=?`
 
 // Resolve authenticates the original bytes against the exact token spelling.
 func (v *Vault) Resolve(ctx context.Context, handle string) (Result, error) {
+	if e := v.stage.entry(handle); e != nil {
+		return Result{Status: Live, Value: e.Value}, nil
+	}
 	return v.resolve(v.db.QueryRowContext(ctx, selectCiphertext, handle), handle)
 }
 
@@ -165,13 +201,21 @@ func (v *Vault) resolve(row *sql.Row, handle string) (Result, error) {
 	if sealed == nil {
 		return Result{Status: Deleted}, nil
 	}
+	value, err := v.open(sealed, handle)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Status: Live, Value: value}, nil
+}
+
+func (v *Vault) open(sealed []byte, handle string) (string, error) {
 	n := v.aead.NonceSize()
 	if len(sealed) < n {
-		return Result{}, ErrIntegrity
+		return "", ErrIntegrity
 	}
 	value, err := v.aead.Open(nil, sealed[:n], sealed[n:], []byte(handle))
 	if err != nil {
-		return Result{}, ErrIntegrity
+		return "", ErrIntegrity
 	}
-	return Result{Status: Live, Value: string(value)}, nil
+	return string(value), nil
 }

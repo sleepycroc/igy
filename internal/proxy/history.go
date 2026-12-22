@@ -3,6 +3,7 @@ package proxy
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -173,24 +174,66 @@ func (h *history) record(ctx context.Context, call object) error {
 	if id == "" {
 		return nil
 	}
-	_, err := walk(h.arguments(call).value, func(s string) (string, error) {
-		m, maskErr := h.engine.Mask(ctx, "", engine.ModelBound, s)
-		if maskErr != nil {
-			return "", maskErr
+	restored := func(handle string) {
+		line := "[igy] restored: " + handle + " was replaced with the real value for this run"
+		h.injected[line] = true
+		if !slices.Contains(h.calls[id], line) {
+			h.calls[id] = append(h.calls[id], line)
 		}
+	}
+	// Numbers are looked up read-only; the engine only sees strings.
+	number := func(literal string) {
+		if handle := h.numbers.lookup(literal); handle != "" {
+			restored(handle)
+		}
+	}
+	text := func(s string) (string, error) {
+		m, err := h.engine.MaskOutside(ctx, "", engine.ModelBound, s, numberSpans(s))
 		for _, span := range token.Scan(m.Text) {
-			if span.Err != nil {
-				continue
-			}
-			line := "[igy] restored: " + token.Format(span.Token) + " was replaced with the real value for this run"
-			h.injected[line] = true
-			if !slices.Contains(h.calls[id], line) {
-				h.calls[id] = append(h.calls[id], line)
+			if span.Err == nil {
+				restored(token.Format(span.Token))
 			}
 		}
-		return s, nil
-	})
+		return s, err
+	}
+	value := func(s string) (string, error) {
+		texts, numbers, err := documentParts(s)
+		for _, literal := range numbers {
+			number(literal)
+		}
+		for _, t := range texts {
+			if err == nil {
+				_, err = text(t)
+			}
+		}
+		return s, err
+	}
+	args := h.arguments(call).value
+	for _, literal := range nativeNumbers(args) {
+		number(literal)
+	}
+	_, err := walk(args, value, text)
 	return err
+}
+
+func nativeNumbers(v any) []string {
+	switch t := v.(type) {
+	case json.Number:
+		return []string{string(t)}
+	case []any:
+		var out []string
+		for _, item := range t {
+			out = append(out, nativeNumbers(item)...)
+		}
+		return out
+	case object:
+		var out []string
+		for _, item := range t {
+			out = append(out, nativeNumbers(item)...)
+		}
+		return out
+	}
+	return nil
 }
 
 func (h *history) attach(m object, key string) {
@@ -216,7 +259,20 @@ func (h *history) attach(m object, key string) {
 		}
 		m[key] = append(parts, block)
 	} else {
-		m[key] = appendLines(str(m[key]), lines)
+		h.appendNotices(m, key, lines)
 	}
 	h.lines = nil
+}
+
+func (h *history) flushNotices() {
+	for _, add := range h.appends {
+		add()
+	}
+}
+
+// appendNotices adds igy's notice lines to a model-bound string once the
+// number pass is done, so that pass only ever sees strings as pass 1 left
+// them and never takes caller text for igy's notices.
+func (h *history) appendNotices(m object, key string, lines []string) {
+	h.appends = append(h.appends, func() { m[key] = appendLines(str(m[key]), lines) })
 }

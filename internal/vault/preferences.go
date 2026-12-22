@@ -51,6 +51,9 @@ func (v *Vault) FirstNotice(ctx context.Context, n Notice) (bool, error) {
 	if _, err := token.Parse(n.Token); err != nil {
 		return false, err
 	}
+	if v.stage != nil {
+		return v.stageNotice(ctx, n)
+	}
 	var claimed bool
 	err := v.db.QueryRowContext(ctx, `INSERT INTO notices VALUES(?,?,?) ON CONFLICT DO NOTHING RETURNING true`,
 		n.Session, n.Token, n.Kind).Scan(&claimed)

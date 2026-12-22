@@ -50,7 +50,9 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 			return errWire
 		}
 	}
-	if _, err := walk(m, func(s string) (string, error) { return h.text(ctx, s, result) }); err != nil {
+	visit := func(s string) (string, error) { return h.text(ctx, s, result) }
+	name := func(s string) (string, error) { return h.name(ctx, s, result) }
+	if _, err := walk(m, visit, name); err != nil {
 		return err
 	}
 	for _, f := range fields {
@@ -66,7 +68,12 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 // itself, or become visible only after unescaping. Walk the original object
 // so rewriting a member name cannot silently collapse it onto another key.
 type textMask struct {
-	scan   func(string) (string, error)
+	scan func(string) (string, error)
+	// detects reports, without side effects, whether masking would change
+	// any of the texts.
+	detects func([]string) (bool, error)
+	// saved reports whether a number literal is saved (read-only).
+	saved  func(string) bool
 	result bool
 }
 
@@ -83,11 +90,12 @@ func (mask textMask) text(text string) (string, error) {
 
 func (mask textMask) document(text, raw string, value any) (string, error) {
 	changed := false
-	safe, err := walk(value, func(child string) (string, error) {
+	child := func(child string) (string, error) {
 		next, maskErr := mask.text(child)
 		changed = changed || next != child
 		return next, maskErr
-	})
+	}
+	safe, err := walk(value, child, child)
 	if err != nil {
 		return "", err
 	}
@@ -101,7 +109,7 @@ func (mask textMask) document(text, raw string, value any) (string, error) {
 			return raw, nil
 		}
 		scanned, parseErr := decode(strings.NewReader(raw))
-		if parseErr != nil {
+		if parseErr != nil || mask.lostInStrings(value, safe, scanned) {
 			return "", errWire
 		}
 		if reflect.DeepEqual(scanned, safe) {
@@ -140,13 +148,9 @@ func (mask textMask) records(text, raw string) (string, error) {
 		end := start + size
 		pos = end
 		record := text[start:end]
-		scanned := record
-		if raw != text {
-			var err error
-			scanned, err = mask.scan(record)
-			if err != nil {
-				return "", err
-			}
+		scanned, err := mask.scanRecord(text, raw, record)
+		if err != nil {
+			return "", err
 		}
 		safe, err := mask.document(record, scanned, value)
 		if err != nil {

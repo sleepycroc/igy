@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/sleepycroc/igy/internal/keystore"
@@ -42,6 +43,8 @@ type Header struct {
 // Vault is an unlocked, concurrency-safe handle. Close it when finished.
 type Vault struct {
 	db      *sql.DB
+	stage   *stage
+	gen     *sync.Mutex
 	aead    cipher.AEAD
 	opts    Options
 	index   []byte
@@ -172,7 +175,7 @@ func (o Options) Open(ctx context.Context, path string, key keystore.WrappingKey
 	if err != nil {
 		return nil, err
 	}
-	v := &Vault{db: db, opts: o}
+	v := &Vault{db: db, opts: o, gen: new(sync.Mutex)}
 	err = transaction(ctx, db, func(tx *sql.Tx) error {
 		h, e := readHeader(tx.QueryRowContext(ctx, selectHeader))
 		if e != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
@@ -22,6 +23,8 @@ type message struct {
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
 	encoded  map[vault.Span]string
+	numbers  []vault.Span
+	detect   detector
 	session  Session
 	source   Source
 	text     string
@@ -30,6 +33,15 @@ type message struct {
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
 func (e *Engine) Mask(ctx context.Context, session Session, source Source, text string) (Result, error) {
+	return e.MaskOutside(ctx, session, source, text, nil)
+}
+
+// MaskOutside is Mask where no detector for new values ever sees the bytes
+// of the numbers spans (the number tokens of a JSON document): saved values
+// still match there.
+func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source, text string,
+	numbers []vault.Span,
+) (Result, error) {
 	switch source {
 	case UserInput, ToolOutput, ModelBound:
 	default:
@@ -40,7 +52,7 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 		return Result{}, fmt.Errorf("list registrations: %w", err)
 	}
 	msg.session, msg.source, msg.text = session, source, text
-	msg.encoded = make(map[vault.Span]string)
+	msg.encoded, msg.numbers = make(map[vault.Span]string), numbers
 	spans, err := e.components(ctx, msg)
 	if err != nil {
 		return Result{}, fmt.Errorf("filter findings: %w", err)
@@ -68,6 +80,27 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 	return Result{Text: strings.Join(parts, ""), Notices: notices}, nil
 }
 
+// Detects reports whether Mask would change any of texts, without
+// registering a value, claiming a notice or writing to the vault.
+func (e *Engine) Detects(ctx context.Context, texts []string) (bool, error) {
+	msg, err := e.catalog(ctx)
+	if err != nil {
+		return false, fmt.Errorf("list registrations: %w", err)
+	}
+	msg.source = ModelBound
+	for _, text := range texts {
+		msg.text, msg.encoded = text, make(map[vault.Span]string)
+		spans, spanErr := e.components(ctx, msg)
+		if spanErr != nil {
+			return false, fmt.Errorf("filter findings: %w", spanErr)
+		}
+		if slices.ContainsFunc(spans, func(m match) bool { return !m.visible() }) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // The detector and token package share the closed uppercase wire vocabulary.
 func normalize(kind detect.Kind, value string) string {
 	norm, err := token.Normalize(token.Type(kind), value)
@@ -82,7 +115,10 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 	if err != nil {
 		return message{}, err
 	}
-	msg := message{metadata: indexMetadata(list), ignored: make(map[string]bool), saved: make(map[string]detect.Kind)}
+	msg := message{
+		metadata: indexMetadata(list), ignored: make(map[string]bool), saved: make(map[string]detect.Kind),
+		detect: e.detect,
+	}
 	msg.opts.Normalize = normalize
 	for _, m := range list {
 		if !m.DeletedAt.IsZero() {

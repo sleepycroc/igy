@@ -26,6 +26,7 @@ func (v *Vault) alias(domain, value string) alias {
 
 type identity struct {
 	forms        [][]byte
+	number       *alias
 	typed, exact alias
 	password     bool
 }
@@ -43,13 +44,17 @@ func (v *Vault) CredentialClass(ctx context.Context, handle, value string) (toke
 	if err != nil {
 		return "", err
 	}
+	staged := v.stage.credential(handle, key, pw)
+	if staged == token.KEY {
+		return staged, nil
+	}
 	var kind token.Type
 	err = v.db.QueryRowContext(ctx, `
 		SELECT CASE digest WHEN ?1 THEN ?4 ELSE ?5 END
 		FROM aliases WHERE token=?3 AND digest IN (?1,?2)
 		ORDER BY digest=?1 DESC LIMIT 1`, key, pw, handle, token.KEY, token.PW).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return staged, nil
 	}
 	return kind, err
 }
@@ -60,6 +65,10 @@ func (v *Vault) identify(kind token.Type, value string) (identity, error) {
 		return identity{}, err
 	}
 	id := identity{typed: v.alias(string(kind), norm), exact: v.alias("exact", value), password: kind == token.PW}
+	if form := numericForm(kind, value); form != "" {
+		number := v.alias(numberDomain, form)
+		id.number = &number
+	}
 	for _, candidate := range kinds {
 		if form, ok := strictForm(candidate, value); ok {
 			id.forms = append(id.forms, v.digest(string(candidate), form))
@@ -70,14 +79,14 @@ func (v *Vault) identify(kind token.Type, value string) (identity, error) {
 
 // Passwords may reuse an entry of any type only if its ciphertext restores
 // the exact input. An alternate spelling reserved by KEY is not that proof.
-func (id identity) lookup(ctx context.Context, tx *sql.Tx) (string, error) {
+func (id identity) lookup(ctx context.Context, q rowQuerier) (string, error) {
 	var handle string
 	var err error
 	if id.password {
-		err = tx.QueryRowContext(ctx, `SELECT token FROM entries WHERE exact=? AND deleted IS NULL`,
+		err = q.QueryRowContext(ctx, `SELECT token FROM entries WHERE exact=? AND deleted IS NULL`,
 			id.exact.digest).Scan(&handle)
 	} else {
-		err = tx.QueryRowContext(ctx, `SELECT token FROM aliases WHERE digest IN (?1,?2)
+		err = q.QueryRowContext(ctx, `SELECT token FROM aliases WHERE digest IN (?1,?2)
 			ORDER BY digest=?1 DESC LIMIT 1`, id.exact.digest, id.typed.digest).Scan(&handle)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -89,9 +98,23 @@ func (id identity) lookup(ctx context.Context, tx *sql.Tx) (string, error) {
 // Only accepted identities are reserved, not speculative fallback forms.
 // A later classification must never steal an existing reservation.
 func (id identity) reserve(ctx context.Context, tx *sql.Tx, handle string) error {
-	a, b := id.typed, id.exact
+	for _, a := range id.aliases() {
+		if err := a.reserve(ctx, tx, handle); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (id identity) aliases() []alias {
+	if id.number == nil {
+		return []alias{id.typed, id.exact}
+	}
+	return []alias{id.typed, id.exact, *id.number}
+}
+
+func (a alias) reserve(ctx context.Context, tx *sql.Tx, handle string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO aliases(digest,token,size,fingerprint,scan)
-		VALUES (?,?,?,?,?),(?,?,?,?,?) ON CONFLICT(digest) DO NOTHING`,
-		a.digest, handle, a.size, a.fingerprint, a.scan, b.digest, handle, b.size, b.fingerprint, b.scan)
+		VALUES (?,?,?,?,?) ON CONFLICT(digest) DO NOTHING`, a.digest, handle, a.size, a.fingerprint, a.scan)
 	return err
 }
