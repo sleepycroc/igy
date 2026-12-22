@@ -80,6 +80,58 @@ func TestAddedSpellingNeverBreaksDocuments(t *testing.T) {
 			require.Equal(t, shapes(content), shapes(got), "saved %q content %q sent %q", saved, content, got)
 		})
 	}
+	checkSpellingRecords(t, rng)
+}
+
+// Generate records with known outcomes, rather than accepting a refusal
+// for a safe edit or decoding colliding names into a last-wins map.
+func checkSpellingRecords(t *testing.T, rng *rand.Rand) {
+	const dotted, spaced = "1.202.555.0175", "1 202 555 0175"
+	for i := range corpusSize(96, 12) {
+		mode := []proxy.Mode{proxy.Restore, proxy.MaskOnly}[i/4%2]
+		x := exchange{mode: mode, path: []string{anth, chat, resp}[i/4%3], reply: `{}`}
+		name := []string{"form", "collision", "lines", "safe"}[i%4]
+		t.Run(fmt.Sprintf("%s-%d", name, i), func(t *testing.T) {
+			f := setup(t)
+			saved := []string{"+0.1234-5678"}
+			if name == "collision" || name == "safe" {
+				saved = []string{"1-202-555-0175", dotted, spaced}
+			}
+			var owner string
+			for _, value := range saved {
+				h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: value})
+				require.NoError(t, err)
+				require.Contains(t, []string{"", h}, owner)
+				owner = h
+			}
+			switch name {
+			case "form":
+				doc := []string{`[0.12345678, true]`, `[0.12345678,"\n"]`, `{"v":"0.12345678"}`}[i/4%3]
+				for range 1 + rng.IntN(2) {
+					doc = url.QueryEscape(doc)
+				}
+				f.refuses(x, "payload="+doc)
+			case "collision":
+				a, b := dotted, spaced
+				if rng.IntN(2) == 0 {
+					a, b = b, a
+				}
+				doc := `{"` + a + `":1,"` + b + `":2}`
+				if i/4%2 == 1 {
+					doc = url.QueryEscape(doc)
+					doc = strings.ReplaceAll(doc, "+", "%20")
+				}
+				f.refuses(x, "payload="+doc)
+			case "lines":
+				lines := []string{"0.12345678", "[2]"}
+				rng.Shuffle(len(lines), func(i, j int) { lines[i], lines[j] = lines[j], lines[i] })
+				f.refuses(x, strings.Join(lines, []string{"\n", "\r\n", "\r"}[i/4%3]))
+			case "safe":
+				s := strings.Replace(dotted, ".", "%2E", 1+rng.IntN(3))
+				requireSent(t, []string{`["` + owner + `"]`}, f.sends(x, `["`+s+`"]`))
+			}
+		})
+	}
 }
 
 // randomDocument places spelling in one of the JSON layers a request can
@@ -124,7 +176,7 @@ func shapes(text string) []string {
 		var v any
 		dec := json.NewDecoder(strings.NewReader(line))
 		dec.UseNumber()
-		if dec.Decode(&v) == nil {
+		if dec.Decode(&v) == nil && dec.Decode(new(any)) == io.EOF {
 			out = append(out, shapeOf(v))
 		} else {
 			out = append(out, "-")
