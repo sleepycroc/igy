@@ -1,8 +1,11 @@
 package proxy
 
 import (
+	"encoding/json/jsontext"
 	"slices"
 	"strings"
+
+	"github.com/sleepycroc/igy/internal/token"
 )
 
 // The text path scans a record, and each string inside it, on its own with
@@ -15,28 +18,44 @@ import (
 // scanRecord scans one record of text on its own. No detector sees its
 // numbers there, so a saved spelling only a detector finds (a bare PHONE,
 // CARD or RRN alias) is missed; when scanning the whole text replaced it,
-// main's record scan did too and refused the record its handle broke.
+// main's record scan did too and refused the record its handle broke. That
+// holds whatever else the record's own scan masks, so the record is checked
+// first.
 func (mask textMask) scanRecord(text, raw, record string) (string, error) {
 	if raw == text {
 		return record, nil
 	}
-	scanned, err := mask.scan(record)
-	if err != nil || scanned != record {
-		return scanned, err
-	}
 	if mask.lostSaved(record, text, raw) {
 		return "", errWire
 	}
-	return record, nil
+	return mask.scan(record)
 }
 
-// lostSaved reports whether a saved number literal of doc (at any depth)
-// occurs fewer times in after than in before: a scan replaced it.
+// lostSaved reports whether a saved number literal of doc (at any depth;
+// a standalone quoted record is its decoded content) occurs fewer times in
+// after than in before, outside handles: a scan replaced it. Handles are
+// skipped so their random ids never count as an occurrence.
 func (mask textMask) lostSaved(doc, before, after string) bool {
+	if strings.HasPrefix(doc, `"`) {
+		content, err := jsontext.AppendUnquote(nil, doc)
+		if err != nil {
+			return true
+		}
+		doc = string(content)
+	}
 	_, numbers, err := documentParts(doc)
 	return err != nil || slices.ContainsFunc(numbers, func(n string) bool {
-		return mask.saved(n) && strings.Count(after, n) < strings.Count(before, n)
+		return mask.saved(n) && countOutsideHandles(after, n) < countOutsideHandles(before, n)
 	})
+}
+
+func countOutsideHandles(s, n string) int {
+	count, at := 0, 0
+	for _, span := range token.Scan(s) {
+		count += strings.Count(s[at:span.Start], n)
+		at = span.End
+	}
+	return count + strings.Count(s[at:], n)
 }
 
 // lostInStrings applies lostSaved to every string the child walk left

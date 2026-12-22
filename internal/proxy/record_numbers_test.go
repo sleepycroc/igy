@@ -44,6 +44,70 @@ func TestSavedNumberInRecordRefused(t *testing.T) {
 	}
 }
 
+// Review 19: the same records are refused when something else in them is
+// masked too (the number's own dashed spelling, a saved PW, a new e-mail),
+// and when a second record of the text is masked; nothing from the number
+// is registered. Records without a saved number still forward.
+func TestSavedNumberInMixedRecordRefused(t *testing.T) {
+	const number = "378282246310005"
+	names := `{"ann@example.invalid":1,"bob@example.invalid":"x"`
+	// Inline records exist only in tool results.
+	cases := []struct {
+		text           string
+		refuse, inline bool
+	}{
+		{"INFO [" + number + `,"fakeBreeze"] done`, true, true},
+		{"[" + number + `,"378-282-246310005"]` + "\n[2]", true, false},
+		{"[" + number + `,"ann@example.invalid"]` + "\n[2]", true, false},
+		{`"[` + number + `,\"fakeBreeze\"]"`, true, false},
+		{`{"d":"[` + number + `,\"fakeBreeze\"]"}` + "\n" + `{ "ann\u0040example.invalid" : 1, "bob@example.invalid" : "x" }`, true, false},
+		{`{"d":"[` + number + `]"}` + "\n" + `{"ann\u0040example.invalid":1,"bob@example.invalid":"x"}`, true, false},
+		{names + "}\n" + `{"n":2}`, false, false},
+		{names + `,"\u0061nn@example.invalid":null}` + "\n" + `{"n":2}`, false, false},
+		{names + `,"k":"\ud800"}` + "\n" + `{"n":2}`, false, false},
+	}
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		for _, path := range []string{anth, chat, resp} {
+			for i, c := range cases {
+				t.Run(fmt.Sprint(mode, path, i), func(t *testing.T) {
+					f := setup(t)
+					for _, e := range []vault.Entry{
+						{Type: token.PHONE, Value: "378-282-246310005"},
+						{Type: token.PHONE, Value: number},
+						{Type: token.PW, Value: "fakeBreeze"},
+					} {
+						_, err := f.v.GetOrCreate(t.Context(), e)
+						require.NoError(t, err)
+					}
+					bodies := []string{toolResult(t, path, c.text)}
+					if !c.inline {
+						bodies = append(bodies, userMessages(t, c.text))
+					}
+					for _, body := range bodies {
+						f.refusedOrMasked(exchange{mode: mode, path: path, body: body}, c.refuse)
+					}
+				})
+			}
+		}
+	}
+}
+
+// refusedOrMasked checks that x is refused with the vault unchanged, or
+// forwarded with every e-mail masked.
+func (f *fixture) refusedOrMasked(x exchange, refuse bool) {
+	t := f.t
+	t.Helper()
+	if !refuse {
+		x.reply = `{}`
+		sent, _ := f.post(x)
+		require.NotContains(t, sent, "example.invalid", x.body)
+		return
+	}
+	before := vaultState(t, f.cfg.Paths.VaultDB)
+	f.refused(x)
+	require.Equal(t, before, vaultState(t, f.cfg.Paths.VaultDB), x.body)
+}
+
 // toolResult is a request whose only model-bound text is one tool result.
 func toolResult(t *testing.T, path, output string) string {
 	t.Helper()
