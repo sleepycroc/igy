@@ -117,8 +117,6 @@ func requireSent(t *testing.T, want, got []string) {
 	}
 }
 
-func replaceH(s, h string) string { return strings.ReplaceAll(s, "H", h) }
-
 // sends posts contents and returns the texts the provider got, checking
 // that nothing was registered.
 func (f *fixture) sends(x exchange, contents ...string) []string {
@@ -247,11 +245,12 @@ func TestNumericAmbiguousSpellingRefused(t *testing.T) {
 		{"1.202.555.0175", "1.202.555.0176", []string{"1-202-555-0175", "1.202.555.0175"}},
 	} {
 		spellingCase(t, token.PHONE, tc.saved, func(t *testing.T, f *fixture, x exchange, _ string) {
+			near := make([]string, 0, len(shapes))
 			for _, shape := range share(x, shapes) {
 				f.refuses(x, strings.ReplaceAll(shape, "S", tc.spelling))
-				near := strings.ReplaceAll(shape, "S", tc.near)
-				requireSent(t, []string{near}, f.sends(x, near))
+				near = append(near, strings.ReplaceAll(shape, "S", tc.near))
 			}
+			requireSent(t, near, f.sends(x, near...))
 		})
 	}
 }
