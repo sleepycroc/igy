@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -111,23 +110,27 @@ func TestEscapedValueKeepsStringDelimiters(t *testing.T) {
 }
 
 func TestRepeatedEscapedRecordsWithLargeStore(t *testing.T) {
+	const entries = 507
 	f := setup(t)
 	h := quotedPassword(t, f)
-	for i := range 506 {
+	for i := range entries - 1 {
 		_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: fmt.Sprintf("fake-entry-%03d-pass", i)})
 		require.NoError(t, err)
 	}
 	record := fmt.Sprintf("INFO {\"stdout\":%q}\n", quoted)
 	masked := fmt.Sprintf("INFO {\"stdout\":%q}\n", h)
-	elapsed := func(n int) time.Duration {
-		start := time.Now()
-		require.Equal(t, strings.Repeat(masked, n), forwarded(t, f, resp, strings.Repeat(record, n)))
-		return time.Since(start)
+	allocs := func(n int) float64 {
+		return testing.AllocsPerRun(1, func() {
+			require.Equal(t, strings.Repeat(masked, n), forwarded(t, f, resp, strings.Repeat(record, n)))
+		})
 	}
 	// The engine's per-request store work is the same for one record and for
 	// 3000; repeated records may add only a bounded scan, not store loads.
-	one := elapsed(1)
-	require.Less(t, elapsed(3000), 2*one+time.Second)
+	// Counted in allocations, not time: loading the store allocates at least
+	// once per field of every entry, so a load per record would cost far more
+	// than ten allocations per entry for each extra record.
+	one, many := allocs(1), allocs(3001)
+	require.Less(t, (many-one)/3000, float64(10*entries))
 }
 
 // Name parts are separated by any space the raw detector accepts, whether
