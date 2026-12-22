@@ -33,16 +33,20 @@ var depthValues = [][][2]string{
 	{{"PW", "fake,Breeze"}},
 	{{"PW", "0"}, {"PW", "fake,Breeze"}},
 	{{"PW", "[42]"}},
+	{{"PW", " [42]"}},
+	{{"PW", "[42]\n"}},
+	{{"PW", "\t[42] "}},
+	{{"PW", ` {"a":1}`}},
 }
 
 var (
 	depthTexts = []string{
 		"fakeBreeze", "%66akeBreeze", `fake\u0041Breeze`, `fake\\u0041Breeze`, `fake\/Breeze`, `fake\\/Breeze`,
 		"", "x", `\u0034\u0032`, "[§42§]", "call 42 now", "a,b", "fake,Breeze",
-		" [§42§] ", "[§42§]\\n", "new@example.invalid",
+		" [§42§] ", "[§42§]\\n", "new@example.invalid", " [§42§]", "\\t[§42§] ",
 	}
 	depthNames = []string{
-		"a", "b", "n", "", "42", "[§42§]", `[\"42\"]`, "fakeBreeze", "%66akeBreeze", `fake\u0041Breeze`,
+		"a", "b", "n", "", "42", "password", "card", "[§42§]", `[\"42\"]`, "fakeBreeze", "%66akeBreeze", `fake\u0041Breeze`,
 		`\u0066akeBreeze`, `\"fakeBreeze\"`,
 	}
 )
@@ -194,6 +198,10 @@ func depthGroups() []depthGroup {
 						group.Inputs = append(group.Inputs, group.Inputs[10])
 						group.Twins = append(group.Twins, group.Twins[10])
 						continue
+					case row == 8 && g.rng.IntN(3) == 0:
+						// A whole value with whitespace of its own, or the
+						// caller's, around it.
+						docs = []string{g.pick([]string{" [§42§]", "[§42§]\n", "\t[§42§] ", "  [§42§]", ` {"a":1}`, `  {"a":1} `})}
 					case row == 8:
 						docs = []string{g.pick([]string{" ", "\n", "\t "}) + docs[0] + g.pick([]string{"", " ", "\n"})}
 					case row == 9:

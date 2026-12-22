@@ -122,12 +122,12 @@ func unchanged(in, got string) bool {
 
 // keptCallerText checks caller text against f7a8f05's body, or against its
 // twin's when f7a8f05 refused the request itself.
-func keptCallerText(in, got, base, twin string, saved int) error {
+func keptCallerText(in, got, base, twin string) error {
 	switch {
 	case base != "":
-		return callerTextKept(in, got, base, saved)
+		return callerTextKept(in, got, base)
 	case twin != "":
-		return callerTextKept(in, got, twin, saved)
+		return callerTextKept(in, got, twin)
 	}
 	return nil
 }
@@ -206,6 +206,11 @@ func (d depthGroup) verdict(j int, got string) (string, error) {
 	if got == "" {
 		return refusal(in, base, savedNumbers(d.Values))
 	}
+	// Audit before any comparison: equality with f7a8f05 never excuses a
+	// saved number left as a number.
+	if holdsNumber(decodeAny(got), savedNumbers(d.Values)) {
+		return "", fmt.Errorf("saved number forwarded: %s", got)
+	}
 	if got == base && !anyNumber(decodeAny(in)) {
 		return "byte-identical", nil
 	}
@@ -255,7 +260,7 @@ func (d depthGroup) forwarded(j int, got string) (string, error) {
 	in, base, twin := d.Inputs[j], d.Base[j], d.BaseTwin[j]
 	numbers := savedNumbers(d.Values)
 	compare := comparison{numbers, len(d.Values)}
-	if err := keptCallerText(in, got, base, twin, len(d.Values)); err != nil {
+	if err := keptCallerText(in, got, base, twin); err != nil {
 		return "", err
 	}
 	if base == "" && twin == "" {

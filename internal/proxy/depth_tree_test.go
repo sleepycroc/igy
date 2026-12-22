@@ -44,15 +44,17 @@ func structureKept(in, out string, reorderable bool) error {
 // values found in the conversation (numbered from saved on), and the notice
 // lines naming them, compare as one placeholder: f7a8f05 also registers
 // values from numbers, which shifts its numbering and can decide the type
-// a later detection resolves to.
-func callerTextKept(in, got, want string, saved int) error {
+// a later detection resolves to. In caller text every handle, saved ones
+// included, compares as that placeholder: which entry masks the same bytes
+// depends on what f7a8f05 registered from numbers earlier.
+func callerTextKept(in, got, want string) error {
 	sent, mine, theirs := generated(decodeAny(in)), generated(decodeAny(got)), generated(decodeAny(want))
 	for i := range sent {
 		if isDoc(fmt.Sprint(sent[i]["content"])) || i >= len(mine) || i >= len(theirs) {
 			continue
 		}
-		a := foundHandles(fmt.Sprint(mine[i]["content"]), saved)
-		if b := foundHandles(fmt.Sprint(theirs[i]["content"]), saved); a != b {
+		a := foundHandles(fmt.Sprint(mine[i]["content"]), 0)
+		if b := foundHandles(fmt.Sprint(theirs[i]["content"]), 0); a != b {
 			return fmt.Errorf("message %d caller text %q, f7a8f05 %q", i, a, b)
 		}
 	}
@@ -164,11 +166,15 @@ func textKept(before, after string, ordered bool) bool {
 	return okX && okY && nodeKept(x, y, ordered && hasNumber(before))
 }
 
+// paddedHandle reports whether after is one handle for before with only
+// whitespace around it, all of it before's: the handle may also consume
+// whitespace that belongs to the saved value it replaced.
 func paddedHandle(before, after string) bool {
 	const space = " \t\r\n"
 	lead := func(s string) string { return s[:len(s)-len(strings.TrimLeft(s, space))] }
 	trail := func(s string) string { return s[len(strings.TrimRight(s, space)):] }
-	return handlePattern.MatchString(strings.Trim(after, space)) && lead(before) == lead(after) && trail(before) == trail(after)
+	return handlePattern.MatchString(strings.Trim(after, space)) &&
+		strings.HasPrefix(lead(before), lead(after)) && strings.HasSuffix(trail(before), trail(after))
 }
 
 func nodeKept(x, y node, ordered bool) bool {
