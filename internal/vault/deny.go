@@ -81,45 +81,51 @@ func (v *Vault) fingerprint(text string) uint64 {
 // Span is a half-open byte interval in the original text.
 type Span struct{ Start, End int }
 
-type candidates map[uint64]map[string]bool
-
-func (v *Vault) filters(ctx context.Context) (result map[int]candidates, err error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,scan FROM deny`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
-	groups := make(map[int]candidates)
-	for rows.Next() {
-		var size int
-		var fp, digest []byte
-		if err = rows.Scan(&size, &fp, &digest); err != nil {
-			return nil, err
-		}
-		if size <= 0 || len(fp) != 8 || len(digest) != 32 {
-			return nil, ErrSchema
-		}
-		h := binary.LittleEndian.Uint64(fp)
-		if groups[size] == nil {
-			groups[size] = make(candidates)
-		}
-		if groups[size][h] == nil {
-			groups[size][h] = make(map[string]bool)
-		}
-		groups[size][h][string(digest)] = true
-	}
-	return groups, rows.Err()
+// windows holds keyed window data (an alias's size, fingerprint and scan
+// digest) to look for in a text: the fingerprints per window size, and
+// the scan digests that confirm a window.
+type windows struct {
+	sizes   map[int]map[uint64]bool
+	digests map[string]bool
 }
 
-// ScanDeniedOccurrences returns each confirmed byte window once, ordered by
-// start then end. Overlaps are retained for callers that count occurrences.
-func (v *Vault) ScanDeniedOccurrences(ctx context.Context, text string) ([]Span, error) {
-	groups, err := v.filters(ctx)
-	if err != nil {
-		return nil, err
+func newWindows() windows {
+	return windows{sizes: make(map[int]map[uint64]bool), digests: make(map[string]bool)}
+}
+
+func (w windows) add(size int, fp, scan []byte) error {
+	if size <= 0 || len(fp) != 8 || len(scan) != 32 {
+		return ErrSchema
 	}
+	if w.sizes[size] == nil {
+		w.sizes[size] = make(map[uint64]bool)
+	}
+	w.sizes[size][binary.LittleEndian.Uint64(fp)] = true
+	w.digests[string(scan)] = true
+	return nil
+}
+
+// addRows adds the size, fingerprint and scan columns of each row.
+func (w windows) addRows(rows *sql.Rows) (err error) {
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var size int
+		var fp, scan []byte
+		if err = rows.Scan(&size, &fp, &scan); err != nil {
+			return err
+		}
+		if err = w.add(size, fp, scan); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// scan returns each confirmed byte window of text once, ordered by start
+// then end. Overlaps are retained for callers that count occurrences.
+func (v *Vault) scan(ctx context.Context, text string, w windows) ([]Span, error) {
 	var hits []Span
-	for size, group := range groups {
+	for size, group := range w.sizes {
 		if size > len(text) {
 			continue
 		}
@@ -133,7 +139,7 @@ func (v *Vault) ScanDeniedOccurrences(ctx context.Context, text string) ([]Span,
 				return nil, ctx.Err()
 			}
 			end := start + size
-			if set := group[h]; set != nil && set[string(v.digest("deny", text[start:end]))] {
+			if group[h] && w.digests[string(v.digest("deny", text[start:end]))] {
 				hits = append(hits, Span{Start: start, End: end})
 			}
 			if end < len(text) {
@@ -145,6 +151,20 @@ func (v *Vault) ScanDeniedOccurrences(ctx context.Context, text string) ([]Span,
 		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End))
 	})
 	return hits, nil
+}
+
+// ScanDeniedOccurrences returns each confirmed byte window once, ordered by
+// start then end. Overlaps are retained for callers that count occurrences.
+func (v *Vault) ScanDeniedOccurrences(ctx context.Context, text string) ([]Span, error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,scan FROM deny`)
+	if err != nil {
+		return nil, err
+	}
+	denied := newWindows()
+	if err = denied.addRows(rows); err != nil {
+		return nil, err
+	}
+	return v.scan(ctx, text, denied)
 }
 
 // ScanDenied returns the sorted union of all matching windows, including

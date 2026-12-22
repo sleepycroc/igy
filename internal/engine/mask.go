@@ -53,6 +53,9 @@ func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source
 	}
 	msg.session, msg.source, msg.text = session, source, text
 	msg.encoded, msg.numbers = make(map[vault.Span]string), numbers
+	if msg, err = e.withSpellings(ctx, msg); err != nil {
+		return Result{}, fmt.Errorf("scan saved spellings: %w", err)
+	}
 	spans, err := e.components(ctx, msg)
 	if err != nil {
 		return Result{}, fmt.Errorf("filter findings: %w", err)
@@ -90,7 +93,11 @@ func (e *Engine) Detects(ctx context.Context, texts []string) (bool, error) {
 	msg.source = ModelBound
 	for _, text := range texts {
 		msg.text, msg.encoded = text, make(map[vault.Span]string)
-		spans, spanErr := e.components(ctx, msg)
+		scoped, scanErr := e.withSpellings(ctx, msg)
+		if scanErr != nil {
+			return false, fmt.Errorf("scan saved spellings: %w", scanErr)
+		}
+		spans, spanErr := e.components(ctx, scoped)
 		if spanErr != nil {
 			return false, fmt.Errorf("filter findings: %w", spanErr)
 		}

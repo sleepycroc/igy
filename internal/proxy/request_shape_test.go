@@ -48,16 +48,24 @@ func TestSplitAndMergeRefused(t *testing.T) {
 
 // Review 12 R12-2: text that arrived in the request is never treated as a
 // document with igy notices, however much it looks like one; only the
-// sibling that is a document gets its saved number replaced.
+// sibling that is a document gets its saved number replaced. The text's
+// record holds the saved phone's numeric form, which would become a bare
+// handle there (#54), so every request carrying the text is refused,
+// whatever its sibling.
 func TestCallerNoticeTextUntouched(t *testing.T) {
 	const doc, text = "[12025550175]", "[12025550175]\n[igy] hello"
-	for _, order := range [][]string{{text}, {doc, text}, {text, doc}} {
+	for _, order := range [][]string{{doc}, {text}, {doc, text}, {text, doc}} {
 		for _, path := range []string{anth, chat, resp} {
 			t.Run(fmt.Sprint(path, order), func(t *testing.T) {
 				f := setup(t)
 				h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: "1-202-555-0175"})
 				require.NoError(t, err)
-				sent, _ := f.post(exchange{path: path, body: userMessages(t, order...), reply: `{}`})
+				x := exchange{mode: proxy.Restore, path: path, body: userMessages(t, order...), reply: `{}`}
+				if slices.Contains(order, text) {
+					f.refused(x)
+					return
+				}
+				sent, _ := f.post(x)
 				want := make([]string, len(order))
 				for i, s := range order {
 					want[i] = s

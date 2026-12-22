@@ -157,8 +157,10 @@ func TestCheckNeverRewritesNumbers(t *testing.T) {
 }
 
 // Review 13 R13-3: caller text that equals what igy writes for a sibling
-// document, notices included, is the caller's: its bytes reach the provider
-// as sent, in either order, followed at most by igy's own notices.
+// document, notices included, is the caller's and never the document's.
+// What igy writes in pass 1 still holds the saved number, a saved spelling
+// that may not reach the provider as caller text (#54), and its record
+// would break around a bare handle: the request is refused in either order.
 func TestEchoedNoticesStayCallerText(t *testing.T) {
 	for _, path := range []string{anth, chat, resp} {
 		t.Run(path, func(t *testing.T) {
@@ -171,11 +173,7 @@ func TestEchoedNoticesStayCallerText(t *testing.T) {
 			echo := `[12025550175,"` + pw + `"]` + "\n[igy] masked: password in model-bound text -> " + pw +
 				"\n[igy] token info: " + pw + " = password"
 			for _, order := range [][]string{{doc, echo}, {echo, doc}} {
-				sent, _ := f.post(exchange{path: path, body: userMessages(t, order...), reply: `{}`})
-				got := userContents(t, sent)
-				caller := slices.IndexFunc(got, func(s string) bool { return s == echo || strings.HasPrefix(s, echo+"\n[igy] ") })
-				require.GreaterOrEqual(t, caller, 0, got)
-				require.NotContains(t, got[1-caller], "12025550175")
+				f.refused(exchange{mode: proxy.Restore, path: path, body: userMessages(t, order...), reply: `{}`})
 			}
 		})
 	}

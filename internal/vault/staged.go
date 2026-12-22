@@ -25,7 +25,9 @@ type stage struct {
 	order    []string
 	touches  []stagedTouch
 	notices  map[Notice]bool
-	claimed  []Notice
+	// spellings caches the store's accepted spellings (ScanSpellings).
+	spellings *windows
+	claimed   []Notice
 }
 
 type stagedAlias struct {
@@ -61,6 +63,14 @@ func (s *stage) entry(handle string) *sealedEntry {
 		return &s.entries[i]
 	}
 	return nil
+}
+
+func (s *stage) alias(digest []byte) (stagedAlias, bool) {
+	if s == nil {
+		return stagedAlias{}, false
+	}
+	a, ok := s.aliases[string(digest)]
+	return a, ok
 }
 
 // write runs fn in its own transaction. A staged vault offers only the

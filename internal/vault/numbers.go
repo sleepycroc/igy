@@ -67,7 +67,12 @@ func (v *Vault) SavedNumbers(ctx context.Context) (func(literal string) string, 
 	if err != nil {
 		return nil, err
 	}
-	if err = v.originalNumbers(ctx, owners); err != nil {
+	err = v.originalNumbers(ctx, func(handle, form string) {
+		if key := string(v.digest(numberDomain, form)); owners[key] == "" {
+			owners[key] = handle
+		}
+	})
+	if err != nil {
 		return nil, err
 	}
 	return func(literal string) string {
@@ -102,8 +107,9 @@ func (v *Vault) aliasOwners(ctx context.Context) (owners map[string]string, err 
 }
 
 // A vault written before numeric forms were reserved still has each
-// original value; derive its form without writing anything.
-func (v *Vault) originalNumbers(ctx context.Context, owners map[string]string) (err error) {
+// original value; derive each live original's form without writing
+// anything and pass it to found with the original's handle.
+func (v *Vault) originalNumbers(ctx context.Context, found func(handle, form string)) (err error) {
 	rows, err := v.db.QueryContext(ctx, `SELECT token,kind,sealed FROM entries
 		WHERE deleted IS NULL AND kind IN (?,?,?)`, token.PHONE, token.CARD, token.RRN)
 	if err != nil {
@@ -122,10 +128,7 @@ func (v *Vault) originalNumbers(ctx context.Context, owners map[string]string) (
 			return openErr
 		}
 		if form := numericForm(kind, value); form != "" {
-			key := string(v.digest(numberDomain, form))
-			if owners[key] == "" {
-				owners[key] = handle
-			}
+			found(handle, form)
 		}
 	}
 	return rows.Err()
