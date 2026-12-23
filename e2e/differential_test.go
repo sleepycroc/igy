@@ -69,6 +69,85 @@ func TestOriginalCoverage(t *testing.T) {
 	}
 }
 
+func TestEscapedNeighbors(t *testing.T) {
+	base, head := os.Getenv("IGY_BASELINE"), os.Getenv("IGY_CANDIDATE")
+	require.True(t, filepath.IsAbs(base) && filepath.IsAbs(head))
+	require.NotEqual(t, base, head)
+	for _, mode := range []string{"restore", "mask-only"} {
+		for _, route := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses"} {
+			t.Run(mode+route, func(t *testing.T) {
+				lines, expected := neighborCorpus()
+				deliver := func(binary string) [][]string {
+					s := sandbox{binary, t.TempDir(), t.TempDir()}
+					s.run(t, "", "init")
+					// NAME is registration-only. Every other kind is fresh.
+					s.run(t, "Jane Sample", "add", "--type", "NAME")
+					return proxyCorpus(t, s, mode, route, lines, 2)
+				}
+				before, after := deliver(base), deliver(head)
+				for pass, fields := range after {
+					checkNeighbors(t, pass, lines, expected, before[pass], fields)
+				}
+				require.Equal(t, after[0], after[1])
+			})
+		}
+	}
+}
+
+func checkNeighbors(t *testing.T, pass int, lines, expected, before, fields []string) {
+	t.Helper()
+	require.Len(t, fields, len(lines))
+	require.Len(t, before, len(lines))
+	require.Equal(t, lines[0], fields[0])
+	var handle string
+	for i := 1; i < len(fields); i++ {
+		spans := token.Scan(fields[i])
+		require.Len(t, spans, 1, "pass %d: %s", pass, lines[i])
+		require.NoError(t, spans[0].Err)
+		if !strings.HasPrefix(lines[i], "open ") {
+			handle = fields[i][spans[0].Start:spans[0].End]
+		}
+		want := strings.Replace(expected[i], "~", handle, 1)
+		if fields[i] != want || len(token.Scan(before[i])) > len(spans) {
+			t.Errorf("pass %d input %q: main %q, got %q, want %q", pass, lines[i], before[i], fields[i], want)
+		}
+	}
+}
+
+func neighborCorpus() ([]string, []string) {
+	values := []struct{ prefix, value, mark string }{
+		{"use ", "USER@example.org", "@"},
+		{"API_KEY=", "foo_BarDemo12", "_"},
+		{"API_KEY=", "u0041_BarDemo12", "_"},
+		{"DB_PASSWORD=", "night_secret123", "_"},
+		{"DB_PASSWORD=", "tab_secret123", "_"},
+		{"DB_PASSWORD=", "bob_secret123", "_"},
+		{"DB_PASSWORD=", "red_secret123", "_"},
+		{"use ", "010-1234-5678", "-"},
+		{"use ", "4111-1111-1111-1111", "-"},
+		{"use ", "900101-1234567", "-"},
+		{"use ", "Jane Sample", " "},
+	}
+	lefts := []string{`\`, "/", ":", "_", "-", ".", `\\`, `\"`, `\/`, `\u005c`}
+	rights := []string{"", "_backup", ".txt", "-copy", `\next`, "/next", ":end"}
+	size := 1 + len(values)*(1+len(lefts)*len(rights))
+	lines, expected := make([]string, 1, size), make([]string, 1, size)
+	lines[0], expected[0] = `folder C:\src`, `folder C:\src`
+	for _, v := range values {
+		lines = append(lines, v.prefix+v.value)
+		expected = append(expected, v.prefix+"~")
+		escaped := strings.Replace(v.value, v.mark, fmt.Sprintf(`\u%04x`, v.mark[0]), 1)
+		for _, left := range lefts {
+			for _, right := range rights {
+				prefix := `open C:\Users\x` + left
+				lines = append(lines, prefix+escaped+right+" now")
+				expected = append(expected, prefix+"~"+right+" now")
+			}
+		}
+	}
+	return lines, expected
+}
+
 func originalCorpus(encoding string) []string {
 	lines := make([]string, 1, 13)
 	lines[0] = `folder C:\src`
@@ -114,7 +193,7 @@ func deliverCorpus(t *testing.T, binary, surface string, lines []string) []strin
 		return scrubCorpus(t, s, surface, lines)
 	default:
 		mode, route, _ := strings.Cut(surface, "/")
-		return proxyCorpus(t, s, mode, "/"+route, lines)
+		return proxyCorpus(t, s, mode, "/"+route, lines, 1)[0]
 	}
 }
 
@@ -177,7 +256,7 @@ func scrubCorpus(t *testing.T, s sandbox, harness string, lines []string) []stri
 	return out
 }
 
-func proxyCorpus(t *testing.T, s sandbox, mode, route string, lines []string) []string {
+func proxyCorpus(t *testing.T, s sandbox, mode, route string, lines []string, passes int) [][]string {
 	t.Helper()
 	wire := make(chan []byte, 1)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -218,17 +297,28 @@ func proxyCorpus(t *testing.T, s sandbox, mode, route string, lines []string) []
 	}
 	data, err := json.Marshal(map[string]any{field: messages, "model": "local", "max_tokens": 77})
 	require.NoError(t, err)
-	req, err := http.NewRequestWithContext(ctx, "POST", "http://"+addr+route, strings.NewReader(string(data)))
+	results := make([][]string, passes)
+	for pass := range passes {
+		results[pass] = postCorpus(t, ctx, up.Client(), "http://"+addr+route, field, data, wire)
+	}
+	return results
+}
+
+func postCorpus(t *testing.T, ctx context.Context, client *http.Client, url, field string, data []byte,
+	wire <-chan []byte,
+) []string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, "POST", url, strings.NewReader(string(data)))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
-	res, err := up.Client().Do(req)
+	res, err := client.Do(req)
 	require.NoError(t, err)
 	require.NoError(t, res.Body.Close())
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Len(t, wire, 1)
 	var body map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(<-wire, &body))
-	messages = nil
+	var messages []map[string]string
 	require.NoError(t, json.Unmarshal(body[field], &messages))
 	var out []string
 	for _, m := range messages {

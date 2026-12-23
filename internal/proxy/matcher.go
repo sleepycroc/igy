@@ -87,7 +87,9 @@ func (m *matcher) from(d *units, start int, raw bool, hits []escapedMatch) []esc
 		for depth := 0; ; depth++ {
 			value, end, backslash := m.walk(d, depth, start, collapse)
 			if value != "" && (raw && depth == 0 || depth > 0 && d.text[start:end] != value) {
-				hits = append(hits, escapedMatch{value, ambiguousStart(d.text, start, depth), end})
+				// Decoding depth describes the matched bytes, not the
+				// preceding path separator or escape unit.
+				hits = append(hits, escapedMatch{value, start, end})
 			}
 			if !backslash {
 				break
@@ -95,16 +97,6 @@ func (m *matcher) from(d *units, start int, raw bool, hits []escapedMatch) []esc
 		}
 	}
 	return hits
-}
-
-// An odd backslash run before the match would escape the handle's first
-// byte on some layer. That backslash is ambiguous, so mask it with the value.
-func ambiguousStart(text string, start, depth int) int {
-	run := 0
-	for run < start && text[start-run-1] == '\\' {
-		run++
-	}
-	return start - run%(1<<min(depth, 30))
 }
 
 // The longest value along the walk, and whether a backslash was read.
