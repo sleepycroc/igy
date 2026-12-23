@@ -81,7 +81,7 @@ Other commands:
 
 `igy` masks each saved value in the **exact spelling you saved**. Repeating that spelling returns the same token. If a different spelling resolves to that token after normalization, `igy add` and `igy import` refuse it without changing the vault. For example, after saving `1-202-555-0175` as `PHONE`, adding `12025550175` fails. Do not send the refused spelling: it can reach the provider unchanged. [Issue #54](https://github.com/sleepycroc/igy/issues/54) tracks broader support.
 
-`.env` import checks the decoded values, including conflicts between lines in the same file. If any registration is refused, the error identifies the affected lines and existing tokens (or the earlier conflicting line), and **nothing in the file is imported**.
+`.env` import checks the decoded values, including conflicts between lines in the same file. If any registration is refused, the error identifies the affected lines and existing tokens (or the earlier conflicting line), and **nothing in the file is imported**. Keep each line under 1 MiB. A read error or an overlong line stops scanning and is reported after any earlier refusals.
 
 ## Configuration and policy
 
@@ -141,7 +141,7 @@ Protects against:
 
 Does not protect against:
 
-- Alternate spellings of a saved value, including [refused registrations](#which-spelling-is-protected).
+- Alternate spellings that igy has neither detected nor reserved, including [refused registrations](#which-spelling-is-protected).
 - Shell commands that write or transmit restored values: restoring a token inside an allowed shell command means the command can put the real value anywhere it writes (for example, redirecting it into a source file) or send it over the network; `igy` is not a command sandbox or egress filter.
 - A compromised machine (the vault key is local).
 - Terminal output or scrollback showing restored commands or raw tool output.
@@ -154,7 +154,7 @@ Out of scope for v1: MCP vault listing, live provider validity checks, entropy/N
 
 ## Vault metadata and detection
 
-Normalization helps identify an existing token; it does not save another spelling. Automatic detection may mask other forms, but only the exact stored spelling is guaranteed by registration.
+Normalization helps identify an existing token; it does not change what the token restores. If automatic detection recognizes another spelling and reserves it as an alias, igy masks literal copies with the same token throughout that request and in later requests, even where punctuation would prevent detection. This uses the vault's existing keyed fingerprints, not a second copy of the value. It does not search for additional encodings or guess unseen variants. A refused registration does not reserve an alias.
 
 - **Vault (`$IGY_HOME/vault.db`)**: SQLite in WAL mode. A random data key is wrapped by the master key (OS keyring, argon2id passphrase, or `IGY_MASTER_KEY`) and the recovery key. Real values are AES-256-GCM encrypted and indexed by keyed HMAC. Metadata columns (token, type, provider, evidence, label, timestamps, tombstone) are stored in clear text — never put a secret in `--label`.
 - **Detection**: deterministic code only (no LLM). Uses a vendored curated subset of gitleaks rules (pinned revision, MIT notice) for API keys, format/checksum detectors for email, phone, Korean RRN (date and gender digit; check digit not required), and card numbers (Luhn), plus exact Aho-Corasick matching for user-registered values.
