@@ -72,6 +72,17 @@ func (o Options) database(ctx context.Context, s target, index map[string][]int6
 			err = errors.Join(err, e)
 		}
 	}()
+	// Discover across the selected rows before computing any edits. Both
+	// traversals see the same database snapshot and session selector.
+	err = o.Engine.Prepare(ctx, func(discover func(string) error) error {
+		scan := o
+		scan.reserve = discover
+		_, scanErr := scan.storeChanges(ctx, tx, s, index, &Report{})
+		return scanErr
+	})
+	if err != nil {
+		return err
+	}
 	changes, err := o.storeChanges(ctx, tx, s, index, r)
 	if err != nil {
 		return err

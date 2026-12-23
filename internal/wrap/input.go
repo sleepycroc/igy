@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"sync/atomic"
 
 	"github.com/sleepycroc/igy/internal/engine"
@@ -38,31 +37,31 @@ type Runner struct {
 }
 
 func (r *Runner) mask(ctx context.Context, text string) (string, error) {
-	result, err := r.Engine.Mask(ctx, r.Session, engine.UserInput, text)
+	results, err := r.maskInputs(ctx, []string{text})
 	if err != nil {
 		return "", err
 	}
-	for _, line := range result.Notices {
-		if _, err = fmt.Fprintln(r.Notices, line); err != nil {
-			return "", err
-		}
-	}
-	return result.Text, nil
+	return results[0], nil
 }
 
 // An operand can be a prompt even without a subcommand or print flag.
 // Scan argv rather than guessing harness grammar; Mask leaves unmatched
 // bytes alone, including option names and separators in --option=value.
-func (r *Runner) args(ctx context.Context, args []string) ([]string, error) {
-	args = slices.Clone(args)
-	for i, arg := range args {
-		safe, err := r.mask(ctx, arg)
-		if err != nil {
-			return nil, err
-		}
-		args[i] = safe
+func (r *Runner) maskInputs(ctx context.Context, texts []string) ([]string, error) {
+	results, err := r.Engine.MaskBatch(ctx, r.Session, engine.UserInput, texts)
+	if err != nil {
+		return nil, err
 	}
-	return args, nil
+	safe := make([]string, len(results))
+	for i, result := range results {
+		for _, line := range result.Notices {
+			if _, err = fmt.Fprintln(r.Notices, line); err != nil {
+				return nil, err
+			}
+		}
+		safe[i] = result.Text
+	}
+	return safe, nil
 }
 
 type inputStream struct {

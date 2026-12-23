@@ -53,6 +53,15 @@ func (j job) jsonl(ctx context.Context, s target, r *Report) (err error) {
 		return errFile
 	}
 	w.info = current
+	// Read the same bounded snapshot twice under the writer lock. The
+	// discovery pass returns original bytes and never publishes a record.
+	err = j.engine.Prepare(ctx, func(discover func(string) error) error {
+		scan := Options{Engine: j.engine, Offline: j.offline, reserve: discover}
+		return w.scan(ctx, scan.replay(), &Report{})
+	})
+	if err != nil {
+		return err
+	}
 	return w.scan(ctx, j, r)
 }
 

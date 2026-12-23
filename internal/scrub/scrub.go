@@ -19,6 +19,7 @@ import (
 type (
 	Options struct {
 		Engine          *engine.Engine
+		reserve         func(string) error
 		Home            string
 		Offline, Backup bool
 	}
@@ -34,6 +35,7 @@ var (
 
 type (
 	job struct {
+		engine          *engine.Engine
 		mask            func(context.Context, string) (string, error)
 		offline, backup bool
 	}
@@ -84,10 +86,15 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 
 // A disk replay must not claim a notice intended for a subsequent interactive turn.
 func (o Options) replay() job {
-	return job{offline: o.Offline, backup: o.Backup, mask: func(ctx context.Context, s string) (string, error) {
-		v, err := o.Engine.Mask(ctx, "", engine.ModelBound, s)
+	j := job{engine: o.Engine, offline: o.Offline, backup: o.Backup}
+	j.mask = func(ctx context.Context, s string) (string, error) {
+		if o.reserve != nil {
+			return s, o.reserve(s)
+		}
+		v, err := o.Engine.MaskOutside(ctx, "", engine.ModelBound, s, nil)
 		return v.Text, err
-	}}
+	}
+	return j
 }
 
 func (o Options) discover(h, selector string) ([]target, error) {
