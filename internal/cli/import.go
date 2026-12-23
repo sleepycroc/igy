@@ -34,7 +34,10 @@ func runImport(cmd *cobra.Command, v *vault.Vault, args []string) (err error) {
 	batch := importBatch{base: v, firstLine: make(map[string]int)}
 	var refused []error
 	lines := bufio.NewScanner(file)
-	for n := 1; lines.Scan(); n++ {
+	const maxLine = 1 << 20
+	lines.Buffer(nil, maxLine)
+	n := 1
+	for ; lines.Scan(); n++ {
 		a, parseErr := assignment(lines.Text())
 		if parseErr != nil {
 			refused = append(refused, fmt.Errorf("import line %d: %w", n, parseErr))
@@ -60,7 +63,7 @@ func runImport(cmd *cobra.Command, v *vault.Vault, args []string) (err error) {
 		batch.record(n, a.name, handle)
 	}
 	if err = lines.Err(); err != nil {
-		return err
+		refused = append(refused, fmt.Errorf("[igy] import line %d (1 MiB buffer): %w", n, err))
 	}
 	if len(refused) != 0 {
 		return fmt.Errorf("[igy] nothing imported: %w", errors.Join(refused...))

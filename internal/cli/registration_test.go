@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,32 @@ func vaultHashes(t *testing.T) [2][sha256.Size]byte {
 		hashes[i] = sha256.Sum256(data)
 	}
 	return hashes
+}
+
+func TestImportKeepsRefusalBeforeLongLine(t *testing.T) {
+	initialize(t)
+	opened(t)
+	handle := success(t, "user@example.org", "add")
+	path := filepath.Join(t.TempDir(), ".env")
+	for _, size := range []int{65536, 1 << 20} {
+		data := "FIRST=first@example.org\nSECOND=USER@example.org\n#" + strings.Repeat("x", size-1) + "\n"
+		require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+		before := vaultHashes(t)
+		r := execute(t, "", "import", path)
+		require.Error(t, r.err)
+		require.Empty(t, r.out)
+		require.Contains(t, r.diagnostic, "[igy]")
+		require.Contains(t, r.diagnostic, "line 2")
+		require.Contains(t, r.diagnostic, "only the stored spelling is masked")
+		require.NotContains(t, r.diagnostic, "@example.org")
+		_, tail, ok := strings.Cut(r.diagnostic, handle)
+		require.True(t, ok)
+		if size == 1<<20 {
+			require.Contains(t, tail, "line 3")
+			require.Contains(t, tail, "too long")
+		}
+		require.Equal(t, before, vaultHashes(t))
+	}
 }
 
 func TestAddRefusesAlternateSpellingWithoutWriting(t *testing.T) {
