@@ -60,6 +60,10 @@ func (x *exchange) request(ctx context.Context, header http.Header, data []byte)
 	if err != nil || (x.known() && obj(raw) == nil) {
 		return nil, errWire
 	}
+	x.engine, err = x.engine.ForRequest(ctx, raw, data)
+	if err != nil {
+		return nil, err
+	}
 	x.numbers, err = x.numberIndex(ctx)
 	if err != nil {
 		return nil, err
@@ -146,11 +150,10 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 	if masked, err = x.numbers.numberPass(masked); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(masked)
-	if err != nil {
+	if err = x.engine.CheckRequest(masked); err != nil {
 		return nil, err
 	}
-	return data, x.engine.CheckOutput(string(data))
+	return json.Marshal(masked)
 }
 
 func (x *exchange) protocol(body object) {

@@ -22,6 +22,8 @@ type stage struct {
 	byHandle map[string]int
 	exact    map[string]string
 	aliases  map[string]stagedAlias
+	numbers  map[string]string
+	classes  map[string]token.Type
 	order    []string
 	touches  []stagedTouch
 	notices  map[Notice]bool
@@ -47,8 +49,9 @@ type stagedTouch struct {
 func (v *Vault) Staged() *Vault {
 	staged := *v
 	staged.stage = &stage{
-		byHandle: make(map[string]int), exact: make(map[string]string),
+		byHandle: make(map[string]int), exact: make(map[string]string), numbers: make(map[string]string),
 		aliases: make(map[string]stagedAlias), notices: make(map[Notice]bool),
+		classes: make(map[string]token.Type),
 	}
 	return &staged
 }
@@ -83,9 +86,18 @@ func (v *Vault) stagedClaim(ctx context.Context, in pending, create bool) (strin
 		return "", ErrDenied
 	}
 	handle, err := v.stagedLookup(ctx, in.identity)
-	if create && errors.Is(err, ErrUnknown) {
-		handle, err = v.stageEntry(ctx, in)
+	if err == nil && create && (in.Type == token.KEY || in.Type == token.PW) {
+		return handle, v.stageClass(ctx, handle, in)
 	}
+	if err == nil && create && in.number != nil {
+		// #49's second pass can use a detected numeric form in this
+		// request only. It is never part of the commit.
+		v.stage.numbers[string(in.number.digest)] = handle
+	}
+	if !create || !errors.Is(err, ErrUnknown) {
+		return handle, err
+	}
+	handle, err = v.stageEntry(ctx, in)
 	if err != nil {
 		return "", err
 	}
@@ -95,6 +107,18 @@ func (v *Vault) stagedClaim(ctx context.Context, in pending, create bool) (strin
 		}
 	}
 	return handle, nil
+}
+
+func (v *Vault) stageClass(ctx context.Context, handle string, in pending) error {
+	t, err := token.Parse(handle)
+	if err != nil || t.Type() == token.KEY || t.Type() == in.Type || v.stage.classes[handle] == token.KEY {
+		return err
+	}
+	r, err := v.Resolve(ctx, handle)
+	if err == nil && r.Status == Live && r.Value == in.Value {
+		v.stage.classes[handle] = in.Type
+	}
+	return err
 }
 
 // stagedLookup is identity.lookup over the stage and the store, keeping its
@@ -227,7 +251,7 @@ func (s *stage) metadata() []Metadata {
 // vault that staged nothing commits without a transaction.
 func (v *Vault) Commit(ctx context.Context) error {
 	s := v.stage
-	if len(s.entries)+len(s.order)+len(s.touches)+len(s.claimed) == 0 {
+	if len(s.entries)+len(s.order)+len(s.touches)+len(s.claimed)+len(s.classes) == 0 {
 		return nil
 	}
 	return transaction(ctx, v.db, func(tx *sql.Tx) error {
@@ -253,6 +277,14 @@ func (v *Vault) Commit(ctx context.Context) error {
 }
 
 func (s *stage) commitAliases(ctx context.Context, tx *sql.Tx) error {
+	for handle, kind := range s.classes {
+		if err := liveIn(ctx, tx, handle); err != nil {
+			return err
+		}
+		if err := recordClass(ctx, tx, handle, kind); err != nil {
+			return err
+		}
+	}
 	for _, digest := range s.order {
 		a := s.aliases[digest]
 		if err := liveIn(ctx, tx, a.handle); err != nil {
@@ -315,10 +347,10 @@ func (s *stage) credential(handle string, key, pw []byte) token.Type {
 	if s == nil {
 		return ""
 	}
-	if a, ok := s.aliases[string(key)]; ok && a.handle == handle {
+	if a, ok := s.aliases[string(key)]; s.classes[handle] == token.KEY || ok && a.handle == handle {
 		return token.KEY
 	}
-	if a, ok := s.aliases[string(pw)]; ok && a.handle == handle {
+	if a, ok := s.aliases[string(pw)]; s.classes[handle] == token.PW || ok && a.handle == handle {
 		return token.PW
 	}
 	return ""

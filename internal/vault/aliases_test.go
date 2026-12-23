@@ -49,9 +49,11 @@ func TestGateAlias(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, other.Close()) })
 		first := add(t, v, Entry{Type: token.PHONE, Value: formatted})
-		phone := Entry{Type: token.PHONE, Value: compact}
-		require.Equal(t, first, add(t, other, phone))
-		key := add(t, v, Entry{Type: token.KEY, Value: compact})
+		phone := Entry{Type: token.PHONE, Value: "0101234-5678"}
+		claimed, err := other.Register(ctx, phone)
+		require.NoError(t, err)
+		require.Equal(t, first, claimed)
+		key := add(t, v, Entry{Type: token.KEY, Value: phone.Value})
 		require.Equal(t, first, add(t, other, phone))
 		require.Equal(t, first, key)
 		got, err := v.Lookup(ctx, token.PHONE, compact)
@@ -86,7 +88,9 @@ func TestGateTypedAlias(t *testing.T) {
 	v, _ := create(t, Options{})
 	const mixed = "Mixed@example.invalid"
 	first := add(t, v, Entry{Type: token.KEY, Value: mixed})
-	require.Equal(t, first, add(t, v, Entry{Type: token.EMAIL, Value: mixed}))
+	registered, err := v.Register(t.Context(), Entry{Type: token.EMAIL, Value: mixed})
+	require.NoError(t, err)
+	require.Equal(t, first, registered)
 	require.NoError(t, v.Delete(t.Context(), first))
 	requireBlocked(t, v, Entry{Type: token.EMAIL, Value: "mixed@example.invalid"})
 }
@@ -111,7 +115,7 @@ func requireBlocked(t *testing.T, v *Vault, in Entry) {
 	require.Equal(t, []Span{{Start: 1, End: 1 + len(in.Value)}}, spans)
 }
 
-func TestLookupReservesOnlyAcceptedSpellingsAcrossTypes(t *testing.T) {
+func TestOnlyRegistrationReservesSpellingsAcrossTypes(t *testing.T) {
 	v, _ := create(t, Options{})
 	ctx := t.Context()
 	first := add(t, v, Entry{Type: token.PHONE, Value: formatted})
@@ -121,7 +125,13 @@ func TestLookupReservesOnlyAcceptedSpellingsAcrossTypes(t *testing.T) {
 	got, err = v.Lookup(ctx, token.PHONE, compact)
 	require.NoError(t, err)
 	require.Equal(t, first, got)
-	require.Equal(t, first, add(t, v, Entry{Type: token.KEY, Value: compact}))
+	_, err = v.Lookup(ctx, token.KEY, compact)
+	require.ErrorIs(t, err, ErrUnknown)
+	const alias = "0101234-5678"
+	claimed, err := v.Register(ctx, Entry{Type: token.PHONE, Value: alias})
+	require.NoError(t, err)
+	require.Equal(t, first, claimed)
+	require.Equal(t, first, add(t, v, Entry{Type: token.KEY, Value: alias}))
 	r, err := v.Resolve(ctx, got)
 	require.NoError(t, err)
 	require.Equal(t, Result{Status: Live, Value: formatted}, r)

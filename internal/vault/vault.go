@@ -188,6 +188,11 @@ func (o Options) Open(ctx context.Context, path string, key keystore.WrappingKey
 		if e = v.unlock(data); e != nil {
 			return e
 		}
+		if h.Version == 1 {
+			if e = v.checkLegacy(ctx, tx); e != nil {
+				return e
+			}
+		}
 		return migrate(ctx, tx, h.Version)
 	})
 	if err != nil {

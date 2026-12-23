@@ -81,20 +81,32 @@ Other commands:
 
 ### Additional saved spellings
 
-`igy add` and `.env` import can reuse a handle for another spelling of an existing value.
-For example, `1-202-555-0175` and `1.202.555.0175` can share a PHONE handle.
-The first value is still the one restored. An additional spelling must have at least four
-letters or digits and cannot be digits alone, a JSON literal with optional punctuation,
-an escape fragment (`\u` or `u00XX`), or a spelling with quotes, backslashes, commas,
-colons, brackets or braces at either edge. JSON member boundaries are excluded too.
-An invalid addition fails with an `[igy]` diagnostic; this does not restrict first saves.
+Only `igy add` and explicit `.env` import can register another spelling under an existing
+handle. For example, `1-202-555-0175` and `1.202.555.0175` can share a PHONE handle.
+The first value is still the one restored. Proxy, hook and ignore operations do **not**
+save additional spellings. Seeing a variant masked once does not mean that variant is
+registered for future prompts. Register each spelling you need to protect explicitly.
 
-**Existing vaults:** incompatible aliases are not deleted, but the additional-spelling
-matcher ignores them. Do not rely on this matcher to protect those spellings. The original
-catalog and saved-number handling still apply independently, including to digits-only forms.
-The proxy masks simple literal additions with the existing handle. It can refuse an encoded,
-nested or ambiguous occurrence instead of sending it. If decoding reaches its work limit,
-a possible match on letters and digits alone can also cause a refusal.
+An addition needs a contiguous run of at least four letters or decimal digits that is
+not an escape fragment. Digits alone, JSON literals with optional punctuation, escape
+fragments such as `003c`, `u003c` and `x3c`, JSON member boundaries, and leading or
+trailing quotes, backslashes, commas, colons, brackets or braces are not accepted.
+An invalid addition returns an `[igy]` error. This does not restrict first saves.
+
+**An additional spelling enables a stricter policy for the entire vault.** Simple literal
+occurrences inside prose use the existing handle. Ambiguous matches, including ones
+touching a JSON string delimiter or continuing a number, are refused. A caller-supplied
+percent escape, Unicode escape or string containing JSON (including a scalar) or JSON
+Lines can block the whole request even when unrelated to the spelling. The proxy
+returns HTTP 400 before forwarding or committing staged writes. This affects serialized
+tool arguments too. Without additions, the normal catalog and saved-number path apply.
+
+**Older vaults:** old alias rows have no registration provenance. igy upgrades a vault
+only if all live reservations are verifiable original, lookup or original numeric forms.
+Otherwise opening fails with `[igy] unverified legacy spelling`. No values are purged.
+Keep the old vault and its recovery material. Initialize a separate `IGY_HOME` and
+explicitly register your originals and supported spellings there. Do not overwrite the
+old vault; handles in old transcripts will not resolve in a different vault.
 
 ### Proxy settings
 

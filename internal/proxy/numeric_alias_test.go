@@ -31,9 +31,18 @@ func TestClaimedNumericAliases(t *testing.T) {
 			unclaimed, _ := f.post(x)
 			require.Contains(t, unclaimed, `"code":`+tc.digits)
 
+			_, err = f.v.Register(t.Context(), vault.Entry{Type: tc.kind, Value: tc.digits})
+			require.ErrorIs(t, err, vault.ErrUnsafeAlias)
+			// Automatic lookups may reuse the owner but must not add a
+			// numeric reservation. Register the digits as their own PW.
 			alias, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: tc.kind, Value: tc.digits})
 			require.NoError(t, err)
 			require.Equal(t, handle, alias)
+			unchanged, _ := f.post(x)
+			require.Equal(t, unclaimed, unchanged)
+			handle, err = f.v.Register(t.Context(), vault.Entry{Type: token.PW, Value: tc.digits})
+			require.NoError(t, err)
+			require.NotEqual(t, alias, handle)
 			sent, _ := f.post(x)
 			require.NotContains(t, sent, tc.digits)
 			require.Contains(t, sent, `"code":"`+handle+`"`)

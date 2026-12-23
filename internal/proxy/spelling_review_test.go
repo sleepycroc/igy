@@ -50,7 +50,7 @@ func spellingCase(t *testing.T, kind token.Type, saved []string, body func(*test
 				f := setup(t)
 				var handle string
 				for _, spelling := range saved {
-					got, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: kind, Value: spelling})
+					got, err := f.v.Register(t.Context(), vault.Entry{Type: kind, Value: spelling})
 					require.NoError(t, err)
 					require.Contains(t, []string{"", got}, handle)
 					handle = got
@@ -139,11 +139,9 @@ func (f *fixture) refuses(x exchange, contents ...string) {
 	require.Equal(t, before, vaultState(t, f.cfg.Paths.VaultDB))
 }
 
-// Review 54-1 R1-1: a numeric form the vault reserved is masked in strings
-// with the handle a JSON number of it gets, whatever a domestic phone
-// reading would make of its digits.
+// Only a deliberately registered decimal spelling participates in text.
 func TestReservedNumericFormInStrings(t *testing.T) {
-	spellingCase(t, token.PHONE, []string{"+0.1234-5678"}, func(t *testing.T, f *fixture, x exchange, h string) {
+	spellingCase(t, token.PHONE, []string{"0.1234-5678", "0.12345678"}, func(t *testing.T, f *fixture, x exchange, h string) {
 		got := f.sends(x, "call 0.12345678 today")
 		requireSent(t, []string{"call " + h + " today"}, got)
 		f.refuses(x, `{"n":0.12345678,"s":"0.12345678"}`)
@@ -169,7 +167,7 @@ func TestLaterSpellingEscapedInProse(t *testing.T) {
 }
 
 // R2-1, R5-3: ordinary neighbours of any script allow a simple edit.
-// Delimiting quotes and escapes now refuse only the added spelling.
+// Delimiting quotes refuse the addition; encoding rejects the request.
 func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 	places := []string{
 		"%s로", "번호는 %s로 연락", "%s번", "전화%s", "%s원", "тел%s", "电话%s号",
@@ -180,7 +178,7 @@ func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 		saved          []string
 	}{
 		{"1-202-555-0175", "1.202.555.0175", []string{"1-202-555-0175", "1.202.555.0175"}},
-		{"+0.1234-5678", "0.12345678", []string{"+0.1234-5678"}},
+		{"0.1234-5678", "0.12345678", []string{"0.1234-5678", "0.12345678"}},
 	} {
 		spellingCase(t, token.PHONE, tc.saved, func(t *testing.T, f *fixture, x exchange, h string) {
 			contents, want := make([]string, 0, 2*len(places)), make([]string, 0, 2*len(places))
@@ -191,6 +189,10 @@ func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 					contents = append(contents, fmt.Sprintf(place, tc.form))
 					want = append(want, fmt.Sprintf(place, h))
 				}
+				if strings.Contains(place, `\`) {
+					f.refuses(x, fmt.Sprintf(place, tc.original))
+					continue
+				}
 				contents = append(contents, fmt.Sprintf(place, tc.original))
 				want = append(want, fmt.Sprintf(place, h))
 			}
@@ -199,19 +201,26 @@ func TestSpellingMaskedWhereOriginalIs(t *testing.T) {
 	}
 }
 
-// R3-1: the original keeps the escape; the added spelling must refuse.
+// R3-1: Unicode escapes refuse even for the original when additions exist.
 func TestSpellingNextToEscape(t *testing.T) {
 	places := []string{
 		`\u0020%s`, `%s\u0020`, `\u00a0%s`, `\uc804\ud654%s`, `%s\ub85c`, `\n%s`, `%s\n`, `\t%s`, `%s\t`,
 	}
 	spellingCase(t, token.PHONE, []string{"1-202-555-0175", "1.202.555.0175"}, func(t *testing.T, f *fixture, x exchange, h string) {
-		contents, want := make([]string, 0, 4*len(places)), make([]string, 0, 4*len(places))
+		contents, want := make([]string, 0, len(places)), make([]string, 0, len(places))
 		for _, place := range share(x, places) {
 			f.refuses(x, `payload={"v":"`+fmt.Sprintf(place, "1.202.555.0175")+`"}`)
-			contents = append(contents, `payload={"v":"`+fmt.Sprintf(place, "1-202-555-0175")+`"}`)
-			want = append(want, `payload={"v":"`+fmt.Sprintf(place, h)+`"}`)
+			control := `payload={"v":"` + fmt.Sprintf(place, "1-202-555-0175") + `"}`
+			if strings.Contains(place, `\u`) {
+				f.refuses(x, control)
+			} else {
+				contents = append(contents, control)
+				want = append(want, `payload={"v":"`+fmt.Sprintf(place, h)+`"}`)
+			}
 		}
-		requireSent(t, want, f.sends(x, contents...))
+		if len(contents) != 0 {
+			requireSent(t, want, f.sends(x, contents...))
+		}
 	})
 }
 
@@ -221,7 +230,8 @@ func TestSpellingNextToEscape(t *testing.T) {
 // the request, in prose and in documents alike, in either member order and
 // whatever the depth or prefix; it is never split. Covers R1-3, R3-2,
 // R4-1..R4-3 and R5-1..R5-2 with the reserved decimal 0.12345678 and the
-// dotted 1.202.555.0175. A near miss in the same shape goes through as sent.
+// dotted 1.202.555.0175. Plain near misses pass; encoded and JSON
+// controls refuse independently of a match.
 func TestNumericAmbiguousSpellingRefused(t *testing.T) {
 	pad := strings.Repeat(" ", 31)
 	prefixed := func(n int) []string {
@@ -241,16 +251,24 @@ func TestNumericAmbiguousSpellingRefused(t *testing.T) {
 		spelling, near string
 		saved          []string
 	}{
-		{"0.12345678", "0.12345679", []string{"+0.1234-5678"}},
+		{"0.12345678", "0.12345679", []string{"0.1234-5678", "0.12345678"}},
 		{"1.202.555.0175", "1.202.555.0176", []string{"1-202-555-0175", "1.202.555.0175"}},
 	} {
 		spellingCase(t, token.PHONE, tc.saved, func(t *testing.T, f *fixture, x exchange, _ string) {
 			near := make([]string, 0, len(shapes))
 			for _, shape := range share(x, shapes) {
 				f.refuses(x, strings.ReplaceAll(shape, "S", tc.spelling))
-				near = append(near, strings.ReplaceAll(shape, "S", tc.near))
+				control := strings.ReplaceAll(shape, "S", tc.near)
+				scalar := tc.near == "0.12345679" && (shape == "-S" || shape == "list:\n-S" || shape == "Se5" || shape == "3S")
+				if scalar || strings.Contains(shape, `\u`) || strings.Contains(shape, "%22") || strings.Contains(shape, "\n[2]") {
+					f.refuses(x, control)
+				} else {
+					near = append(near, control)
+				}
 			}
-			requireSent(t, near, f.sends(x, near...))
+			if len(near) != 0 {
+				requireSent(t, near, f.sends(x, near...))
+			}
 		})
 	}
 }

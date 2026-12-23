@@ -13,9 +13,8 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
-// R11-2/3: reproduce legacy aliases with the catalog claim path. The
-// scanner must ignore them even though they remain in the vault.
-func TestLegacySpellingIgnoresWireSyntax(t *testing.T) {
+// R11-2/3: an automatic lookup does not turn syntax into a spelling.
+func TestAutomaticSpellingIgnoresWireSyntax(t *testing.T) {
 	for _, aliases := range [][]string{
 		{`"true,"`, "true,"},
 		{`"42,"`, "42,"},
@@ -64,22 +63,22 @@ func TestSpellingCannotCrossHandle(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, v.Close()) })
 			pw, err := v.GetOrCreate(t.Context(), vault.Entry{Type: token.PW, Value: "FAKE_test"})
 			require.NoError(t, err)
-			for _, alias := range []string{"call:⟦PW:a", "D⟧.test"} {
-				h, addErr := v.GetOrCreate(t.Context(), vault.Entry{Type: token.KEY, Value: `"` + alias + `"`})
+			for _, alias := range []string{"recall:⟦PW:a", "D⟧.test"} {
+				h, addErr := v.Register(t.Context(), vault.Entry{Type: token.KEY, Value: `"` + alias + `"`})
 				require.NoError(t, addErr)
-				again, addErr := v.GetOrCreate(t.Context(), vault.Entry{Type: token.KEY, Value: alias})
+				again, addErr := v.Register(t.Context(), vault.Entry{Type: token.KEY, Value: alias})
 				require.NoError(t, addErr)
 				require.Equal(t, h, again)
 			}
 			f := fixture{t: t, cfg: cfg, v: v}
 			x := exchange{path: resp, reply: `{}`}
-			got := f.sends(x, "call:FAKE_test now", "see FAKE_test.test", "call:"+pw+" now")
-			requireSent(t, []string{"call:" + pw + " now", "see " + pw + ".test", "call:" + pw + " now"}, got)
+			got := f.sends(x, "recall:FAKE_test now", "see FAKE_test.test", "recall:"+pw+" now")
+			requireSent(t, []string{"recall:" + pw + " now", "see " + pw + ".test", "recall:" + pw + " now"}, got)
 		})
 	}
 }
 
-func TestSpellingBudgetNeedsPossibleMatch(t *testing.T) {
+func TestSpellingEncodingRequiresExplicitAddition(t *testing.T) {
 	deep := "%" + strings.Repeat("25", 400)
 	for _, pair := range [][3]string{
 		{"KEY", `"54321"`, "54321"},
@@ -95,6 +94,9 @@ func TestSpellingBudgetNeedsPossibleMatch(t *testing.T) {
 			sample := "sample " + deep + "41"
 			requireSent(t, []string{sample}, f.sends(x, sample))
 			if pair[0] == "PHONE" {
+				_, err := f.v.Register(t.Context(), vault.Entry{Type: token.PHONE, Value: pair[2]})
+				require.NoError(t, err)
+				f.refuses(x, sample)
 				f.refuses(x, "call "+deep+"31.202.555.0175 today")
 				f.refuses(x, "call "+deep+"5Cu0031.202.555.0175 today")
 				f.refuses(x, "call 1 202 555 0175; "+sample)

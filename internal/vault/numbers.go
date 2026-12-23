@@ -102,6 +102,11 @@ func (v *Vault) aliasOwners(ctx context.Context) (owners map[string]string, err 
 		for digest, a := range v.stage.aliases {
 			owners[digest] = a.handle
 		}
+		for digest, owner := range v.stage.numbers {
+			if owners[digest] == "" {
+				owners[digest] = owner
+			}
+		}
 	}
 	return owners, rows.Err()
 }

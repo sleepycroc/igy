@@ -5,92 +5,48 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
-
-	"github.com/sleepycroc/igy/internal/token"
+	"unicode/utf8"
 )
 
-// ErrUnsafeAlias deliberately omits the attempted value.
-var ErrUnsafeAlias = errors.New("[igy] invalid additional spelling: use at least four letters or digits, " +
+// ErrUnsafeAlias never echoes the proposed spelling.
+var ErrUnsafeAlias = errors.New("[igy] invalid additional spelling: use a run of at least four letters or digits, " +
 	"not digits alone, JSON syntax, literals or escape fragments")
 
-// A quoted member boundary in the middle is also syntax, e.g. a","b.
-var syntaxFragment = regexp.MustCompile(`(?i)\\u|u00[[:xdigit:]]{2}|"\s*[,:{}\[\]]|[,:{}\[\]]\s*"`)
+var (
+	syntaxFragment = regexp.MustCompile(`(?i)\\u|u00[[:xdigit:]]{2}|"\s*[,:{}\[\]]|[,:{}\[\]]\s*"`)
+	escapeRun      = regexp.MustCompile(`(?i)^(?:[ux][[:xdigit:]]{3,4}|0{2,}[0-7][[:xdigit:]]|x0*[0-7]?[[:xdigit:]])$`)
+)
 
-// eligibleSpelling is shared by explicit registration and the read-only
-// matcher. Old vaults retain their aliases for lookup, deletion and #49.
+// Named HTML references for ASCII characters. Check substrings within
+// individual names, not over the boundary between two references.
+const asciiEntities = "Tab NewLine excl quot num dollar percnt amp apos lpar rpar ast midast plus comma " +
+	"period sol colon semi lt equals gt quest commat lsqb lbrack bsol rsqb rbrack Hat lowbar UnderBar " +
+	"grave DiacriticalGrave lcub lbrace verbar vert VerticalLine rcub rbrace fjlig"
+
+func literalRun(s string) bool {
+	if utf8.RuneCountInString(s) < 4 || escapeRun.MatchString(s) {
+		return false
+	}
+	return !strings.Contains(strings.ToLower(asciiEntities), strings.ToLower(s))
+}
+
 func eligibleSpelling(value string) bool {
 	const edges = `"'\,:[]{}`
 	text := strings.TrimSpace(value)
 	if text == "" || strings.ContainsAny(text[:1], edges) || strings.ContainsAny(text[len(text)-1:], edges) ||
-		syntaxFragment.MatchString(text) {
+		syntaxFragment.MatchString(text) ||
+		!strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsDigit(r) }) {
 		return false
 	}
-	letters, digits := 0, 0
-	for _, r := range text {
-		switch {
-		case unicode.IsLetter(r):
-			letters++
-		case unicode.IsDigit(r):
-			digits++
-		}
-	}
-	if letters+digits < 4 || !strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsDigit(r) }) {
-		return false
-	}
-	word := strings.TrimFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	switch word {
+	separator := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+	switch strings.TrimFunc(text, separator) {
 	case "true", "false", "null":
 		return false
-	default:
-		return true
 	}
-}
-
-// SpellingSkeleton folds case and removes everything except letters and
-// decimal digits. It is only a possibility test, never proof of ownership.
-func SpellingSkeleton(text string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return unicode.ToLower(r)
-		}
-		return -1
-	}, text)
-}
-
-// Skeletons is the slow path when decoding exhausted its byte allowance.
-// The vault stores only keyed alias digests. Derive the common skeleton
-// from each candidate's original: case, whitespace, quoting and numeric
-// separators do not change it. PHONE also allows a domestic 0 for +82.
-func (index *SpellingIndex) Skeletons() ([]string, error) {
-	seen := make(map[string]bool)
-	var forms []string
-	for _, owner := range index.accepted.candidates {
-		if seen[owner] {
-			continue
-		}
-		seen[owner] = true
-		r, err := index.v.Resolve(index.ctx, owner)
-		if err != nil {
-			return nil, err
-		}
-		t, err := token.Parse(owner)
-		if err != nil {
-			return nil, err
-		}
-		form, ok := strictForm(t.Type(), r.Value)
-		if !ok {
-			form = r.Value
-		}
-		if t.Type() == token.KEY && !eligibleSpelling(form) {
-			continue
-		}
-		s := SpellingSkeleton(form)
-		if len([]rune(s)) >= 4 {
-			forms = append(forms, s)
-			if t.Type() == token.PHONE && strings.HasPrefix(s, "82") {
-				forms = append(forms, "0"+s[2:])
-			}
+	for run := range strings.FieldsFuncSeq(text, separator) {
+		if literalRun(run) {
+			return true
 		}
 	}
-	return forms, nil
+	return false
 }

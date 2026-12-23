@@ -50,7 +50,7 @@ func (v *Vault) digest(domain, value string) []byte {
 	return mac.Sum(nil)
 }
 
-// GetOrCreate serializes the deny check, lookup and insert across processes.
+// GetOrCreate creates originals but never registers a later spelling.
 // Existing entries retain the first spelling, label and provider.
 func (v *Vault) GetOrCreate(ctx context.Context, in Entry) (string, error) {
 	return v.claim(ctx, in, createEntry)
@@ -74,8 +74,7 @@ const (
 	registerEntry
 )
 
-// Lookup reserves both accepted spellings on a hit, but never creates an
-// entry. Like GetOrCreate it needs an immediate write transaction.
+// Lookup identifies an owner without reserving the supplied bytes.
 func (v *Vault) Lookup(ctx context.Context, kind token.Type, value string) (string, error) {
 	return v.claim(ctx, Entry{Type: kind, Value: value}, lookupEntry)
 }
@@ -100,24 +99,49 @@ func (v *Vault) claim(ctx context.Context, in Entry, mode claimMode) (string, er
 		found, e := id.lookup(ctx, tx)
 		if mode != lookupEntry && errors.Is(e, ErrUnknown) {
 			found, e = v.insert(ctx, tx, pending{Entry: in, identity: id})
-		} else if e == nil && mode == registerEntry && !eligibleSpelling(in.Value) {
-			var original bool
-			const check = `SELECT exact=? FROM entries WHERE token=?`
-			e = tx.QueryRowContext(ctx, check, id.exact.digest, found).Scan(&original)
-			if e == nil && !original {
-				return ErrUnsafeAlias
+			if e == nil {
+				e = id.reserve(ctx, tx, found)
 			}
-		}
-		if e != nil {
-			return e
+		} else if e == nil && mode != lookupEntry {
+			e = (pending{Entry: in, identity: id}).reuse(ctx, tx, found, mode)
 		}
 		handle = found
-		return id.reserve(ctx, tx, handle)
+		return e
 	})
 	if err != nil {
 		return "", err
 	}
 	return handle, nil
+}
+
+func (in pending) reuse(ctx context.Context, tx *sql.Tx, handle string, mode claimMode) error {
+	// Only a classification of the original bytes can strengthen the
+	// catalog's credential policy. Never reserve a detector's variant.
+	if mode != registerEntry && in.Type != token.KEY && in.Type != token.PW {
+		return nil
+	}
+	var original bool
+	const check = `SELECT exact=? FROM entries WHERE token=?`
+	if err := tx.QueryRowContext(ctx, check, in.exact.digest, handle).Scan(&original); err != nil {
+		return err
+	}
+	if original {
+		if mode != registerEntry {
+			return recordClass(ctx, tx, handle, in.Type)
+		}
+		return in.reserve(ctx, tx, handle)
+	}
+	if mode != registerEntry {
+		return nil
+	}
+	if !eligibleSpelling(in.Value) {
+		return ErrUnsafeAlias
+	}
+	if err := in.reserve(ctx, tx, handle); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE aliases SET explicit=1 WHERE digest=? AND token=?`, in.exact.digest, handle)
+	return err
 }
 
 type pending struct {

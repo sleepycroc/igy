@@ -23,7 +23,7 @@ func TestStrictSpellingRefusal(t *testing.T) {
 		{token.EMAIL, []string{`c"asey"@example.invalid`, `C"asey"@EXAMPLE.INVALID`}, []string{
 			`start\u0020done; call C"asey"@EXAMPLE.INVALID today`,
 		}},
-		{token.PHONE, []string{"+0.1234-5678"}, []string{
+		{token.PHONE, []string{"0.1234-5678", "0.12345678"}, []string{
 			`["%22,0.12345678,%22"]`, `50% done: %5B0.12345678%5D`,
 			`payload=%5Cu005b0.12345678%5Cu005d`, `size=10" payload=[0.12345678,"ok"]`,
 			`["0.12345678",1]`, `{"n":1,"v":"0.12345678"}`, `{"v":"0.12345678","n":1}`,
@@ -69,11 +69,11 @@ func TestStrictSpellingLayers(t *testing.T) {
 		}
 		for range corpusSize(8, 1) {
 			prefix := fmt.Sprintf("call %d then ", rng.IntN(100))
-			// A separate nested region must survive byte-for-byte. Its
-			// generated contents cannot decode to the saved spelling.
-			control := layers[rng.IntN(len(layers))](mustJSON(t, []any{"control", true, 37}))
-			got := f.sends(x, prefix+spaced+" now", control)
-			requireSent(t, []string{prefix + owner + " now", control}, got)
+			// A separate nested region now refuses even without a hit.
+			control := mustJSON(t, []any{"control", true, 37})
+			f.refuses(x, prefix+spaced+" now", control)
+			got := f.sends(x, prefix+spaced+" now", "plain control")
+			requireSent(t, []string{prefix + owner + " now", "plain control"}, got)
 			require.NotContains(t, strings.Join(got, "\n"), spaced)
 		}
 	})

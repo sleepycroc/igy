@@ -17,36 +17,7 @@ const jsonEscape = `\\(?:["\\/bfnrt]|` +
 var (
 	escape   = regexp.MustCompile(`%[[:xdigit:]]{2}|` + jsonEscape)
 	jsonOnly = regexp.MustCompile(jsonEscape)
-	percent  = regexp.MustCompile(`%[[:xdigit:]]{2}`)
 )
-
-// DecodeLayers yields one step of each interpretation, including valid
-// escapes in otherwise malformed prose. Callers that need all compositions
-// can revisit each distinct result without discarding intermediate layers.
-func DecodeLayers(text string) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		decode := func(raw string) string {
-			value, err := decodeEscape(raw)
-			if err != nil {
-				return raw
-			}
-			return value
-		}
-		backslash, triplet := strings.Contains(text, `\`), strings.Contains(text, "%")
-		if backslash && !yield(jsonOnly.ReplaceAllStringFunc(text, decode)) {
-			return
-		}
-		if triplet && !yield(percent.ReplaceAllStringFunc(text, decode)) {
-			return
-		}
-		if backslash && triplet && !yield(escape.ReplaceAllStringFunc(text, decode)) {
-			return
-		}
-		if strings.Contains(text, "+") {
-			yield(strings.ReplaceAll(text, "+", " "))
-		}
-	}
-}
 
 type sourceText struct {
 	text    string

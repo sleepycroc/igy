@@ -25,7 +25,7 @@ import (
 // order, the request is refused with nothing sent or written. A near miss
 // goes through as sent.
 func TestSpellingKeepsDocuments(t *testing.T) {
-	spellingCase(t, token.PHONE, []string{"+0.1234-5678"}, func(t *testing.T, f *fixture, x exchange, _ string) {
+	spellingCase(t, token.PHONE, []string{"0.1234-5678", "0.12345678"}, func(t *testing.T, f *fixture, x exchange, _ string) {
 		shapes := []string{
 			`{"v":"[0.123\u00345678]","v":2}` + "\n[2]", `{"v":2,"v":"[0.123\u00345678]"}` + "\n[2]",
 			`{"w":"[0.123\u00345678]"}` + "\n[2]", "payload=[S]", `Here is my JSON: {"v":S}`, `payload=["\n",S]`,
@@ -33,20 +33,26 @@ func TestSpellingKeepsDocuments(t *testing.T) {
 		near := make([]string, 0, len(shapes))
 		for _, shape := range shapes {
 			f.refuses(x, strings.ReplaceAll(shape, "S", "0.12345678"))
-			near = append(near, strings.ReplaceAll(strings.ReplaceAll(shape, "S", "0.12345679"), `\u0034`, `\u0035`))
+			control := strings.ReplaceAll(strings.ReplaceAll(shape, "S", "0.12345679"), `\u0034`, `\u0035`)
+			if strings.Contains(shape, `\u`) {
+				f.refuses(x, control)
+			} else {
+				near = append(near, control)
+			}
 		}
 		requireSent(t, near, f.sends(x, near...))
 	})
-	// Quote-edged additions are no longer eligible. A legacy reservation
-	// must not swallow the delimiters around a catalog-owned original.
-	for _, added := range []string{`"fakeMarker"`, `"fakeMarker`, `fakeMarker"`} {
-		spellingCase(t, token.KEY, []string{"fakeMarker", added}, func(t *testing.T, f *fixture, x exchange, h string) {
+	// Rejected quote-edged additions cannot affect an original.
+	spellingCase(t, token.KEY, []string{"fakeMarker"}, func(t *testing.T, f *fixture, x exchange, h string) {
+		for _, added := range []string{`"fakeMarker"`, `"fakeMarker`, `fakeMarker"`} {
+			_, err := f.v.Register(t.Context(), vault.Entry{Type: token.KEY, Value: added})
+			require.ErrorIs(t, err, vault.ErrUnsafeAlias)
 			got := f.sends(x, `payload={"v":"fakeMarker"}`, `payload={"fakeMarker":42}`)
 			requireSent(t, []string{`payload={"v":"` + h + `"}`, `payload={"` + h + `":42}`}, got)
 			near := []string{`payload={"v":"fakeMarkor"}`}
 			requireSent(t, near, f.sends(x, near...))
-		})
-	}
+		}
+	})
 }
 
 // Random added spellings in random JSON layers never reach the provider
@@ -58,7 +64,7 @@ func TestAddedSpellingNeverBreaksDocuments(t *testing.T) {
 	alphabet := []rune("ab9-.()+[]{}\\%:,")
 	cases := corpusSize(240, 24)
 	for i := range cases {
-		key := "kk" + string(alphabet[rng.IntN(len(alphabet))]) + "7" + string(alphabet[rng.IntN(len(alphabet))]) + "z"
+		key := "mock" + string(alphabet[rng.IntN(len(alphabet))]) + "7" + string(alphabet[rng.IntN(len(alphabet))]) + "z"
 		// The quoted original and eligible unquoted addition share an owner.
 		saved := []string{`"` + key + `"`, key}
 		content := randomDocument(t, rng, saved[rng.IntN(2)])
@@ -68,7 +74,7 @@ func TestAddedSpellingNeverBreaksDocuments(t *testing.T) {
 			f := setup(t)
 			var handle string
 			for _, spelling := range saved {
-				got, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.KEY, Value: spelling})
+				got, err := f.v.Register(t.Context(), vault.Entry{Type: token.KEY, Value: spelling})
 				require.NoError(t, err)
 				require.Contains(t, []string{"", got}, handle)
 				handle = got
@@ -94,13 +100,13 @@ func checkSpellingRecords(t *testing.T, rng *rand.Rand) {
 		name := []string{"form", "collision", "lines", "safe"}[i%4]
 		t.Run(fmt.Sprintf("%s-%d", name, i), func(t *testing.T) {
 			f := setup(t)
-			saved := []string{"+0.1234-5678"}
+			saved := []string{"0.1234-5678", "0.12345678"}
 			if name == "collision" || name == "safe" {
 				saved = []string{"1-202-555-0175", dotted, spaced}
 			}
 			var owner string
 			for _, value := range saved {
-				h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: value})
+				h, err := f.v.Register(t.Context(), vault.Entry{Type: token.PHONE, Value: value})
 				require.NoError(t, err)
 				require.Contains(t, []string{"", h}, owner)
 				owner = h

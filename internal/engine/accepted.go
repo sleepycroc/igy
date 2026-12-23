@@ -3,85 +3,129 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
 	"errors"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/sleepycroc/igy/internal/detect"
-	"github.com/sleepycroc/igy/internal/exitcheck"
 	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
-// ErrUnsafeSpelling means a saved spelling cannot be masked as simple text.
-var ErrUnsafeSpelling = errors.New("engine: unsafe saved spelling")
+var (
+	// ErrUnsafeSpelling refuses caller text outside the literal-only policy.
+	ErrUnsafeSpelling = errors.New("[igy] cannot safely mask a registered spelling")
+	encodedText       = regexp.MustCompile(`%[[:xdigit:]]{2}|\\u[[:xdigit:]]{4}`)
+)
 
-// A plan belongs to one request attempt. Only intact, literal string
-// contents can supply edits. A later scan of a fragment or decoded document
-// cannot authorize an edit that the original request did not authorize.
 type spellingPlan struct {
 	index *vault.SpellingIndex
 	edits map[string][]vault.Spelling
 }
 
-// ForRequest checks the original wire bytes before the proxy splits the
-// request into fields. Use CheckOutput on the serialized result before commit.
-func (e *Engine) ForRequest(ctx context.Context, wire string) (*Engine, error) {
-	scoped := *e
-	scan, err := e.v.AddedSpellings(ctx)
+// ForRequest examines caller strings before any masking or injection.
+// The raw body is used only to recognize wire Unicode escapes. The parsed
+// strings, not JSON punctuation or member order, determine literal hits.
+func (e *Engine) ForRequest(ctx context.Context, body any, wire []byte) (*Engine, error) {
+	index, err := e.v.AddedSpellings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	scoped.plan = &spellingPlan{index: scan}
-	if scan == nil {
+	scoped := *e
+	scoped.plan = &spellingPlan{index: index}
+	if index == nil {
 		return &scoped, nil
 	}
 	scoped.plan.edits = make(map[string][]vault.Spelling)
-	if err = scoped.plan.inspect(wire); err != nil {
+	if wire != nil && encodedText.Match(wire) {
+		return nil, ErrUnsafeSpelling
+	}
+	if err = scoped.plan.visit(body, wire != nil, false); err != nil {
 		return nil, err
 	}
 	return &scoped, nil
 }
 
-// CheckRequest checks the masked caller payload before adding any notices
-// or protocol fields. Avoid a second serialization without added spellings.
+// CheckRequest verifies that no literal addition survived in any caller
+// field. Do not serialize: generated escapes and separators are not data.
 func (e *Engine) CheckRequest(body any) error {
 	if e.plan.index == nil {
 		return nil
 	}
-	data, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	return e.CheckOutput(string(data))
+	return e.plan.visit(body, false, true)
 }
 
-// CheckOutput rejects residual or newly exposed spellings in caller data.
-func (e *Engine) CheckOutput(wire string) error {
-	if e.plan.index == nil {
-		return nil
+func (p *spellingPlan) visit(value any, quoted, output bool) error {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if err := p.inspect(key, quoted, output); err != nil {
+				return err
+			}
+			if err := p.visit(child, quoted, output); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if err := p.visit(child, quoted, output); err != nil {
+				return err
+			}
+		}
+	case string:
+		return p.inspect(v, quoted, output)
 	}
-	hits, err := e.plan.callerHits(wire, true)
-	if err != nil {
-		return err
+	return nil
+}
+
+func nestedRecord(s string) bool {
+	if json.Valid([]byte(s)) {
+		return true
 	}
-	if len(hits) != 0 {
+	if strings.ContainsAny(s, "\r\n") {
+		for line := range strings.SplitSeq(strings.ReplaceAll(s, "\r", "\n"), "\n") {
+			if json.Valid([]byte(line)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p *spellingPlan) inspect(text string, quoted, output bool) error {
+	if !output && (encodedText.MatchString(text) || nestedRecord(text)) {
 		return ErrUnsafeSpelling
 	}
-	return e.plan.decodedViews(wire, 0, true)
+	hits, err := p.callerHits(text)
+	if err != nil || len(hits) == 0 {
+		return err
+	}
+	if output || strings.ContainsAny(text, "\\\"%[]{}\r\n") {
+		return ErrUnsafeSpelling
+	}
+	end := 0
+	for _, h := range hits {
+		if h.Start < end || quoted && (h.Start == 0 || h.End == len(text)) ||
+			ambiguous(text, h.Start, h.End) ||
+			strings.ContainsAny(text[max(0, h.Start-1):min(len(text), h.End+1)], ":,") {
+			return ErrUnsafeSpelling
+		}
+		end = h.End
+	}
+	p.edits[text] = hits
+	return nil
 }
 
-// A handle is a boundary, not text. Never put its bytes into the window
-// matcher or join its neighbours. Keep offsets relative to the full view.
-func (p *spellingPlan) callerHits(text string, output bool) ([]vault.Spelling, error) {
+// A handle splits regions; no match can consume its bytes or bridge it.
+func (p *spellingPlan) callerHits(text string) ([]vault.Spelling, error) {
 	if !strings.Contains(text, "⟦") {
-		return p.index.Scan(text, output)
+		return p.index.Scan(text)
 	}
 	var found []vault.Spelling
 	start := 0
 	scan := func(end int) error {
-		hits, err := p.index.Scan(text[start:end], output)
+		hits, err := p.index.Scan(text[start:end])
 		if err != nil {
 			return err
 		}
@@ -106,138 +150,10 @@ func (p *spellingPlan) callerHits(text string, output bool) ([]vault.Spelling, e
 	return found, nil
 }
 
-func (p *spellingPlan) inspect(text string) error {
-	hits, err := p.callerHits(text, false)
-	if err != nil {
-		return err
-	}
-	if len(hits) == 0 {
-		return p.decodedViews(text, 0, false)
-	}
-	if json.Valid([]byte(text)) {
-		err = p.document(text, hits)
-	} else {
-		err = p.simple(text, hits)
-	}
-	if err != nil {
-		return err
-	}
-	// A literal plus can be part of a standalone credential. In the
-	// form interpretation only the hits without a plus survive.
-	allowed := len(hits)
-	for _, h := range hits {
-		if strings.Contains(text[h.Start:h.End], "+") {
-			allowed--
-		}
-	}
-	return p.decodedViews(text, allowed, false)
-}
-
-// Decode the entire source, not just the successful parse of one record.
-// JSON string escapes, URL triplets and form spaces are local rewrites:
-// this also visits string contents in repeated members, lines and fragments.
-// Every approved token is invariant under every rewrite (simple excludes
-// all introducers). Thus any additional hit, even of the same spelling,
-// must be refused. At the work limit, require evidence of a possible match.
-func (p *spellingPlan) decodedViews(text string, allowed int, output bool) error {
-	seen := map[string]bool{text: true}
-	queue := []string{text}
-	budget := 64*len(text) + 1<<16
-	for len(queue) != 0 {
-		view := queue[0]
-		queue = queue[1:]
-		if view != text {
-			hits, err := p.callerHits(view, output)
-			if err != nil {
-				return err
-			}
-			if len(hits) != allowed {
-				return ErrUnsafeSpelling
-			}
-		}
-		for next := range exitcheck.DecodeLayers(view) {
-			if !seen[next] {
-				budget -= len(next)
-				if budget < 0 {
-					seen[next] = true
-					return p.atLimit(seen)
-				}
-				seen[next] = true
-				queue = append(queue, next)
-			}
-		}
-	}
-	return nil
-}
-
-func (p *spellingPlan) document(text string, hits []vault.Spelling) error {
-	dec := newDocumentDecoder(text)
-	var raw []vault.Spelling
-	for len(hits) != 0 {
-		at := int(dec.InputOffset())
-		tok, err := dec.ReadToken()
-		if err != nil {
-			return ErrUnsafeSpelling
-		}
-		end := int(dec.InputOffset())
-		if hits[0].Start >= end {
-			continue
-		}
-		// A complete native number belongs to #49, not the string
-		// matcher. CheckOutput still requires it to have been removed.
-		if tok.Kind() == jsontext.KindNumber && hits[0].Start == end-len(tok.String()) && hits[0].End == end {
-			hits = hits[1:]
-			continue
-		}
-		if tok.Kind() != jsontext.KindString {
-			return ErrUnsafeSpelling
-		}
-		content := tok.String()
-		start := end - 1 - len(content)
-		if strings.ContainsAny(text[at:end], `\+`) {
-			return ErrUnsafeSpelling
-		}
-		var local []vault.Spelling
-		for len(hits) != 0 && hits[0].Start < end {
-			h := hits[0]
-			hits = hits[1:]
-			// Both neighbours must be content, not a delimiting quote.
-			if h.Start <= start || h.End >= end-1 {
-				return ErrUnsafeSpelling
-			}
-			raw = append(raw, h)
-			h.Start, h.End = h.Start-start, h.End-start
-			local = append(local, h)
-		}
-		if err = p.simple(content, local); err != nil {
-			return err
-		}
-	}
-	// Standalone Mask callers can supply a complete JSON body rather
-	// than walking its strings as the proxy does.
-	p.edits[text] = raw
-	return nil
-}
-
-func (p *spellingPlan) simple(text string, hits []vault.Spelling) error {
-	// Conservatively reject even unrelated escapes or record openers in
-	// this token: an inline record can start before the immediate neighbour.
-	if strings.ContainsAny(text, "\\\"%[]{}\r\n") || json.Valid([]byte(text)) {
-		return ErrUnsafeSpelling
-	}
-	end := 0
-	for _, hit := range hits {
-		if hit.Start < end || ambiguous(text, hit.Start, hit.End) ||
-			strings.ContainsAny(text[max(0, hit.Start-1):min(len(text), hit.End+1)], ":,") {
-			return ErrUnsafeSpelling
-		}
-		end = hit.End
-	}
-	p.edits[text] = hits
-	return nil
-}
-
 func (msg *message) own(hits []vault.Spelling) {
+	if len(hits) == 0 {
+		return
+	}
 	msg.owned = make(map[vault.Span]string, len(hits))
 	for _, hit := range hits {
 		msg.owned[hit.Span] = hit.Handle

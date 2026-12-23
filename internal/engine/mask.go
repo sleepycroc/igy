@@ -60,7 +60,7 @@ func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source
 	msg.encoded, msg.numbers = make(map[vault.Span]string), numbers
 	standalone := e.plan == nil
 	if standalone {
-		e, err = e.ForRequest(ctx, text)
+		e, err = e.ForRequest(ctx, text, nil)
 		if err != nil {
 			return Result{}, fmt.Errorf("scan saved spellings: %w", err)
 		}
@@ -91,13 +91,8 @@ func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source
 	}
 	parts = append(parts, text[offset:])
 	masked := strings.Join(parts, "")
-	// Another accepted spelling may only change the contents of JSON
-	// strings; the catalog's own masking stays as it was.
-	if len(msg.owned) != 0 && !keepsDocuments(text, masked) {
-		return Result{}, ErrSpellingBreaksDocument
-	}
 	if standalone {
-		if err = e.CheckOutput(masked); err != nil {
+		if err = e.CheckRequest(masked); err != nil {
 			return Result{}, err
 		}
 	}
@@ -118,7 +113,7 @@ func (e *Engine) Detects(ctx context.Context, texts []string) (bool, error) {
 		scoped.text, scoped.encoded = text, make(map[vault.Span]string)
 		engine := e
 		if e.plan == nil {
-			engine, err = e.ForRequest(ctx, text)
+			engine, err = e.ForRequest(ctx, text, nil)
 			if err != nil {
 				return false, err
 			}

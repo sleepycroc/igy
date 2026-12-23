@@ -16,11 +16,11 @@ import (
 func TestSpellingOutsideHandles(t *testing.T) {
 	f := setup(t)
 	entry := vault.Entry{Type: token.KEY, Value: `"zeta"`, Label: "zeta"}
-	owner, err := f.v.GetOrCreate(t.Context(), entry)
+	owner, err := f.v.Register(t.Context(), entry)
 	require.NoError(t, err)
 	require.Contains(t, owner, "zeta_")
 	entry.Value = "zeta"
-	second, err := f.v.GetOrCreate(t.Context(), entry)
+	second, err := f.v.Register(t.Context(), entry)
 	require.NoError(t, err)
 	require.Equal(t, owner, second)
 	x := exchange{path: resp, mode: "restore", reply: `{}`}
@@ -35,7 +35,7 @@ func TestSpellingOutsideInjectedText(t *testing.T) {
 		t.Run(word, func(t *testing.T) {
 			f := setup(t)
 			for _, value := range []string{`"` + word + `"`, word} {
-				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.KEY, Value: value})
+				_, err := f.v.Register(t.Context(), vault.Entry{Type: token.KEY, Value: value})
 				require.NoError(t, err)
 			}
 			for _, body := range []string{
@@ -52,9 +52,8 @@ func TestSpellingOutsideInjectedText(t *testing.T) {
 	}
 }
 
-// R10-3: original, normalized and digits-only windows cannot consume
-// an added-spelling budget. The empty vault is covered by the first row.
-func TestNoAddedSpellingNoDecodeBudget(t *testing.T) {
+// R10-3: originals and automatic digit lookups never enable the gate.
+func TestNoAddedSpellingAllowsDeepEncoding(t *testing.T) {
 	text := "sample %" + strings.Repeat("25", 400) + "41"
 	cfg := wireConfig(t)
 	for _, values := range [][][2]string{

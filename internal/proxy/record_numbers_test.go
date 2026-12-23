@@ -194,7 +194,7 @@ func toolResult(t *testing.T, path, output string) string {
 // a record the strict decoder rejects (an unpaired surrogate escape), still
 // refuses the record its bare handle would break, with nothing written.
 func TestShadowedSavedNumberRefusesRecord(t *testing.T) {
-	spellingCase(t, token.PHONE, []string{"+0.1234-5678"}, func(_ *testing.T, f *fixture, x exchange, _ string) {
+	spellingCase(t, token.PHONE, []string{"0.1234-5678", "0.12345678"}, func(_ *testing.T, f *fixture, x exchange, _ string) {
 		f.refuses(x, `{"n":"[0.12345678]","n":2,"x":"\ud800"}`+"\n[2]")
 	})
 }

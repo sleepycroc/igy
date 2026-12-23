@@ -40,7 +40,7 @@ func TestAddSimpleSpellingKeepsOwner(t *testing.T) {
 	initialize(t)
 	for _, pair := range [][3]string{
 		{"PHONE", "1-202-555-0175", "1.202.555.0175"},
-		{"KEY", `"a.b-c1"`, "a.b-c1"},
+		{"KEY", `"a.beta-c1"`, "a.beta-c1"},
 		{"KEY", `"가나다라"`, "가나다라"},
 	} {
 		first := success(t, pair[1], "add", "--type", pair[0])

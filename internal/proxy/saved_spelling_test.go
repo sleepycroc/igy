@@ -3,7 +3,10 @@ package proxy_test
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/sleepycroc/igy/internal/token"
+	"github.com/sleepycroc/igy/internal/vault"
 )
 
 // An added spelling with a separator is masked in ordinary string content;
@@ -28,12 +31,14 @@ func TestDigitsOnlySpellingAsOnMain(t *testing.T) {
 		`{"v":"[12025\u003550175]","v":2}` + "\n[2]", `{"v":2,"v":"[12025\u003550175]"}` + "\n[2]",
 		"[12025550175]\n[2]", "[12025550175]\n[igy] hello",
 	}
-	for _, saved := range [][]string{{"1-202-555-0175"}, {"1-202-555-0175", "12025550175"}} {
-		spellingCase(t, token.PHONE, saved, func(t *testing.T, f *fixture, x exchange, h string) {
+	spellingCase(t, token.PHONE, []string{"1-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, h string) {
+		for range 2 {
 			got := f.sends(x, append([]string{`[12025550175,"12025550175"]`}, kept...)...)
 			requireSent(t, append([]string{`["` + h + `","12025550175"]`}, kept...), got)
-		})
-	}
+			_, err := f.v.Register(t.Context(), vault.Entry{Type: token.PHONE, Value: "12025550175"})
+			require.ErrorIs(t, err, vault.ErrUnsafeAlias)
+		}
+	})
 	spellingCase(t, token.PHONE, []string{"+01-202-555-0175"}, func(t *testing.T, f *fixture, x exchange, _ string) {
 		requireSent(t, []string{"call 012025550175 today"}, f.sends(x, "call 012025550175 today"))
 	})
