@@ -81,14 +81,16 @@ type spellingScan struct {
 // Bind matches to occurrences, not strings. The same bytes can be a
 // complete value in one member and the tail of a newline escape in another.
 func (s *spellingScan) layer(text string, raw func(int) int) {
-	units := exitcheck.JSONEscapeUnits(text)
-	hits := s.discover(s.opts)
+	var hits []detect.Finding
 	if raw != nil {
 		// Decoded views only supply spellings of registered values.
 		opts := s.opts
 		opts.RegisteredOnly = true
 		hits = s.detect(text, opts)
+	} else {
+		hits = s.discover(s.opts)
 	}
+	bounds := spellingBounds(text, hits)
 	for _, hit := range hits {
 		if !hit.Registered {
 			if raw == nil {
@@ -101,7 +103,7 @@ func (s *spellingScan) layer(text string, raw func(int) int) {
 		if alias {
 			value = original
 		}
-		if !fitEscapes(&hit, units, raw != nil || alias) {
+		if !bounds.fit(&hit, raw != nil || alias) {
 			continue
 		}
 		if raw != nil {
@@ -122,17 +124,40 @@ func (s *spellingScan) layer(text string, raw func(int) int) {
 	}
 }
 
-// An encoded spelling cut by an escape unit is not that value, so reject
-// it. A complete literal is always masked; widen it over any escape unit
-// it cuts so JSON input stays valid.
-func fitEscapes(hit *detect.Finding, units map[int]exitcheck.EscapeUnit, encoded bool) bool {
-	first, cutStart := units[hit.Start]
-	last, cutEnd := units[hit.End]
+type boundaries struct {
+	units    map[int]exitcheck.EscapeUnit
+	literals map[vault.Span]bool
+}
+
+// In ordinary text, a detector can independently delimit a literal. A
+// path separator is not part of it just because the next letter could
+// complete a JSON escape. Actual JSON must still use whole escape units.
+func spellingBounds(text string, hits []detect.Finding) boundaries {
+	b := boundaries{units: exitcheck.JSONEscapeUnits(text)}
+	if len(b.units) != 0 && !json.Valid([]byte(text)) {
+		b.literals = make(map[vault.Span]bool)
+		for _, f := range hits {
+			if !f.Registered {
+				b.literals[vault.Span{Start: f.Start, End: f.End}] = true
+			}
+		}
+	}
+	return b
+}
+
+// Reject partial encoded spellings. For ambiguous saved literals, widen
+// the replacement to avoid breaking a serialized string.
+func (b boundaries) fit(hit *detect.Finding, encoded bool) bool {
+	first, cutStart := b.units[hit.Start]
+	last, cutEnd := b.units[hit.End]
 	if !cutStart && !cutEnd {
 		return true
 	}
 	if encoded {
 		return false
+	}
+	if b.literals[vault.Span{Start: hit.Start, End: hit.End}] {
+		return true
 	}
 	if cutStart {
 		hit.Start = first.Start

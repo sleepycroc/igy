@@ -1,0 +1,40 @@
+//go:build darwin || linux
+
+package wrap
+
+import (
+	"bytes"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sleepycroc/igy/internal/exitcheck"
+	"github.com/sleepycroc/igy/internal/token"
+)
+
+func TestFirstDetectionPreservesPasteBoundaries(t *testing.T) {
+	r, _ := runnerFixture(t)
+	var child bytes.Buffer
+	s := inputStream{runner: r, dest: &child}
+	s.requested.Store(true)
+	const text = `C:\Users\x\fake7@example.invalid\docs | /srv/010-1234-5678/file | "quoted@example.org" | '4111-1111-1111-1111' | [900101-1234567]`
+	require.NoError(t, s.write(t.Context(), []byte(pasteStart+text+pasteEnd)))
+	got := child.String()
+	spans := token.Scan(got)
+	require.Len(t, spans, 5)
+	handles := make([]any, len(spans))
+	for i, span := range spans {
+		require.NoError(t, span.Err)
+		handles[i] = got[span.Start:span.End]
+	}
+	const format = `C:\Users\x\%s\docs | /srv/%s/file | "%s" | '%s' | [%s]`
+	require.Equal(t, pasteStart+fmt.Sprintf(format, handles...)+pasteEnd, got)
+	restored, err := r.Engine.Restore(t.Context(), "", exitcheck.Command{}, got)
+	require.NoError(t, err)
+	require.Nil(t, restored.Block)
+	require.Equal(t, pasteStart+text+pasteEnd, restored.Text)
+	child.Reset()
+	require.NoError(t, s.write(t.Context(), []byte(pasteStart+text+pasteEnd)))
+	require.Equal(t, got, child.String(), "saved-value replay")
+}
