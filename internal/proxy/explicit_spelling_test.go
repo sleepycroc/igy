@@ -25,6 +25,7 @@ func TestExplicitSpellingGate(t *testing.T) {
 		{"unicode", `unrelated \u0041`},
 		{"nested", `{"v":"hello"}`},
 		{"lines", "true\n[2]"},
+		{"form", "call+1+202+555+0175+today"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
@@ -32,9 +33,19 @@ func TestExplicitSpellingGate(t *testing.T) {
 				_, err := f.v.Register(t.Context(), vault.Entry{Type: token.PHONE, Value: value})
 				require.NoError(t, err)
 			}
+			if tc.name == "form" {
+				_, err := f.v.Register(t.Context(), vault.Entry{Type: token.PHONE, Value: "1 202 555 0175"})
+				require.NoError(t, err)
+			}
 			f.refuses(exchange{path: resp, mode: "restore"}, "first@example.invalid", tc.text)
 		})
 	}
+}
+
+func TestExplicitSpellingFormSpace(t *testing.T) {
+	spellingCase(t, token.NAME, []string{"Alpha   Test", "Alpha Test"}, func(_ *testing.T, f *fixture, x exchange, _ string) {
+		f.refuses(x, "call+Alpha+Test+today")
+	})
 }
 
 func TestExplicitSpellingMemberOrder(t *testing.T) {

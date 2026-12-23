@@ -16,7 +16,8 @@ import (
 var (
 	// ErrUnsafeSpelling refuses caller text outside the literal-only policy.
 	ErrUnsafeSpelling = errors.New("[igy] cannot safely mask a registered spelling")
-	encodedText       = regexp.MustCompile(`%[[:xdigit:]]{2}|\\u[[:xdigit:]]{4}`)
+	encodedText       = regexp.MustCompile(`\+|%[[:xdigit:]]{2}|\\u[[:xdigit:]]{4}`)
+	wireUnicode       = regexp.MustCompile(`\\u[[:xdigit:]]{4}`)
 )
 
 type spellingPlan struct {
@@ -38,7 +39,7 @@ func (e *Engine) ForRequest(ctx context.Context, body any, wire []byte) (*Engine
 		return &scoped, nil
 	}
 	scoped.plan.edits = make(map[string][]vault.Spelling)
-	if wire != nil && encodedText.Match(wire) {
+	if wireUnicode.Match(wire) {
 		return nil, ErrUnsafeSpelling
 	}
 	if err = scoped.plan.visit(body, wire != nil, false); err != nil {
@@ -94,6 +95,8 @@ func nestedRecord(s string) bool {
 }
 
 func (p *spellingPlan) inspect(text string, quoted, output bool) error {
+	// A form can encode all its spaces as '+' with no percent triplet.
+	// Treat it as ambiguous rather than constructing a decoded view.
 	if !output && (encodedText.MatchString(text) || nestedRecord(text)) {
 		return ErrUnsafeSpelling
 	}
