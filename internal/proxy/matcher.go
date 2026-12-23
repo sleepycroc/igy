@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"strings"
 	"unicode/utf8"
 
 	"github.com/sleepycroc/igy/internal/detect"
@@ -56,8 +57,8 @@ func newMatcher(values []detect.Registered) *matcher {
 }
 
 type escapedMatch struct {
-	value      string
-	start, end int
+	value             string
+	start, end, depth int
 }
 
 // Each escape layer must be valid JSON string content, so a match never
@@ -77,7 +78,36 @@ func (m *matcher) find(text string, raw bool) ([]escapedMatch, error) {
 			return nil, errWire
 		}
 	}
-	return hits, nil
+	if raw || len(hits) == 0 {
+		return hits, nil
+	}
+	// Text outside serialized strings has identity offsets. Inside them
+	// bind the trie candidates to the characters of each enclosing layer
+	// before resolving overlaps or handing any span to the splicer.
+	if strings.Contains(text, `"`) {
+		if err := (sourceLayer{text: text}).bind(hits, &d.budget); err != nil {
+			return nil, err
+		}
+	}
+	return distinctOccurrences(hits), nil
+}
+
+// Use the first complete spelling at the shallowest matching depth.
+// At equal depth the first walk includes the entire initial unit, even
+// if its last hex digit could also begin the value. Decoding further
+// must not reinterpret a preceding path separator as value data.
+func distinctOccurrences(hits []escapedMatch) []escapedMatch {
+	out := hits[:0]
+	for _, hit := range hits {
+		if n := len(out); n > 0 && out[n-1].end == hit.end && out[n-1].value == hit.value {
+			if hit.depth < out[n-1].depth {
+				out[n-1] = hit
+			}
+		} else {
+			out = append(out, hit)
+		}
+	}
+	return out
 }
 
 // Layer 0 is the raw text, which the engine scans itself. A deeper layer
@@ -87,7 +117,9 @@ func (m *matcher) from(d *units, start int, raw bool, hits []escapedMatch) []esc
 		for depth := 0; ; depth++ {
 			value, end, backslash := m.walk(d, depth, start, collapse)
 			if value != "" && (raw && depth == 0 || depth > 0 && d.text[start:end] != value) {
-				hits = append(hits, escapedMatch{value, ambiguousStart(d.text, start, depth), end})
+				// Decoding depth describes the matched bytes, not the
+				// preceding path separator or escape unit.
+				hits = append(hits, escapedMatch{value, start, end, depth})
 			}
 			if !backslash {
 				break
@@ -95,16 +127,6 @@ func (m *matcher) from(d *units, start int, raw bool, hits []escapedMatch) []esc
 		}
 	}
 	return hits
-}
-
-// An odd backslash run before the match would escape the handle's first
-// byte on some layer. That backslash is ambiguous, so mask it with the value.
-func ambiguousStart(text string, start, depth int) int {
-	run := 0
-	for run < start && text[start-run-1] == '\\' {
-		run++
-	}
-	return start - run%(1<<min(depth, 30))
 }
 
 // The longest value along the walk, and whether a backslash was read.

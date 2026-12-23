@@ -78,18 +78,22 @@ type spellingScan struct {
 	message
 }
 
+func (s *spellingScan) layerHits(text string, decoded bool) []detect.Finding {
+	if !decoded {
+		return s.discover(s.opts)
+	}
+	// Decoded views only supply spellings of registered values.
+	opts := s.opts
+	opts.RegisteredOnly = true
+	return s.detect(text, opts)
+}
+
 // Bind matches to occurrences, not strings. The same bytes can be a
 // complete value in one member and the tail of a newline escape in another.
 func (s *spellingScan) layer(text string, raw func(int) int) {
 	units := exitcheck.JSONEscapeUnits(text)
-	hits := s.discover(s.opts)
-	if raw != nil {
-		// Decoded views only supply spellings of registered values.
-		opts := s.opts
-		opts.RegisteredOnly = true
-		hits = s.detect(text, opts)
-	}
-	for _, hit := range hits {
+	literals := serializedEscapes(text, units)
+	for _, hit := range s.layerHits(text, raw != nil) {
 		if !hit.Registered {
 			if raw == nil {
 				s.found = append(s.found, hit)
@@ -101,7 +105,7 @@ func (s *spellingScan) layer(text string, raw func(int) int) {
 		if alias {
 			value = original
 		}
-		if !fitEscapes(&hit, units, raw != nil || alias) {
+		if !fitEscapes(&hit, units, literals, raw != nil || alias) {
 			continue
 		}
 		if raw != nil {
@@ -122,10 +126,41 @@ func (s *spellingScan) layer(text string, raw func(int) int) {
 	}
 }
 
-// An encoded spelling cut by an escape unit is not that value, so reject
-// it. A complete literal is always masked; widen it over any escape unit
-// it cuts so JSON input stays valid.
-func fitEscapes(hit *detect.Finding, units map[int]exitcheck.EscapeUnit, encoded bool) bool {
+// serializedEscapes selects the JSONEscapeUnits inside a serialized
+// document or the JSON strings embedded in a log, not ordinary paths.
+func serializedEscapes(text string, units map[int]exitcheck.EscapeUnit) map[int]exitcheck.EscapeUnit {
+	if len(units) == 0 || json.Valid([]byte(text)) {
+		return units
+	}
+	protected := make(map[int]exitcheck.EscapeUnit)
+	start := -1
+	for i, r := range text {
+		if r != '"' {
+			continue
+		}
+		if _, escaped := units[i]; escaped {
+			continue
+		}
+		if start >= 0 && json.Valid([]byte(text[start:i+1])) {
+			for j := start; j < i; j++ {
+				if unit, ok := units[j]; ok {
+					protected[j] = unit
+				}
+			}
+		}
+		start = -1
+		before := strings.TrimRight(text[:i], " \t\r\n")
+		if len(before) != 0 && strings.ContainsAny(before[len(before)-1:], `:[{,`) {
+			start = i
+		}
+	}
+	return protected
+}
+
+// An ordinary path component starts immediately after the separator and
+// covers the entire apparent escape tail. A match inside the hex digits
+// of a Unicode escape is not a path component. Keep such units intact.
+func fitEscapes(hit *detect.Finding, units, literals map[int]exitcheck.EscapeUnit, encoded bool) bool {
 	first, cutStart := units[hit.Start]
 	last, cutEnd := units[hit.End]
 	if !cutStart && !cutEnd {
@@ -135,7 +170,10 @@ func fitEscapes(hit *detect.Finding, units map[int]exitcheck.EscapeUnit, encoded
 		return false
 	}
 	if cutStart {
-		hit.Start = first.Start
+		_, serialized := literals[hit.Start]
+		if serialized || hit.Start != first.Start+1 || hit.End < first.End {
+			hit.Start = first.Start
+		}
 	}
 	if cutEnd {
 		hit.End = last.End

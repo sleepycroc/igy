@@ -18,6 +18,17 @@ func TestGStoredSpelling(t *testing.T) {
 	}
 }
 
+func TestDirectMaskCoversEarlierLiteralOfDetectedAlias(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	h, err := f.v.GetOrCreate(ctx, vault.Entry{Type: token.EMAIL, Value: "user@example.org"})
+	require.NoError(t, err)
+	got, err := f.e.Mask(ctx, "hook", engine.ToolOutput, "see ...USER@example.org; use USER@example.org")
+	require.NoError(t, err)
+	require.Equal(t, "see ..."+h+"; use "+h, got.Text)
+	require.Len(t, got.Notices, 1)
+}
+
 func TestStoredIndicatorBeforeRegistration(t *testing.T) {
 	f := setup(t)
 	const address = "prefix+demoSecret@example.invalid"

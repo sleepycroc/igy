@@ -1,5 +1,9 @@
 # Interactive input in `igy run`
 
+For saved values, rely on masking only in the exact stored spelling.
+`igy add` and `igy import` refuse alternate spellings of the same entry
+until broader support lands (#54).
+
 Bracketed paste is the primary signal. The wrapper owns mode 2004 on the
 outer terminal. The assistant's mode requests determine whether it gets
 paste markers around the masked text.

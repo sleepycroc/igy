@@ -132,8 +132,7 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 	}
 	for range maskAttempts {
 		v := x.handler.vault.Staged()
-		attempt := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
-		masked, maskErr := attempt.request(ctx, r.Header, data)
+		attempt, masked, maskErr := x.maskRequest(ctx, v, r.Header, data)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -148,6 +147,25 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 }
 
 const maskAttempts = 3
+
+// Discovery already produces a complete, private rendering. Revisit the
+// original bytes only when it added a registration that could change an
+// earlier field. Notices and touches alone cannot change any match.
+func (x *exchange) maskRequest(ctx context.Context, v *vault.Vault, header http.Header, data []byte) (
+	*exchange, []byte, error,
+) {
+	scan := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
+	masked, err := scan.request(ctx, header, data)
+	if err != nil || v.StagedRevision() == 0 {
+		return scan, masked, err
+	}
+	v.ResetStagedNotices()
+	// The first escaped field may have built its matcher before discovery
+	// found an original. Rebuild it from the completed stage on demand.
+	render := &exchange{handler: x.handler, vault: v, engine: scan.engine, path: x.path}
+	masked, err = render.request(ctx, header, data)
+	return render, masked, err
+}
 
 func (x *exchange) known() bool {
 	return x.path == messages || x.path == chat || x.path == responses

@@ -10,7 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/sleepycroc/igy/internal/engine"
 )
@@ -19,6 +21,8 @@ import (
 type (
 	Options struct {
 		Engine          *engine.Engine
+		reserve         func(string) error
+		Since           time.Time
 		Home            string
 		Offline, Backup bool
 	}
@@ -37,7 +41,10 @@ type (
 		mask            func(context.Context, string) (string, error)
 		offline, backup bool
 	}
-	target struct{ path, id, label string }
+	target struct {
+		info            os.FileInfo
+		path, id, label string
+	}
 )
 
 // Scrub accepts an absolute transcript path, a session ID, or an empty selector
@@ -54,28 +61,58 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 	if err != nil {
 		return r, safeFailure(err)
 	}
+	var histories []string
+	if harness == "codex" {
+		if filepath.IsAbs(selector) || !o.Since.IsZero() {
+			for _, s := range sessions {
+				histories = append(histories, s.id)
+			}
+		} else {
+			histories = []string{selector}
+		}
+	}
+	// Resolve the entire selection before publishing any rewrite. Both
+	// passes use the same files, size limits and database selectors.
+	err = o.Engine.Prepare(ctx, func(discover func(string) error) error {
+		scan := o
+		scan.reserve = discover
+		var scanErr error
+		r, scanErr = scan.walk(ctx, sessions, histories)
+		return scanErr
+	})
+	if err != nil {
+		return r, safeFailure(err)
+	}
+	result, err := o.walk(ctx, sessions, histories)
+	// A transient failure during discovery can leave an earlier field
+	// unprotected even if the store becomes readable during rendering.
+	for _, failure := range r.Unscrubbed {
+		if !slices.Contains(result.Unscrubbed, failure) {
+			result.Unscrubbed = append(result.Unscrubbed, failure)
+		}
+	}
+	return result, err
+}
+
+func (o Options) walk(ctx context.Context, sessions []target, histories []string) (Report, error) {
+	var r Report
 	index := make(map[string][]int64)
 	for _, s := range sessions {
-		j := o.replay()
-		if err = j.jsonl(ctx, s, &r); err != nil {
+		if err := o.replay().jsonl(ctx, s, &r); err != nil {
 			r.failure(s.label, err)
 			continue
 		}
-		if o.Offline && harness == "codex" {
-			positions, e := lineStarts(s.path)
-			if e != nil {
-				r.failure(s.label, e)
+		if o.reserve == nil && o.Offline && len(histories) != 0 {
+			positions, err := lineStarts(s.path)
+			if err != nil {
+				r.failure(s.label, err)
 			} else {
 				index[s.id] = positions
 			}
 		}
 	}
-	if harness == "codex" {
-		id := selector
-		if filepath.IsAbs(id) {
-			id = sessions[0].id
-		}
-		if err = o.history(ctx, id, index, &r); err != nil {
+	for _, id := range histories {
+		if err := o.history(ctx, id, index, &r); err != nil {
 			return r, safeFailure(err)
 		}
 	}
@@ -84,10 +121,15 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 
 // A disk replay must not claim a notice intended for a subsequent interactive turn.
 func (o Options) replay() job {
-	return job{offline: o.Offline, backup: o.Backup, mask: func(ctx context.Context, s string) (string, error) {
-		v, err := o.Engine.Mask(ctx, "", engine.ModelBound, s)
+	j := job{offline: o.Offline, backup: o.Backup}
+	j.mask = func(ctx context.Context, s string) (string, error) {
+		if o.reserve != nil {
+			return s, o.reserve(s)
+		}
+		v, err := o.Engine.MaskOutside(ctx, "", engine.ModelBound, s, nil)
 		return v.Text, err
-	}}
+	}
+	return j
 }
 
 func (o Options) discover(h, selector string) ([]target, error) {
@@ -100,7 +142,10 @@ func (o Options) discover(h, selector string) ([]target, error) {
 	default:
 		return nil, ErrTarget
 	}
-	root := filepath.Join(o.Home, sub)
+	return o.selectFiles(h, filepath.Join(o.Home, sub), selector)
+}
+
+func (o Options) selectFiles(h, root, selector string) ([]target, error) {
 	// Hooks can return the physical path (e.g. /private/var on macOS) while
 	// the configured home uses a symlinked parent. Compare the same namespace.
 	if filepath.IsAbs(selector) {
@@ -121,7 +166,13 @@ func (o Options) discover(h, selector string) ([]target, error) {
 		}
 		id, ok := sessionID(h, d.Name())
 		if ok && (selector == "" || selector == id || selector == path) {
-			found = append(found, target{path: path, id: id, label: storeLabel(h+" transcript", id)})
+			info, statErr := d.Info()
+			if statErr != nil {
+				return statErr
+			}
+			if !info.ModTime().Before(o.Since) {
+				found = append(found, target{info: info, path: path, id: id, label: storeLabel(h+" transcript", id)})
+			}
 		}
 		return nil
 	})

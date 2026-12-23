@@ -53,6 +53,15 @@ func (j job) jsonl(ctx context.Context, s target, r *Report) (err error) {
 		return errFile
 	}
 	w.info = current
+	// Do not keep a descriptor open per session between passes. Live
+	// appenders may extend the file, never replace or truncate it.
+	if s.info != nil {
+		if !os.SameFile(s.info, current) || current.Size() < s.info.Size() ||
+			j.offline && (current.Size() != s.info.Size() || !current.ModTime().Equal(s.info.ModTime())) {
+			return errFile
+		}
+		w.info = s.info
+	}
 	return w.scan(ctx, j, r)
 }
 

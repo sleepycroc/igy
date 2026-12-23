@@ -73,7 +73,7 @@ func (o Options) database(ctx context.Context, s target, index map[string][]int6
 		}
 	}()
 	changes, err := o.storeChanges(ctx, tx, s, index, r)
-	if err != nil {
+	if err != nil || o.reserve != nil {
 		return err
 	}
 	if len(changes) > 0 && o.Backup {

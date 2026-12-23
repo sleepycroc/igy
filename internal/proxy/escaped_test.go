@@ -77,10 +77,10 @@ func TestEscapedValueAfterBackslash(t *testing.T) {
 				h := quotedPassword(t, f)
 				if path == "/unknown" {
 					sent, _ := f.post(exchange{path: path, body: fmt.Sprintf(`{"text":%q}`, `folder:\`+spelling), reply: `{}`})
-					require.JSONEq(t, fmt.Sprintf(`{"text":%q}`, "folder:"+h), sent)
+					require.JSONEq(t, fmt.Sprintf(`{"text":%q}`, `folder:\`+h), sent)
 					return
 				}
-				require.Equal(t, "folder:"+h, forwarded(t, f, path, `folder:\`+spelling))
+				require.Equal(t, `folder:\`+h, forwarded(t, f, path, `folder:\`+spelling))
 			})
 		}
 	}

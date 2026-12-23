@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -36,8 +37,12 @@ func newAddCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			handle, err := v.GetOrCreate(cmd.Context(), entry)
+			staged := v.Staged()
+			handle, err := register(cmd.Context(), staged, entry)
 			if err != nil {
+				return fmt.Errorf("add value: %w", err)
+			}
+			if err = staged.Commit(cmd.Context()); err != nil {
 				return fmt.Errorf("add value: %w", err)
 			}
 			if cmd.Flags().Changed("label") {
@@ -52,6 +57,28 @@ func newAddCommand() *cobra.Command {
 	cmd.Flags().StringVar(&kind, "type", "", "KEY, PW, PHONE, EMAIL, RRN, CARD or NAME (default: detect)")
 	cmd.Flags().StringVar(&label, "label", "", "Public label (never put a secret here)")
 	return cmd
+}
+
+var errAlternate = errors.New("alternate spellings are not supported yet; only the stored spelling is masked")
+
+// GetOrCreate can reserve an alias even on a hit. Explicit registrations
+// must discard the whole stage if the token restores different bytes.
+func register(ctx context.Context, staged *vault.Vault, entry vault.Entry) (string, error) {
+	handle, err := staged.GetOrCreate(ctx, entry)
+	if err != nil {
+		return "", err
+	}
+	stored, err := staged.Resolve(ctx, handle)
+	if err != nil {
+		return "", err
+	}
+	if stored.Status != vault.Live {
+		return "", vault.ErrConflict
+	}
+	if stored.Value != entry.Value {
+		return handle, fmt.Errorf("[igy] %s: %w", handle, errAlternate)
+	}
+	return handle, nil
 }
 
 var errAmbiguous = errors.New("cannot infer a single value type; specify --type")

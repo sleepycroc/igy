@@ -33,10 +33,62 @@ type message struct {
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
 func (e *Engine) Mask(ctx context.Context, session Session, source Source, text string) (Result, error) {
-	return e.MaskOutside(ctx, session, source, text, nil)
+	results, err := e.MaskBatch(ctx, session, source, []string{text})
+	if err != nil {
+		return Result{}, err
+	}
+	return results[0], nil
 }
 
-// MaskOutside is Mask where no detector for new values ever sees the bytes
+// MaskBatch resolves every operand before rendering any of them. Each
+// operand keeps its own boundaries, credential context and notice order.
+func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, texts []string) ([]Result, error) {
+	if source != UserInput && source != ToolOutput && source != ModelBound {
+		return nil, ErrSource
+	}
+	err := e.Prepare(ctx, func(discover func(string) error) error {
+		for _, text := range texts {
+			if err := discover(text); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	results := make([]Result, len(texts))
+	for i, text := range texts {
+		results[i], err = e.MaskOutside(ctx, session, source, text, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return results, nil
+}
+
+// Prepare commits discoveries before the normal saved-value matcher runs.
+// A file can stream its first pass without retaining the entire transcript.
+// No user timestamps or session notices are claimed during discovery.
+func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) error {
+	for range 3 {
+		v := e.v.Staged()
+		scan := e.With(v)
+		err := visit(func(text string) error {
+			_, maskErr := scan.MaskOutside(ctx, "", ModelBound, text, nil)
+			return maskErr
+		})
+		if err != nil {
+			return err
+		}
+		if err = v.Commit(ctx); !errors.Is(err, vault.ErrConflict) {
+			return err
+		}
+	}
+	return vault.ErrConflict
+}
+
+// MaskOutside masks one field of a unit. No detector for new values ever sees the bytes
 // of the numbers spans (the number tokens of a JSON document): saved values
 // still match there.
 func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source, text string,
@@ -110,7 +162,7 @@ func normalize(kind detect.Kind, value string) string {
 	return norm
 }
 
-func (e *Engine) catalog(ctx context.Context) (message, error) {
+func (e *Engine) loadCatalog(ctx context.Context) (message, error) {
 	list, err := e.v.List(ctx)
 	if err != nil {
 		return message{}, err
@@ -135,7 +187,6 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 		if classErr != nil {
 			return message{}, classErr
 		}
-		msg.saved[r.Value] = detect.Kind(effective)
 		ignored, ignoreErr := e.v.Ignored(ctx, effective, r.Value)
 		if ignoreErr != nil {
 			return message{}, ignoreErr
@@ -148,6 +199,7 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 			return message{}, normErr
 		}
 		kind := detect.Kind(m.Type)
+		msg.saved[r.Value] = detect.Kind(effective)
 		msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: norm})
 		if norm != r.Value {
 			msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: r.Value})
@@ -184,7 +236,7 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose
 	}
-	handle, err := e.v.GetOrCreate(ctx, entry)
+	handle, err := e.v.MaskOwner(ctx, entry)
 	if errors.Is(err, vault.ErrDenied) {
 		return DeletedMarker, deletedNotice, nil
 	}

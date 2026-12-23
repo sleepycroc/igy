@@ -2,7 +2,7 @@
 
 `igy` is an open-source Go CLI that keeps your own secrets (API keys, passwords) and personal data (email, phone, Korean RRN, card numbers, registered names) out of what AI coding assistants (Claude Code, Codex, omo) send to model providers and store in transcripts.
 
-Saved values become placeholder tokens such as `⟦KEY:openai_test_7f3aQ⟧`. A token is resolved back to the real value only for local execution where policy allows, with visible `[igy]` notices. Saved secret values are encrypted locally in a SQLite vault (`$IGY_HOME/vault.db`), while vault metadata is stored in clear text, and setup backups (`$IGY_HOME/<harness>.igy-backup.json`) and hook receipts (`$IGY_HOME/hooks/`) are stored as separate local files. There is no hosted service or account (only a local proxy process).
+Saved values in their exact stored spelling become placeholder tokens such as `⟦KEY:openai_test_7f3aQ⟧`. A token is resolved back to the real value only for local execution where policy allows, with visible `[igy]` notices. Saved secret values are encrypted locally in a SQLite vault (`$IGY_HOME/vault.db`), while vault metadata is stored in clear text, and setup backups (`$IGY_HOME/<harness>.igy-backup.json`) and hook receipts (`$IGY_HOME/hooks/`) are stored as separate local files. There is no hosted service or account (only a local proxy process).
 
 ## Install and build
 
@@ -77,6 +77,12 @@ Other commands:
 - `igy recover` — replace the master key using the recovery key
 - `igy setup --harness <name> --dry-run` / `--remove` — preview or revert harness integration
 
+### Which spelling is protected?
+
+`igy` masks each saved value in the **exact spelling you saved**. Repeating that spelling returns the same token. If a different spelling resolves to that token after normalization, `igy add` and `igy import` refuse it without changing the vault. For example, after saving `1-202-555-0175` as `PHONE`, adding `12025550175` fails. Do not send the refused spelling: it can reach the provider unchanged. [Issue #54](https://github.com/sleepycroc/igy/issues/54) tracks broader support.
+
+`.env` import checks the decoded values, including conflicts between lines in the same file. If any registration is refused, the error identifies the affected lines and existing tokens (or the earlier conflicting line), and **nothing in the file is imported**. Keep each line under 1 MiB. A read error or an overlong line stops scanning and is reported after any earlier refusals.
+
 ## Configuration and policy
 
 `igy` reads `$IGY_HOME/config.toml` (default: `<user config dir>/igy/config.toml`). An invalid config is rejected and never widens permissions.
@@ -103,7 +109,7 @@ Default restore policy:
 | External-send tools (Slack, email, issues) | block | restore |
 | `policy.allowed_paths` | restore | restore |
 
-Exit checks fail closed: unknown, malformed, deleted, or near-miss tokens are blocked, never fuzzy-restored. If an operation's text contains any credential indicator substring (such as `pass`, `secret`, `token`, `key`, `auth`, `bearer`), every placeholder in that operation gets the strictest policy with atomic refusal. Proxy masking matches saved values in raw text (including JSON-escaped encodings) without relying solely on JSON parsing.
+Exit checks fail closed: unknown, malformed, deleted, or near-miss tokens are blocked, never fuzzy-restored. If an operation's text contains any credential indicator substring (such as `pass`, `secret`, `token`, `key`, `auth`, `bearer`), every placeholder in that operation gets the strictest policy with atomic refusal. Proxy masking matches the stored spelling in raw text (including JSON-escaped encodings) without relying solely on JSON parsing.
 
 ## Harnesses, tiers, and limits
 
@@ -130,12 +136,12 @@ Notices use harness hook channels where available, and fall back to proxy-insert
 
 Protects against:
 
-- Real values sent to model providers.
-- Real values stored in harness logs, memory, history, backups, and sync (within the per-harness limits above).
+- Saved values in their exact stored spelling sent to model providers or stored in harness logs, memory, history, backups, and sync (within the per-harness limits above).
 - Prompt-injected attempts to place keys into classified source-code file writes or external-send tool calls.
 
 Does not protect against:
 
+- Alternate spellings that igy has neither detected nor reserved, including [refused registrations](#which-spelling-is-protected).
 - Shell commands that write or transmit restored values: restoring a token inside an allowed shell command means the command can put the real value anywhere it writes (for example, redirecting it into a source file) or send it over the network; `igy` is not a command sandbox or egress filter.
 - A compromised machine (the vault key is local).
 - Terminal output or scrollback showing restored commands or raw tool output.
@@ -147,6 +153,12 @@ Does not protect against:
 Out of scope for v1: MCP vault listing, live provider validity checks, entropy/NER detection, and display-time token restore.
 
 ## Vault metadata and detection
+
+Normalization helps identify an existing token; it does not change what the token restores. Automatic masking first finds values and reserves their spellings across a whole proxy request, hook payload, argument list (including piped input), paste, or scrub selection. It then masks literal copies throughout that unit and on replay, even where punctuation would prevent detection. A later paste cannot change text already delivered. A refused registration does not reserve an alias.
+
+`igy scrub` scans **all selected transcripts before rewriting any of them**. A spelling detected in a later file therefore protects literal copies in earlier files on the same run. `--session` limits discovery and rewriting to that session. Live scrubs leave incomplete lines and bytes appended after the initial snapshot for a later run.
+
+For automatic masking, an exact stored value wins, then an exact alias, then a claimed identity for the detected type. Next igy checks other claimed identities and finally the normalized forms of all originals, regardless of their token type. It checks valid whole-value forms in KEY, PW, PHONE, EMAIL, RRN, CARD, NAME order. If several originals match the same form, the lexicographically first token wins. Other entries keep their own exact values and aliases. Literal alias matching uses keyed fingerprints and an exact digest, not a second stored copy or a search for additional encodings. Unseen variants are not guaranteed protection.
 
 - **Vault (`$IGY_HOME/vault.db`)**: SQLite in WAL mode. A random data key is wrapped by the master key (OS keyring, argon2id passphrase, or `IGY_MASTER_KEY`) and the recovery key. Real values are AES-256-GCM encrypted and indexed by keyed HMAC. Metadata columns (token, type, provider, evidence, label, timestamps, tombstone) are stored in clear text — never put a secret in `--label`.
 - **Detection**: deterministic code only (no LLM). Uses a vendored curated subset of gitleaks rules (pinned revision, MIT notice) for API keys, format/checksum detectors for email, phone, Korean RRN (date and gender digit; check digit not required), and card numbers (Luhn), plus exact Aho-Corasick matching for user-registered values.
