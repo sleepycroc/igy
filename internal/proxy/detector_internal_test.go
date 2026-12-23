@@ -36,6 +36,23 @@ func TestFallbackDetectorNeverSeesNumbers(t *testing.T) {
 	}
 }
 
+// The cost contract is one scan of each plain field when discovery changes
+// no registrations.
+func TestStableRequestScansPlainContentOnce(t *testing.T) {
+	const text = "unchanged user content"
+	got := spied(t, MaskOnly, messages, []string{"unrelated"}, userBody(t, messages, text))
+	require.Equal(t, http.StatusOK, got.code)
+	require.Contains(t, got.forwarded, text)
+	require.Zero(t, got.entries)
+	var scans int
+	for _, input := range got.seen {
+		if input == text {
+			scans++
+		}
+	}
+	require.Equal(t, 1, scans)
+}
+
 // Review 16: when the escaped-spelling pass splices a handle into a nested
 // document, that document no longer parses, but its numbers stay numbers:
 // the detectors never see them, whether the request is forwarded or not.

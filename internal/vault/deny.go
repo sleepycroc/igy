@@ -96,8 +96,8 @@ func (groups windows) add(a alias, handle string) {
 	groups[a.size][h][string(a.digest)] = handle
 }
 
-func (v *Vault) filters(ctx context.Context, query string, args ...any) (result windows, err error) {
-	rows, err := v.db.QueryContext(ctx, query, args...)
+func (v *Vault) filters(ctx context.Context, query string) (result windows, err error) {
+	rows, err := v.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}

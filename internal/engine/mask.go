@@ -163,7 +163,7 @@ func normalize(kind detect.Kind, value string) string {
 	return norm
 }
 
-func (e *Engine) catalog(ctx context.Context) (message, error) {
+func (e *Engine) loadCatalog(ctx context.Context) (message, error) {
 	list, err := e.v.List(ctx)
 	if err != nil {
 		return message{}, err

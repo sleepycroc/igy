@@ -18,6 +18,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -56,11 +57,32 @@ type Result struct {
 }
 
 // Engine borrows the caller's opened vault, including its injected clock
-// (vault.Options.Now). It does not cache plaintext between calls.
+// (vault.Options.Now). Only a single-use staged engine caches a catalog;
+// the shared engine never retains plaintext between requests.
 type Engine struct {
 	v      *vault.Vault
 	detect detector
+	cache  *catalogSnapshot
 	policy exitcheck.Policy
+}
+
+type catalogSnapshot struct {
+	msg      message
+	revision int
+}
+
+func (e *Engine) catalog(ctx context.Context) (message, error) {
+	revision := e.v.StagedRevision()
+	if e.cache != nil && e.cache.revision == revision {
+		return e.cache.msg, nil
+	}
+	msg, err := e.loadCatalog(ctx)
+	if err == nil && revision >= 0 {
+		// Per-message encoded spellings must not extend the shared slice.
+		msg.opts.Registered = slices.Clip(msg.opts.Registered)
+		e.cache = &catalogSnapshot{msg: msg, revision: revision}
+	}
+	return msg, err
 }
 
 // detector finds registered and new sensitive values in a text.
@@ -91,6 +113,7 @@ func New(cfg config.Config, v *vault.Vault) (*Engine, error) {
 func (e *Engine) With(v *vault.Vault) *Engine {
 	scoped := *e
 	scoped.v = v
+	scoped.cache = nil
 	return &scoped
 }
 

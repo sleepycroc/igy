@@ -148,19 +148,20 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 
 const maskAttempts = 3
 
-// Use the same structural walk for discovery and rendering: in particular
-// neither pass may feed native number tokens to the text detectors. Only
-// the second exchange can publish notices or reach the upstream.
+// Discovery already produces a complete, private rendering. Revisit the
+// original bytes only when it added a registration that could change an
+// earlier field. Notices and touches alone cannot change any match.
 func (x *exchange) maskRequest(ctx context.Context, v *vault.Vault, header http.Header, data []byte) (
 	*exchange, []byte, error,
 ) {
 	scan := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
-	if _, err := scan.request(ctx, header, data); err != nil {
-		return nil, nil, err
+	masked, err := scan.request(ctx, header, data)
+	if err != nil || v.StagedRevision() == 0 {
+		return scan, masked, err
 	}
 	v.ResetStagedNotices()
 	render := &exchange{handler: x.handler, vault: v, engine: scan.engine, saved: scan.saved, path: x.path}
-	masked, err := render.request(ctx, header, data)
+	masked, err = render.request(ctx, header, data)
 	return render, masked, err
 }
 

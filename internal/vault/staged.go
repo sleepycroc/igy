@@ -22,6 +22,7 @@ type stage struct {
 	byHandle   map[string]int
 	exact      map[string]string
 	aliases    map[string]stagedAlias
+	literals   windows
 	order      []string
 	touches    []stagedTouch
 	notices    map[Notice]bool

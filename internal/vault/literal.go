@@ -67,12 +67,25 @@ func (v *Vault) PendingOriginal(handle string) bool {
 	return v.stage.entry(handle) != nil
 }
 
+// StagedRevision changes whenever the unit gains an entry or reservation.
+// An unstaged vault has no request-local lifetime and cannot be cached.
+func (v *Vault) StagedRevision() int {
+	if v.stage == nil {
+		return -1
+	}
+	return len(v.stage.entries) + len(v.stage.order)
+}
+
 // ScanAliases matches only exact reservations, not typed or numeric
 // projections. Originals are already in the engine's registered matcher.
 func (v *Vault) ScanAliases(ctx context.Context, text string, hit func(Span, string)) error {
+	if v.stage != nil && v.stage.literals != nil {
+		return v.scan(ctx, text, v.stage.literals, "exact", hit)
+	}
+	// Load every size once: the first field can be shorter than later ones.
 	groups, err := v.filters(ctx, `SELECT a.size,a.fingerprint,a.digest,a.token
 		FROM aliases a JOIN entries e ON e.token=a.token
-		WHERE a.digest<>e.exact AND a.digest<>e.lookup AND a.size<=?`, len(text))
+		WHERE a.digest<>e.exact AND a.digest<>e.lookup`)
 	if err != nil {
 		return err
 	}
@@ -80,6 +93,7 @@ func (v *Vault) ScanAliases(ctx context.Context, text string, hit func(Span, str
 		for _, a := range v.stage.alternates {
 			groups.add(a.alias, a.handle)
 		}
+		v.stage.literals = groups
 	}
 	return v.scan(ctx, text, groups, "exact", hit)
 }
@@ -110,7 +124,11 @@ func (v *Vault) stagedClaim(ctx context.Context, in pending, create bool) (strin
 	}
 	for _, digest := range s.order[start:] {
 		if digest == string(in.exact.digest) && s.exact[digest] == "" {
-			s.alternates = append(s.alternates, s.aliases[digest])
+			if s.literals != nil {
+				s.literals.add(in.exact, handle)
+			} else {
+				s.alternates = append(s.alternates, s.aliases[digest])
+			}
 		}
 	}
 	return handle, nil
