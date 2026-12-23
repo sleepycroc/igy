@@ -154,7 +154,9 @@ Out of scope for v1: MCP vault listing, live provider validity checks, entropy/N
 
 ## Vault metadata and detection
 
-Normalization helps identify an existing token; it does not change what the token restores. Automatic masking first finds values and reserves their spellings across a whole proxy request, hook payload, argument list (including piped input), paste, or transcript file. It then masks literal copies throughout that unit and on replay, even where punctuation would prevent detection. A later paste cannot change text already delivered. A refused registration does not reserve an alias.
+Normalization helps identify an existing token; it does not change what the token restores. Automatic masking first finds values and reserves their spellings across a whole proxy request, hook payload, argument list (including piped input), paste, or scrub selection. It then masks literal copies throughout that unit and on replay, even where punctuation would prevent detection. A later paste cannot change text already delivered. A refused registration does not reserve an alias.
+
+`igy scrub` scans **all selected transcripts before rewriting any of them**. A spelling detected in a later file therefore protects literal copies in earlier files on the same run. `--session` limits discovery and rewriting to that session. Live scrubs leave incomplete lines and bytes appended after the initial snapshot for a later run.
 
 For automatic masking, an exact stored value wins, then an exact alias, then a claimed identity for the detected type. Next igy checks other claimed identities and finally the normalized forms of all originals, regardless of their token type. It checks valid whole-value forms in KEY, PW, PHONE, EMAIL, RRN, CARD, NAME order. If several originals match the same form, the lexicographically first token wins. Other entries keep their own exact values and aliases. Literal alias matching uses keyed fingerprints and an exact digest, not a second stored copy or a search for additional encodings. Unseen variants are not guaranteed protection.
 

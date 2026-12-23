@@ -53,14 +53,14 @@ func (j job) jsonl(ctx context.Context, s target, r *Report) (err error) {
 		return errFile
 	}
 	w.info = current
-	// Read the same bounded snapshot twice under the writer lock. The
-	// discovery pass returns original bytes and never publishes a record.
-	err = j.engine.Prepare(ctx, func(discover func(string) error) error {
-		scan := Options{Engine: j.engine, Offline: j.offline, reserve: discover}
-		return w.scan(ctx, scan.replay(), &Report{})
-	})
-	if err != nil {
-		return err
+	// Do not keep a descriptor open per session between passes. Live
+	// appenders may extend the file, never replace or truncate it.
+	if s.info != nil {
+		if !os.SameFile(s.info, current) || current.Size() < s.info.Size() ||
+			j.offline && (current.Size() != s.info.Size() || !current.ModTime().Equal(s.info.ModTime())) {
+			return errFile
+		}
+		w.info = s.info
 	}
 	return w.scan(ctx, j, r)
 }

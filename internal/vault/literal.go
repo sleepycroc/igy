@@ -64,7 +64,21 @@ func (s *stage) originalOwner(digest []byte, owner string) string {
 // PendingOriginal distinguishes a discovery in this unit from a previously
 // saved registration. Only the latter participates in escape expansion.
 func (v *Vault) PendingOriginal(handle string) bool {
-	return v.stage.entry(handle) != nil
+	_, fresh := v.fresh[handle]
+	return fresh || v.stage.entry(handle) != nil
+}
+
+// CommitForRender publishes discoveries before a caller can write a token
+// to disk. Keep only the handle index, not the staged plaintext or writes,
+// for the second pass over this unit.
+func (v *Vault) CommitForRender(ctx context.Context) (*Vault, error) {
+	if err := v.Commit(ctx); err != nil {
+		return nil, err
+	}
+	render := *v
+	render.fresh = v.stage.byHandle
+	render.stage = nil
+	return &render, nil
 }
 
 // StagedRevision changes whenever the unit gains an entry or reservation.

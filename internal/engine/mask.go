@@ -47,7 +47,7 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	if source != UserInput && source != ToolOutput && source != ModelBound {
 		return nil, ErrSource
 	}
-	err := e.Prepare(ctx, func(discover func(string) error) error {
+	render, err := e.Prepare(ctx, func(discover func(string) error) error {
 		for _, text := range texts {
 			if err := discover(text); err != nil {
 				return err
@@ -60,7 +60,7 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	}
 	results := make([]Result, len(texts))
 	for i, text := range texts {
-		results[i], err = e.MaskOutside(ctx, session, source, text, nil)
+		results[i], err = render.MaskOutside(ctx, session, source, text, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -68,10 +68,10 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	return results, nil
 }
 
-// Prepare stages all detected owners in a replayable unit before delivery.
+// Prepare returns a renderer scoped to one complete discovery unit.
 // A file can stream its first pass without retaining the entire transcript.
 // No user timestamps or session notices are claimed during discovery.
-func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) error {
+func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) (*Engine, error) {
 	for range 3 {
 		v := e.v.Staged()
 		scan := e.With(v)
@@ -80,13 +80,17 @@ func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) e
 			return maskErr
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err = v.Commit(ctx); !errors.Is(err, vault.ErrConflict) {
-			return err
+		render, err := v.CommitForRender(ctx)
+		if err == nil {
+			return e.With(render), nil
+		}
+		if !errors.Is(err, vault.ErrConflict) {
+			return nil, err
 		}
 	}
-	return vault.ErrConflict
+	return nil, vault.ErrConflict
 }
 
 // MaskOutside masks one field of a unit. No detector for new values ever sees the bytes
