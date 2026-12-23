@@ -119,7 +119,7 @@ func (s *spellingScan) layer(text string, raw func(int) int) {
 		if alias {
 			value = original
 		}
-		if !bounds.fit(&hit, raw != nil || alias) {
+		if !bounds.fit(&hit, value, raw != nil || alias) {
 			continue
 		}
 		if raw != nil {
@@ -163,7 +163,7 @@ func spellingBounds(text string, hits []detect.Finding) boundaries {
 
 // Reject partial encoded spellings. For ambiguous saved literals, widen
 // the replacement to avoid breaking a serialized string.
-func (b boundaries) fit(hit *detect.Finding, encoded bool) bool {
+func (b boundaries) fit(hit *detect.Finding, value string, encoded bool) bool {
 	first, cutStart := b.units[hit.Start]
 	last, cutEnd := b.units[hit.End]
 	if !cutStart && !cutEnd {
@@ -172,8 +172,18 @@ func (b boundaries) fit(hit *detect.Finding, encoded bool) bool {
 	if encoded {
 		return false
 	}
-	if b.literals[vault.Span{Start: hit.Start, End: hit.End}] {
-		return true
+	if b.literals != nil {
+		if b.literals[vault.Span{Start: hit.Start, End: hit.End}] {
+			return true
+		}
+		// The registry supplies the boundaries even when adjacent word
+		// characters hide this occurrence from the surrounding-text scan.
+		// Check only the matched bytes, never an encoded or JSON fragment.
+		for _, f := range detect.Candidates(value, detect.Options{}) {
+			if f.Start == 0 && f.End == len(value) {
+				return true
+			}
+		}
 	}
 	if cutStart {
 		hit.Start = first.Start

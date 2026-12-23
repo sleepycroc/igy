@@ -17,16 +17,18 @@ import (
 )
 
 func TestFirstDetectionPreservesSurroundingBytes(t *testing.T) {
-	const format = `C:\Users\x\%s\docs | /srv/%s/file | "%s" | '%s' | [%s]`
+	const format = `C:\Users\x\%s\docs | /srv/%s/file | "%s" | '%s' | [%s] | C:\Users\x\%[1]s_backup`
 	values := []string{"fake7@example.invalid", "010-1234-5678", "quoted@example.org", "4111-1111-1111-1111", "900101-1234567"}
 	text := fmt.Sprintf(format, values[0], values[1], values[2], values[3], values[4])
-	for _, surface := range []string{"argv", "omo", "claude", "codex"} {
+	for _, surface := range []string{"argv", "pipe", "omo", "omo-result", "claude-post", "claude", "codex"} {
 		t.Run(surface, func(t *testing.T) {
 			initialize(t)
 			got := firstDelivery(t, surface, text)
 			v := opened(t)
 			spans := token.Scan(got)
-			require.Len(t, spans, len(values), got)
+			require.Len(t, spans, len(values)+1, got)
+			require.Equal(t, spans[0].Token, spans[len(values)].Token)
+			spans = spans[:len(values)]
 			handles := make([]string, len(spans))
 			for i, span := range spans {
 				require.NoError(t, span.Err)

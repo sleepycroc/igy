@@ -35,17 +35,18 @@ func TestFirstDetectionPreservesPasteBoundaries(t *testing.T) {
 	var child bytes.Buffer
 	s := inputStream{runner: r, dest: &child}
 	s.requested.Store(true)
-	const text = `C:\Users\x\fake7@example.invalid\docs | /srv/010-1234-5678/file | "quoted@example.org" | '4111-1111-1111-1111' | [900101-1234567]`
+	const text = `C:\Users\x\fake7@example.invalid\docs | /srv/010-1234-5678/file | "quoted@example.org" | '4111-1111-1111-1111' | [900101-1234567] | C:\Users\x\fake7@example.invalid_backup`
 	require.NoError(t, s.write(t.Context(), []byte(pasteStart+text+pasteEnd)))
 	got := child.String()
 	spans := token.Scan(got)
-	require.Len(t, spans, 5)
+	require.Len(t, spans, 6)
+	require.Equal(t, spans[0].Token, spans[5].Token)
 	handles := make([]any, len(spans))
 	for i, span := range spans {
 		require.NoError(t, span.Err)
 		handles[i] = got[span.Start:span.End]
 	}
-	const format = `C:\Users\x\%s\docs | /srv/%s/file | "%s" | '%s' | [%s]`
+	const format = `C:\Users\x\%s\docs | /srv/%s/file | "%s" | '%s' | [%s] | C:\Users\x\%s_backup`
 	require.Equal(t, pasteStart+fmt.Sprintf(format, handles...)+pasteEnd, got)
 	restored, err := r.Engine.Restore(t.Context(), "", exitcheck.Command{}, got)
 	require.NoError(t, err)

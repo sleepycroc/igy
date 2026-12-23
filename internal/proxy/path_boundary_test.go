@@ -45,13 +45,13 @@ func TestWindowsPathSeparatorSurvivesDiscoveryAndReplay(t *testing.T) {
 				if route == resp {
 					key = "input"
 				}
-				const text = `open C:\Users\x\fake7@example.invalid now`
+				const text = `open C:\Users\x\fake7@example.invalid now; open C:\Users\x\fake7@example.invalid_backup now`
 				body := fmt.Sprintf(`{%q:[{"role":"user","content":%q}]}`, key, text)
 				x := exchange{mode: mode, path: route, body: body, reply: `{}`}
 				first, _ := f.post(x)
 				h, err := f.v.Lookup(t.Context(), token.EMAIL, "fake7@example.invalid")
 				require.NoError(t, err)
-				want := `open C:\\Users\\x\\` + h + ` now`
+				want := `open C:\\Users\\x\\` + h + ` now; open C:\\Users\\x\\` + h + `_backup now`
 				require.Contains(t, first, want)
 				again, _ := f.post(x)
 				require.Contains(t, again, want)
