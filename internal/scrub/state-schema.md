@@ -1,5 +1,8 @@
 # Codex state store coverage
 
+For saved values, masking covers the exact stored spelling. `igy add` and
+`igy import` refuse alternate spellings of the same entry (#54 tracks broader support).
+
 Source: the SQLite schema from a fresh Codex exec session (0.163.0, fake loopback provider). The capture and positive/negative disk scans are in issue 21's evidence directory under state/. The .schema dump, not a filename version, describes the layout.
 
 The fake user turn was present verbatim in threads.title, threads.first_user_message and threads.preview, and in the state WAL. The same run put the fake command/result in thread_history, not in a state tool-result column. The remaining fields below are classified from their definitions; the probe did not populate every table.

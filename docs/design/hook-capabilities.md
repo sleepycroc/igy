@@ -174,7 +174,9 @@ Scope that header to the local proxy and strip it before forwarding.
 
 Decided by the project owner on 2026-12-21: a real value typed into the chat
 must become a token before it reaches the model **and** before the harness
-stores it. The proxy masks everything bound for the model on every harness.
+stores it. The proxy scans model-bound requests on every harness. For saved
+values, rely on masking only in the exact stored spelling. `igy add` and
+`igy import` refuse alternate spellings of the same entry (see #54).
 For storage:
 
 | Harness | Mechanism | Residual risk |
