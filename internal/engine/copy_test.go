@@ -57,3 +57,52 @@ func TestFreshNormalizedPhone(t *testing.T) {
 		require.Equal(t, "use "+h, got[1].Text)
 	}
 }
+
+func TestLiteralPathMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		kind          token.Type
+		prefix, value string
+	}{
+		{token.KEY, "API_KEY=", "foo_BarDemo12"},
+		{token.KEY, "API_KEY=", "u0041_BarDemo12"},
+		{token.PW, "DB_PASSWORD=", "bob_secret123"},
+		{token.PW, "DB_PASSWORD=", "night_secret123"},
+		{token.PW, "DB_PASSWORD=", "tab_secret123"},
+		{token.EMAIL, "use ", "fake7@example.invalid"},
+		{token.PHONE, "use ", "010-1234-5678"},
+		{token.CARD, "use ", "4111-1111-1111-1111"},
+		{token.RRN, "use ", "900101-1234567"},
+	} {
+		for _, sep := range []string{`\`, "/", ":"} {
+			for _, affix := range []string{"%s_backup", "prefix%s_backup", "...prefix%s"} {
+				for _, reverse := range []bool{false, true} {
+					name := fmt.Sprintf("%s/%s/%q/%s/reverse=%t", tc.kind, tc.value, sep, affix, reverse)
+					t.Run(name, func(t *testing.T) {
+						path := `open C:\Users\x` + sep + fmt.Sprintf(affix, tc.value) + " now"
+						use := tc.prefix + tc.value
+						if reverse {
+							use, path = path, use
+						}
+						checkLiteralPath(t, tc.kind, tc.value, use+"\n"+path)
+					})
+				}
+			}
+		}
+	}
+}
+
+func checkLiteralPath(t *testing.T, kind token.Type, value, input string) {
+	t.Helper()
+	f := setup(t)
+	for pass := range 2 {
+		got, err := f.e.Mask(t.Context(), "", engine.UserInput, input)
+		require.NoError(t, err)
+		h, err := f.v.Lookup(t.Context(), kind, value)
+		require.NoError(t, err)
+		require.Equal(t, strings.ReplaceAll(input, value, h), got.Text, "pass %d", pass)
+		restored, err := f.e.Restore(t.Context(), "", exitcheck.Command{}, got.Text)
+		require.NoError(t, err)
+		require.Nil(t, restored.Block)
+		require.Equal(t, input, restored.Text)
+	}
+}
