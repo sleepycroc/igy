@@ -81,32 +81,38 @@ func (v *Vault) fingerprint(text string) uint64 {
 // Span is a half-open byte interval in the original text.
 type Span struct{ Start, End int }
 
-type candidates map[uint64]map[string]bool
+type candidates map[uint64]map[string]string
 
-func (v *Vault) filters(ctx context.Context) (result map[int]candidates, err error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,scan FROM deny`)
+type windows map[int]candidates
+
+func (groups windows) add(a alias, handle string) {
+	h := binary.LittleEndian.Uint64(a.fingerprint)
+	if groups[a.size] == nil {
+		groups[a.size] = make(candidates)
+	}
+	if groups[a.size][h] == nil {
+		groups[a.size][h] = make(map[string]string)
+	}
+	groups[a.size][h][string(a.digest)] = handle
+}
+
+func (v *Vault) filters(ctx context.Context, query string, args ...any) (result windows, err error) {
+	rows, err := v.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-	groups := make(map[int]candidates)
+	groups := make(windows)
 	for rows.Next() {
-		var size int
-		var fp, digest []byte
-		if err = rows.Scan(&size, &fp, &digest); err != nil {
+		var a alias
+		var handle string
+		if err = rows.Scan(&a.size, &a.fingerprint, &a.digest, &handle); err != nil {
 			return nil, err
 		}
-		if size <= 0 || len(fp) != 8 || len(digest) != 32 {
+		if a.size <= 0 || len(a.fingerprint) != 8 || len(a.digest) != 32 {
 			return nil, ErrSchema
 		}
-		h := binary.LittleEndian.Uint64(fp)
-		if groups[size] == nil {
-			groups[size] = make(candidates)
-		}
-		if groups[size][h] == nil {
-			groups[size][h] = make(map[string]bool)
-		}
-		groups[size][h][string(digest)] = true
+		groups.add(a, handle)
 	}
 	return groups, rows.Err()
 }
@@ -114,11 +120,24 @@ func (v *Vault) filters(ctx context.Context) (result map[int]candidates, err err
 // ScanDeniedOccurrences returns each confirmed byte window once, ordered by
 // start then end. Overlaps are retained for callers that count occurrences.
 func (v *Vault) ScanDeniedOccurrences(ctx context.Context, text string) ([]Span, error) {
-	groups, err := v.filters(ctx)
+	groups, err := v.filters(ctx, `SELECT size,fingerprint,scan,'' FROM deny`)
 	if err != nil {
 		return nil, err
 	}
 	var hits []Span
+	err = v.scan(ctx, text, groups, "deny", func(span Span, _ string) {
+		hits = append(hits, span)
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(hits, func(a, b Span) int {
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End))
+	})
+	return hits, nil
+}
+
+func (v *Vault) scan(ctx context.Context, text string, groups windows, domain string, hit func(Span, string)) error {
 	for size, group := range groups {
 		if size > len(text) {
 			continue
@@ -130,21 +149,20 @@ func (v *Vault) ScanDeniedOccurrences(ctx context.Context, text string) ([]Span,
 		h := v.fingerprint(text[:size])
 		for start := 0; start <= len(text)-size; start++ {
 			if start%4096 == 0 && ctx.Err() != nil {
-				return nil, ctx.Err()
+				return ctx.Err()
 			}
 			end := start + size
-			if set := group[h]; set != nil && set[string(v.digest("deny", text[start:end]))] {
-				hits = append(hits, Span{Start: start, End: end})
+			if set := group[h]; set != nil {
+				if handle, ok := set[string(v.digest(domain, text[start:end]))]; ok {
+					hit(Span{Start: start, End: end}, handle)
+				}
 			}
 			if end < len(text) {
 				h = h*base + v.rolling[text[end]] - power*v.rolling[text[start]]
 			}
 		}
 	}
-	slices.SortFunc(hits, func(a, b Span) int {
-		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End))
-	})
-	return hits, nil
+	return nil
 }
 
 // ScanDenied returns the sorted union of all matching windows, including

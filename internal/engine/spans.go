@@ -41,6 +41,21 @@ func stricter(original, evidence token.Type) token.Type {
 	return original
 }
 
+// Exact aliases are raw byte windows only. Keep them out of the encoded
+// spelling search and the restore inspector, which checks original bytes.
+func (e *Engine) findings(ctx context.Context, msg message) ([]detect.Finding, error) {
+	found, err := msg.candidates()
+	if err != nil || msg.source == "" {
+		return found, err
+	}
+	err = e.v.ScanAliases(ctx, msg.text, func(span vault.Span, handle string) {
+		found = append(found, detect.Finding{
+			Start: span.Start, End: span.End, Type: detect.Kind(msg.metadata[handle].Type), Registered: true,
+		})
+	})
+	return found, err
+}
+
 func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	hits, err := e.v.ScanDeniedOccurrences(ctx, msg.text)
 	if err != nil {
@@ -50,7 +65,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	for _, d := range hits {
 		denied[d] = true
 	}
-	found, err := msg.candidates()
+	found, err := e.findings(ctx, msg)
 	if err != nil {
 		return nil, err
 	}

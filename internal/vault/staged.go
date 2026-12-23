@@ -18,14 +18,16 @@ var errStaged = errors.New("vault: operation unavailable on a staged vault")
 // stage holds the writes of one staged vault in memory. Reads of that vault
 // see them; the store sees nothing until Commit.
 type stage struct {
-	entries  []sealedEntry
-	byHandle map[string]int
-	exact    map[string]string
-	aliases  map[string]stagedAlias
-	order    []string
-	touches  []stagedTouch
-	notices  map[Notice]bool
-	claimed  []Notice
+	entries    []sealedEntry
+	byHandle   map[string]int
+	exact      map[string]string
+	aliases    map[string]stagedAlias
+	order      []string
+	touches    []stagedTouch
+	notices    map[Notice]bool
+	claimed    []Notice
+	alternates []stagedAlias
+	replayed   int
 }
 
 type stagedAlias struct {
@@ -70,31 +72,6 @@ func (v *Vault) write(ctx context.Context, fn func(*sql.Tx) error) error {
 		return errStaged
 	}
 	return transaction(ctx, v.db, fn)
-}
-
-// stagedClaim is claim without writing: the deny check and lookup read the
-// store and the stage, and a new entry and its reservations are staged.
-func (v *Vault) stagedClaim(ctx context.Context, in pending, create bool) (string, error) {
-	blocked, err := in.denied(ctx, v.db)
-	if err != nil {
-		return "", err
-	}
-	if blocked {
-		return "", ErrDenied
-	}
-	handle, err := v.stagedLookup(ctx, in.identity)
-	if create && errors.Is(err, ErrUnknown) {
-		handle, err = v.stageEntry(ctx, in)
-	}
-	if err != nil {
-		return "", err
-	}
-	for _, a := range in.aliases() {
-		if err = v.stageAlias(ctx, a, handle); err != nil {
-			return "", err
-		}
-	}
-	return handle, nil
 }
 
 // stagedLookup is identity.lookup over the stage and the store, keeping its
@@ -143,21 +120,6 @@ func (v *Vault) stageEntry(ctx context.Context, in pending) (string, error) {
 		return e.handle, nil
 	}
 	return "", ErrCollision
-}
-
-// stageAlias reserves a spelling the store and the stage do not hold yet.
-func (v *Vault) stageAlias(ctx context.Context, a alias, handle string) error {
-	s := v.stage
-	if _, ok := s.aliases[string(a.digest)]; ok {
-		return nil
-	}
-	held, err := v.exists(ctx, `SELECT EXISTS(SELECT 1 FROM aliases WHERE digest=?)`, a.digest)
-	if err != nil || held {
-		return err
-	}
-	s.aliases[string(a.digest)] = stagedAlias{handle: handle, alias: a}
-	s.order = append(s.order, string(a.digest))
-	return nil
 }
 
 func (v *Vault) exists(ctx context.Context, query string, args ...any) (bool, error) {

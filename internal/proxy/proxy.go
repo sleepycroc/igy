@@ -132,8 +132,7 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 	}
 	for range maskAttempts {
 		v := x.handler.vault.Staged()
-		attempt := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
-		masked, maskErr := attempt.request(ctx, r.Header, data)
+		attempt, masked, maskErr := x.maskRequest(ctx, v, r.Header, data)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -148,6 +147,25 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 }
 
 const maskAttempts = 3
+
+// A detector may first recognize an alternate spelling in the last field.
+// Revisit the original request with those literal reservations before any
+// bytes leave the proxy. Fail closed if the set does not stabilize.
+func (x *exchange) maskRequest(ctx context.Context, v *vault.Vault, header http.Header, data []byte) (
+	*exchange, []byte, error,
+) {
+	for range maskAttempts {
+		attempt := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
+		masked, err := attempt.request(ctx, header, data)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !v.ReplayAliases() {
+			return attempt, masked, nil
+		}
+	}
+	return nil, nil, errWire
+}
 
 func (x *exchange) known() bool {
 	return x.path == messages || x.path == chat || x.path == responses
