@@ -256,7 +256,7 @@ func scrubCorpus(t *testing.T, s sandbox, harness string, lines []string) []stri
 	return out
 }
 
-func proxyCorpus(t *testing.T, s sandbox, mode, route string, lines []string, passes int) [][]string {
+func proxyCorpus(t *testing.T, s sandbox, mode, route string, lines []string, passes int, forbidden ...string) [][]string {
 	t.Helper()
 	wire := make(chan []byte, 1)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -299,13 +299,13 @@ func proxyCorpus(t *testing.T, s sandbox, mode, route string, lines []string, pa
 	require.NoError(t, err)
 	results := make([][]string, passes)
 	for pass := range passes {
-		results[pass] = postCorpus(t, ctx, up.Client(), "http://"+addr+route, field, data, wire)
+		results[pass] = postCorpus(t, ctx, up.Client(), "http://"+addr+route, field, data, wire, forbidden)
 	}
 	return results
 }
 
 func postCorpus(t *testing.T, ctx context.Context, client *http.Client, url, field string, data []byte,
-	wire <-chan []byte,
+	wire <-chan []byte, forbidden []string,
 ) []string {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, "POST", url, strings.NewReader(string(data)))
@@ -317,7 +317,11 @@ func postCorpus(t *testing.T, ctx context.Context, client *http.Client, url, fie
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Len(t, wire, 1)
 	var body map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(<-wire, &body))
+	raw := <-wire
+	for _, value := range forbidden {
+		require.NotContains(t, string(raw), value)
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
 	var messages []map[string]string
 	require.NoError(t, json.Unmarshal(body[field], &messages))
 	var out []string

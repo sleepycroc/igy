@@ -8,7 +8,6 @@ import (
 
 	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/engine"
-	"github.com/sleepycroc/igy/internal/exitcheck"
 	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
 )
@@ -33,7 +32,6 @@ func (x *exchange) escaped(ctx context.Context, text string, mask spanMask) (str
 	if err != nil {
 		return "", err
 	}
-	hits = spliceMatches(text, hits)
 	// A contained match is covered by its container; a partial overlap
 	// cannot be masked without exposing part of one value.
 	slices.SortFunc(hits, func(a, b escapedMatch) int {
@@ -66,35 +64,6 @@ func (x *exchange) escaped(ctx context.Context, text string, mask spanMask) (str
 		return mask(text, numbers)
 	}
 	return mask(strings.Join(append(parts, text[pos:]), ""), shifted(numbers, splices))
-}
-
-// The matcher visits offsets left to right. A separator followed by an
-// escaped initial can also decode as that initial one layer deeper. Keep
-// the narrower spelling only for the same value and end, never for a
-// different overlapping secret.
-func spliceMatches(text string, hits []escapedMatch) []escapedMatch {
-	out := hits[:0]
-	for _, hit := range hits {
-		if n := len(out); n > 0 {
-			prev := out[n-1]
-			if prev.end == hit.end && prev.value == hit.value && strings.Trim(text[prev.start:hit.start], `\`) == "" {
-				out[n-1] = hit
-				continue
-			}
-		}
-		out = append(out, hit)
-	}
-	// A serialized escape cannot be split. Its boundary map excludes
-	// both edges, so a complete preceding unit is never consumed.
-	if len(out) != 0 && strings.Contains(text, `"`) {
-		units := engine.SerializedEscapes(text, exitcheck.JSONEscapeUnits(text))
-		for i, hit := range out {
-			if unit, inside := units[hit.start]; inside {
-				out[i].start = unit.Start
-			}
-		}
-	}
-	return out
 }
 
 // spanMask masks a text whose number-token spans are given.

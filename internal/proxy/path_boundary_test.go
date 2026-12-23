@@ -13,6 +13,38 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
+func TestNestedLogEscapedInitial(t *testing.T) {
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		for _, route := range []string{anth, chat, resp} {
+			t.Run(string(mode)+route, func(t *testing.T) {
+				f := setup(t)
+				h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.EMAIL, Value: "USER@example.org"})
+				require.NoError(t, err)
+				wrap := func(s string) string { return fmt.Sprintf(`{"data":%q}`, s) }
+				line := "INFO " + wrap(wrap(`{"path":"\u0055SER\u0040example.org_backup"}`))
+				field := "messages"
+				if route == resp {
+					field = "input"
+				}
+				body := fmt.Sprintf(`{%q:[{"role":"user","content":%q}]}`, field, line)
+				for pass := range 2 {
+					wire, _ := f.post(exchange{mode: mode, path: route, body: body, reply: `{}`})
+					var fields map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal([]byte(wire), &fields))
+					var messages []struct{ Content string }
+					require.NoError(t, json.Unmarshal(fields[field], &messages))
+					require.NotEmpty(t, messages)
+					got, _, _ := strings.Cut(messages[len(messages)-1].Content, "\n[igy]")
+					want := "INFO " + wrap(wrap(`{"path":"`+h+`_backup"}`))
+					if got != want {
+						t.Errorf("pass %d: got %q, want %q", pass, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestEscapedOriginalPathOnFirstDeliveryAndReplay(t *testing.T) {
 	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 		for _, route := range []string{anth, chat, resp} {
@@ -80,6 +112,9 @@ func TestEscapedCopyInSerializedString(t *testing.T) {
 	// not leave a dangling backslash before the handle.
 	input := `INFO {"path":"\fake\u0022quoted-pass"}`
 	require.Equal(t, `INFO {"path":"`+h+`"}`, forwarded(t, f, resp, input))
+	wrapped := fmt.Sprintf(`INFO {"data":%q}`, strings.TrimPrefix(input, "INFO "))
+	want := fmt.Sprintf(`INFO {"data":%q}`, `{"path":"`+h+`"}`)
+	require.Equal(t, want, forwarded(t, f, anth, wrapped))
 }
 
 func TestFreshNormalizedMessages(t *testing.T) {

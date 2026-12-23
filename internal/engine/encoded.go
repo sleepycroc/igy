@@ -92,7 +92,7 @@ func (s *spellingScan) layerHits(text string, decoded bool) []detect.Finding {
 // complete value in one member and the tail of a newline escape in another.
 func (s *spellingScan) layer(text string, raw func(int) int) {
 	units := exitcheck.JSONEscapeUnits(text)
-	literals := SerializedEscapes(text, units)
+	literals := serializedEscapes(text, units)
 	for _, hit := range s.layerHits(text, raw != nil) {
 		if !hit.Registered {
 			if raw == nil {
@@ -126,9 +126,9 @@ func (s *spellingScan) layer(text string, raw func(int) int) {
 	}
 }
 
-// SerializedEscapes selects the JSONEscapeUnits inside a serialized
+// serializedEscapes selects the JSONEscapeUnits inside a serialized
 // document or the JSON strings embedded in a log, not ordinary paths.
-func SerializedEscapes(text string, units map[int]exitcheck.EscapeUnit) map[int]exitcheck.EscapeUnit {
+func serializedEscapes(text string, units map[int]exitcheck.EscapeUnit) map[int]exitcheck.EscapeUnit {
 	if len(units) == 0 || json.Valid([]byte(text)) {
 		return units
 	}
