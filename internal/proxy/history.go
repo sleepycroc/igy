@@ -39,10 +39,16 @@ func (h *history) messages(ctx context.Context, input []any) ([]any, error) {
 			return nil, err
 		}
 		out = append(out, entry)
+		if h.withNotices != nil {
+			h.withNotices = append(h.withNotices, entry)
+		}
 		if h.path == responses && len(h.lines) > 0 && !h.clientCall(m) {
 			notice := object{"role": "user"}
 			h.attach(notice, "content")
-			out = append(out, notice)
+			if h.withNotices == nil {
+				h.withNotices = slices.Clone(out)
+			}
+			h.withNotices = append(h.withNotices, notice)
 		}
 	}
 	return out, nil
@@ -257,7 +263,7 @@ func (h *history) attach(m object, key string) {
 		if h.path == responses {
 			block["type"] = "input_text"
 		}
-		m[key] = append(parts, block)
+		h.appends = append(h.appends, func() { m[key] = append(parts, block) })
 	} else {
 		h.appendNotices(m, key, lines)
 	}

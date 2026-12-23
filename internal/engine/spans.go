@@ -54,6 +54,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	if err != nil {
 		return nil, err
 	}
+	found = append(found, msg.spelled...)
 	fields := exitcheck.ScanLiveFields(msg.text, msg.metadata.live)
 	all := make([]match, 0, len(hits)+len(found))
 	var handles []token.Span
@@ -69,7 +70,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 				continue
 			}
 		}
-		if insideHandle(handles, f) {
+		if cutsHandle(handles, f) {
 			continue
 		}
 		window := vault.Span{Start: f.Start, End: f.End}
@@ -97,12 +98,19 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 }
 
 // Candidates are in discovery order, not source order. Only live vault
-// handles protect their labels from being masked again on history replay.
-func insideHandle(handles []token.Span, f detect.Finding) bool {
-	i, _ := slices.BinarySearchFunc(handles, f.End, func(h token.Span, end int) int {
+// handles protect their labels on history replay. A normalized registration
+// must not consume just the prefix or suffix of a live handle either.
+func cutsHandle(handles []token.Span, f detect.Finding) bool {
+	i, _ := slices.BinarySearchFunc(handles, f.Start+1, func(h token.Span, end int) int {
 		return cmp.Compare(h.End, end)
 	})
-	return i < len(handles) && handles[i].Start <= f.Start
+	for ; i < len(handles) && handles[i].Start < f.End; i++ {
+		h := handles[i]
+		if h.Start <= f.Start && f.End <= h.End || f.Registered && (h.Start < f.Start || f.End < h.End) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) classify(ctx context.Context, msg message, f detect.Finding) (match, error) {

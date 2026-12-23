@@ -23,12 +23,17 @@ type message struct {
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
 	encoded  map[vault.Span]string
-	numbers  []vault.Span
-	detect   detector
-	session  Session
-	source   Source
-	text     string
-	opts     detect.Options
+	// kinds is each live handle's type; owned maps the span of each other
+	// accepted spelling (spelled) to the handle that owns it.
+	kinds   map[string]detect.Kind
+	owned   map[vault.Span]string
+	spelled []detect.Finding
+	numbers []vault.Span
+	detect  detector
+	session Session
+	source  Source
+	text    string
+	opts    detect.Options
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
@@ -38,7 +43,7 @@ func (e *Engine) Mask(ctx context.Context, session Session, source Source, text 
 
 // MaskOutside is Mask where no detector for new values ever sees the bytes
 // of the numbers spans (the number tokens of a JSON document): saved values
-// still match there.
+// still match there. Unsafe added spellings refuse the operation.
 func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source, text string,
 	numbers []vault.Span,
 ) (Result, error) {
@@ -53,6 +58,14 @@ func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source
 	}
 	msg.session, msg.source, msg.text = session, source, text
 	msg.encoded, msg.numbers = make(map[vault.Span]string), numbers
+	standalone := e.plan == nil
+	if standalone {
+		e, err = e.ForRequest(ctx, text, nil)
+		if err != nil {
+			return Result{}, fmt.Errorf("scan saved spellings: %w", err)
+		}
+	}
+	msg.own(e.plan.edits[text])
 	spans, err := e.components(ctx, msg)
 	if err != nil {
 		return Result{}, fmt.Errorf("filter findings: %w", err)
@@ -77,11 +90,18 @@ func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source
 		}
 	}
 	parts = append(parts, text[offset:])
-	return Result{Text: strings.Join(parts, ""), Notices: notices}, nil
+	masked := strings.Join(parts, "")
+	if standalone {
+		if err = e.CheckRequest(masked); err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{Text: masked, Notices: notices}, nil
 }
 
-// Detects reports whether Mask would change any of texts, without
-// registering a value, claiming a notice or writing to the vault.
+// Detects reports whether MaskOutside would change any of texts, without
+// registering a value, claiming a notice or writing to the vault; it fails
+// where MaskOutside would.
 func (e *Engine) Detects(ctx context.Context, texts []string) (bool, error) {
 	msg, err := e.catalog(ctx)
 	if err != nil {
@@ -89,8 +109,17 @@ func (e *Engine) Detects(ctx context.Context, texts []string) (bool, error) {
 	}
 	msg.source = ModelBound
 	for _, text := range texts {
-		msg.text, msg.encoded = text, make(map[vault.Span]string)
-		spans, spanErr := e.components(ctx, msg)
+		scoped := msg
+		scoped.text, scoped.encoded = text, make(map[vault.Span]string)
+		engine := e
+		if e.plan == nil {
+			engine, err = e.ForRequest(ctx, text, nil)
+			if err != nil {
+				return false, err
+			}
+		}
+		scoped.own(engine.plan.edits[text])
+		spans, spanErr := e.components(ctx, scoped)
 		if spanErr != nil {
 			return false, fmt.Errorf("filter findings: %w", spanErr)
 		}
@@ -117,7 +146,7 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 	}
 	msg := message{
 		metadata: indexMetadata(list), ignored: make(map[string]bool), saved: make(map[string]detect.Kind),
-		detect: e.detect,
+		kinds: make(map[string]detect.Kind), detect: e.detect,
 	}
 	msg.opts.Normalize = normalize
 	for _, m := range list {
@@ -131,11 +160,9 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 		if r.Status != vault.Live {
 			return message{}, vault.ErrDenied
 		}
-		effective, classErr := e.effectiveType(ctx, m, r.Value)
-		if classErr != nil {
-			return message{}, classErr
-		}
+		effective := stricter(m.Type, m.Credential)
 		msg.saved[r.Value] = detect.Kind(effective)
+		msg.kinds[m.Token] = detect.Kind(effective)
 		ignored, ignoreErr := e.v.Ignored(ctx, effective, r.Value)
 		if ignoreErr != nil {
 			return message{}, ignoreErr
@@ -163,17 +190,6 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 	return msg, nil
 }
 
-func (e *Engine) effectiveType(ctx context.Context, m vault.Metadata, value string) (token.Type, error) {
-	if m.Type == token.KEY {
-		return m.Type, nil
-	}
-	kind, err := e.v.CredentialClass(ctx, m.Token, value)
-	if err != nil {
-		return "", fmt.Errorf("read credential class: %w", err)
-	}
-	return stricter(m.Type, kind), nil
-}
-
 func (e *Engine) replace(ctx context.Context, msg message, m match) (string, string, error) {
 	if m.denials > 0 {
 		return DeletedMarker, deletedNotice, nil
@@ -184,7 +200,11 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose
 	}
-	handle, err := e.v.GetOrCreate(ctx, entry)
+	handle, owned := msg.owned[vault.Span{Start: m.Start, End: m.End}]
+	var err error
+	if !owned {
+		handle, err = e.v.GetOrCreate(ctx, entry)
+	}
 	if errors.Is(err, vault.ErrDenied) {
 		return DeletedMarker, deletedNotice, nil
 	}

@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
@@ -28,10 +27,32 @@ func (mask textMask) scanRecord(text, raw, record string) (string, error) {
 	if raw == text {
 		return record, nil
 	}
-	if mask.lostSaved(record, text, raw) {
+	if !mask.lostSaved(record, text, raw) {
+		return mask.scan(record)
+	}
+	// Keep #49's enclosing-scan decision for records whose numbers
+	// are excluded from their own scan. The tolerant fallback added in
+	// #54 sees records that have no such exclusion. Check the actual
+	// edit of that record, not a loss of the same digits elsewhere.
+	if strictRecord(record) {
 		return "", errWire
 	}
-	return mask.scan(record)
+	scanned, err := mask.scan(record)
+	if err != nil {
+		return "", err
+	}
+	if scanned != record && !handle(scanned) && !sameOrdered(record, scanned, true) {
+		return "", errWire
+	}
+	return scanned, nil
+}
+
+func strictRecord(record string) bool {
+	if strings.HasPrefix(record, `"`) {
+		content, err := jsontext.AppendUnquote(nil, record)
+		return err == nil && isDocument(string(content))
+	}
+	return isDocument(record)
 }
 
 // lostSaved reports whether a saved number literal of doc (at any depth;
@@ -56,44 +77,51 @@ func recordNumbers(doc string) []string {
 		}
 		doc = string(content)
 	}
-	if _, numbers, err := documentParts(doc); err == nil {
-		return numbers
+	if isDocument(doc) {
+		if _, numbers, err := documentParts(doc); err == nil {
+			return numbers
+		}
+	}
+	if body := strings.TrimLeft(doc, jsonSpace); body == "" || (body[0] != '{' && body[0] != '[') {
+		return nil
 	}
 	return tolerantNumbers(doc)
 }
 
 // tolerantNumbers reads doc only when all of it is one JSON value; text
 // that merely starts like one ("[42] and more") is prose, as on f7a8f05.
+// Every occurrence counts: a member shadowed by a repeated name, and a
+// string holding an invalid escape (an unpaired surrogate, say).
 func tolerantNumbers(doc string) []string {
-	d := json.NewDecoder(strings.NewReader(doc))
-	d.UseNumber()
-	var value any
-	if d.Decode(&value) != nil || !errors.Is(d.Decode(new(any)), io.EOF) {
-		return nil
-	}
-	return numbersIn(value)
-}
-
-func numbersIn(value any) []string {
+	dec := jsontext.NewDecoder(strings.NewReader(doc), duplicates, jsontext.AllowInvalidUTF8(true))
 	var numbers []string
-	switch v := value.(type) {
-	case json.Number:
-		numbers = append(numbers, string(v))
-	case string:
-		if body := strings.TrimLeft(v, jsonSpace); body != "" && (body[0] == '{' || body[0] == '[') {
-			numbers = append(numbers, tolerantNumbers(v)...)
+	for {
+		var err error
+		switch dec.PeekKind() {
+		case jsontext.KindNumber:
+			var raw jsontext.Value
+			raw, err = dec.ReadValue()
+			numbers = append(numbers, string(raw))
+		case jsontext.KindString:
+			var tok jsontext.Token
+			tok, err = dec.ReadToken()
+			if body := strings.TrimLeft(tok.String(), jsonSpace); body != "" && (body[0] == '{' || body[0] == '[') {
+				numbers = append(numbers, tolerantNumbers(tok.String())...)
+			}
+		case jsontext.KindInvalid, jsontext.KindNull, jsontext.KindFalse, jsontext.KindTrue,
+			jsontext.KindBeginObject, jsontext.KindEndObject, jsontext.KindBeginArray, jsontext.KindEndArray:
+			_, err = dec.ReadToken()
 		}
-	case []any:
-		for _, item := range v {
-			numbers = append(numbers, numbersIn(item)...)
+		if err != nil {
+			return nil
 		}
-	case object:
-		for key, item := range v {
-			numbers = append(numbers, numbersIn(key)...)
-			numbers = append(numbers, numbersIn(item)...)
+		if dec.StackDepth() == 0 {
+			if _, err = dec.ReadToken(); !errors.Is(err, io.EOF) {
+				return nil
+			}
+			return numbers
 		}
 	}
-	return numbers
 }
 
 func countOutsideHandles(s, n string) int {

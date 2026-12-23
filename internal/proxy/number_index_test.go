@@ -34,12 +34,17 @@ func TestLaterSpellingCoversNumbers(t *testing.T) {
 					f := setup(t)
 					var handle string
 					for _, spelling := range tc.spellings {
-						h, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: spelling})
+						h, err := f.v.Register(t.Context(), vault.Entry{Type: token.PHONE, Value: spelling})
 						require.NoError(t, err)
 						require.True(t, handle == "" || handle == h)
 						handle = h
 					}
-					sent, _ := f.post(exchange{mode: mode, path: path, body: fmt.Sprintf(format, tc.number), reply: `{}`})
+					x := exchange{mode: mode, path: path, body: fmt.Sprintf(format, tc.number), reply: `{}`}
+					if tc.covered && path == chat {
+						require.Contains(t, f.refused(x), "[igy]")
+						x.body = fmt.Sprintf(`{"messages":[{"role":"user","content":"hi","code":%s}]}`, tc.number)
+					}
+					sent, _ := f.post(x)
 					root := fmt.Sprintf(`{"model":"fake","input":"hello","messages":[],"code":%s}`, tc.number)
 					if !tc.covered {
 						require.Contains(t, sent, tc.number)

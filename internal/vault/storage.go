@@ -4,8 +4,8 @@
 // Lookup and GetOrCreate prefer the exact spelling's owner, regardless of
 // type. Only the requested type's normalized form may supply a second
 // match. Normalization requires a whole-value shape match; otherwise the
-// input is opaque. Both operations reserve accepted spellings atomically
-// without transferring a previous owner's alias or changing its token.
+// input is opaque. Only Register reserves a new spelling of an existing
+// value. An automatic match never extends the saved spelling set.
 //
 // Passwords are byte-exact (D38): they may reuse an original of any type,
 // but never an alternate alias that would restore different bytes.
@@ -67,7 +67,17 @@ END;
 CREATE TABLE ignored (digest BLOB PRIMARY KEY) STRICT;
 CREATE TABLE notices (
  session TEXT NOT NULL, token TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(session,token,kind)
-) STRICT;`}
+) STRICT;`, `
+ALTER TABLE aliases ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0 CHECK(explicit IN (0,1,2));
+CREATE TABLE credential_classes (
+ token TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('KEY','PW'))
+) STRICT;
+CREATE TRIGGER retire_class AFTER UPDATE OF deleted ON entries
+WHEN OLD.deleted IS NULL AND NEW.deleted IS NOT NULL
+BEGIN
+ DELETE FROM credential_classes WHERE token=NEW.token;
+END;
+CREATE INDEX explicit_spellings ON aliases(token) WHERE explicit<>0;`}
 
 // SQLite derives sidecar permissions from the database even for read-only
 // header inspection. Tighten it first, then cover files created on first

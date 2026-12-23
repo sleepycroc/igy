@@ -58,6 +58,7 @@ type Result struct {
 // Engine borrows the caller's opened vault, including its injected clock
 // (vault.Options.Now). It does not cache plaintext between calls.
 type Engine struct {
+	plan   *spellingPlan
 	v      *vault.Vault
 	detect detector
 	policy exitcheck.Policy

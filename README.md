@@ -79,6 +79,38 @@ Other commands:
 
 ## Configuration and policy
 
+### Additional saved spellings
+
+Only `igy add` and explicit `.env` import can register another spelling under an existing
+handle. For example, `1-202-555-0175` and `1.202.555.0175` can share a PHONE handle.
+The first value is still the one restored. Proxy, hook and ignore operations do **not**
+save additional spellings. Seeing a variant masked once does not mean that variant is
+registered for future prompts. Register each spelling you need to protect explicitly.
+
+An addition needs a contiguous run of at least four letters or decimal digits that is
+not an escape fragment. Digits alone, JSON literals with optional punctuation, escape
+fragments such as `003c`, `u003c` and `x3c`, JSON member boundaries, and leading or
+trailing quotes, backslashes, commas, colons, brackets or braces are not accepted.
+An invalid addition returns an `[igy]` error. This does not restrict first saves.
+
+**An additional spelling enables a stricter policy for the entire vault.** Simple literal
+occurrences inside prose use the existing handle. Ambiguous matches, including ones
+touching a JSON string delimiter or continuing a number, are refused. A caller-supplied
+percent escape, Unicode escape, or string containing JSON (including a scalar) or JSON
+Lines can block the whole request even when unrelated to the spelling. The proxy
+also refuses `+` as a possible form space when a registered addition contains an ASCII space.
+It returns HTTP 400 before forwarding or committing staged writes. This affects serialized
+tool arguments too. Without additions, the normal catalog and saved-number path apply.
+
+**Older vaults:** old alias rows have no registration provenance. igy upgrades a vault
+only if all live reservations are verifiable original, lookup or original numeric forms.
+Otherwise opening fails with `[igy] unverified legacy spelling`. No values are purged.
+Keep the old vault and its recovery material. Initialize a separate `IGY_HOME` and
+explicitly register your originals and supported spellings there. Do not overwrite the
+old vault; handles in old transcripts will not resolve in a different vault.
+
+### Proxy settings
+
 `igy` reads `$IGY_HOME/config.toml` (default: `<user config dir>/igy/config.toml`). An invalid config is rejected and never widens permissions.
 
 ```toml

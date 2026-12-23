@@ -31,10 +31,8 @@ type identity struct {
 	password     bool
 }
 
-// CredentialClass reports the strongest live credential alias for a handle
-// and its resolved value (KEY before PW), or "" if neither was claimed.
-// Unlike Lookup it never reserves a spelling. SQL receives only keyed
-// digests of the value, never the value itself.
+// CredentialClass combines explicit aliases with automatic classification
+// of the original value. A classification never reserves additional bytes.
 func (v *Vault) CredentialClass(ctx context.Context, handle, value string) (token.Type, error) {
 	key, err := v.lookupKey(token.KEY, value)
 	if err != nil {
@@ -50,13 +48,21 @@ func (v *Vault) CredentialClass(ctx context.Context, handle, value string) (toke
 	}
 	var kind token.Type
 	err = v.db.QueryRowContext(ctx, `
-		SELECT CASE digest WHEN ?1 THEN ?4 ELSE ?5 END
-		FROM aliases WHERE token=?3 AND digest IN (?1,?2)
-		ORDER BY digest=?1 DESC LIMIT 1`, key, pw, handle, token.KEY, token.PW).Scan(&kind)
+		SELECT kind FROM (
+		  SELECT CASE digest WHEN ?1 THEN ?4 ELSE ?5 END AS kind
+		  FROM aliases WHERE token=?3 AND digest IN (?1,?2)
+		  UNION ALL SELECT kind FROM credential_classes WHERE token=?3
+		) ORDER BY kind LIMIT 1`, key, pw, handle, token.KEY, token.PW).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return staged, nil
 	}
 	return kind, err
+}
+
+func recordClass(ctx context.Context, tx *sql.Tx, handle string, kind token.Type) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO credential_classes(token,kind) VALUES(?,?)
+		ON CONFLICT(token) DO UPDATE SET kind=excluded.kind WHERE kind='PW' AND excluded.kind='KEY'`, handle, kind)
+	return err
 }
 
 func (v *Vault) identify(kind token.Type, value string) (identity, error) {

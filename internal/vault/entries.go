@@ -50,25 +50,42 @@ func (v *Vault) digest(domain, value string) []byte {
 	return mac.Sum(nil)
 }
 
-// GetOrCreate serializes the deny check, lookup and insert across processes.
+// GetOrCreate creates originals but never registers a later spelling.
 // Existing entries retain the first spelling, label and provider.
 func (v *Vault) GetOrCreate(ctx context.Context, in Entry) (string, error) {
-	return v.claim(ctx, in, true)
+	return v.claim(ctx, in, createEntry)
 }
 
-// Lookup reserves both accepted spellings on a hit, but never creates an
-// entry. Like GetOrCreate it needs an immediate write transaction.
+// Register validates a user's explicit addition without changing automatic
+// catalog claims. Check the resolved owner in the reservation transaction:
+// an original, including a repeated original, is not an added spelling.
+func (v *Vault) Register(ctx context.Context, in Entry) (string, error) {
+	if v.stage != nil {
+		return "", errStaged
+	}
+	return v.claim(ctx, in, registerEntry)
+}
+
+type claimMode uint8
+
+const (
+	lookupEntry claimMode = iota
+	createEntry
+	registerEntry
+)
+
+// Lookup identifies an owner without reserving the supplied bytes.
 func (v *Vault) Lookup(ctx context.Context, kind token.Type, value string) (string, error) {
-	return v.claim(ctx, Entry{Type: kind, Value: value}, false)
+	return v.claim(ctx, Entry{Type: kind, Value: value}, lookupEntry)
 }
 
-func (v *Vault) claim(ctx context.Context, in Entry, create bool) (string, error) {
+func (v *Vault) claim(ctx context.Context, in Entry, mode claimMode) (string, error) {
 	id, err := v.identify(in.Type, in.Value)
 	if err != nil {
 		return "", err
 	}
 	if v.stage != nil {
-		return v.stagedClaim(ctx, pending{Entry: in, identity: id}, create)
+		return v.stagedClaim(ctx, pending{Entry: in, identity: id}, mode != lookupEntry)
 	}
 	var handle string
 	err = v.write(ctx, func(tx *sql.Tx) error {
@@ -80,19 +97,61 @@ func (v *Vault) claim(ctx context.Context, in Entry, create bool) (string, error
 			return ErrDenied
 		}
 		found, e := id.lookup(ctx, tx)
-		if create && errors.Is(e, ErrUnknown) {
+		if mode != lookupEntry && errors.Is(e, ErrUnknown) {
 			found, e = v.insert(ctx, tx, pending{Entry: in, identity: id})
-		}
-		if e != nil {
-			return e
+			if e == nil {
+				e = id.reserve(ctx, tx, found)
+			}
+		} else if e == nil && mode != lookupEntry {
+			e = (pending{Entry: in, identity: id}).reuse(ctx, tx, found, mode)
 		}
 		handle = found
-		return id.reserve(ctx, tx, handle)
+		return e
 	})
 	if err != nil {
 		return "", err
 	}
 	return handle, nil
+}
+
+func (in pending) reuse(ctx context.Context, tx *sql.Tx, handle string, mode claimMode) error {
+	// Only a classification of the original bytes can strengthen the
+	// catalog's credential policy. Never reserve a detector's variant.
+	if mode != registerEntry && in.Type != token.KEY && in.Type != token.PW {
+		return nil
+	}
+	var original bool
+	const check = `SELECT exact=? FROM entries WHERE token=?`
+	if err := tx.QueryRowContext(ctx, check, in.exact.digest, handle).Scan(&original); err != nil {
+		return err
+	}
+	if mode != registerEntry {
+		if original {
+			return recordClass(ctx, tx, handle, in.Type)
+		}
+		return nil
+	}
+	if !original && !eligibleSpelling(in.Value) {
+		return ErrUnsafeAlias
+	}
+	if err := in.reserve(ctx, tx, handle); err != nil {
+		return err
+	}
+	if in.Type == token.KEY || in.Type == token.PW {
+		if err := recordClass(ctx, tx, handle, in.Type); err != nil {
+			return err
+		}
+	}
+	if original {
+		return nil
+	}
+	mark := 1
+	if strings.Contains(in.Value, " ") {
+		mark = 2
+	}
+	const markSpelling = `UPDATE aliases SET explicit=? WHERE digest=? AND token=?`
+	_, err := tx.ExecContext(ctx, markSpelling, mark, in.exact.digest, handle)
+	return err
 }
 
 type pending struct {

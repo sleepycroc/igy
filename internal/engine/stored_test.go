@@ -42,7 +42,7 @@ func checkStoredSpelling(t *testing.T, value string) {
 	// 49. New demoSecret addresses now receive credential policy immediately.
 	if value == "demoSecret" {
 		for _, spelling := range []string{address, strings.ToLower(address)} {
-			_, err := f.v.GetOrCreate(ctx, vault.Entry{Type: token.EMAIL, Value: spelling})
+			_, err := f.v.Register(ctx, vault.Entry{Type: token.EMAIL, Value: spelling})
 			require.NoError(t, err)
 		}
 	}

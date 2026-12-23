@@ -177,14 +177,17 @@ func TestNumberIndexProperty(t *testing.T) {
 					require.NoError(t, err)
 					var number string
 					for _, spelling := range spellings {
-						number, err = f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.PHONE, Value: spelling})
+						number, err = f.v.Register(t.Context(), vault.Entry{Type: token.PHONE, Value: spelling})
 						require.NoError(t, err)
 					}
 					doc := `{"a":[%s,` + unrelated + `,` + unrelated + `0],"p":%s}`
 					want := fmt.Sprintf(doc, strconv.Quote(pw), strconv.Quote(number))
-					require.Equal(t, want, forwarded(t, f, path, fmt.Sprintf(doc, short, phone)))
+					f.refuses(exchange{mode: mode, path: path}, fmt.Sprintf(doc, short, phone))
+					native := `{"input":"hi","messages":[],"meta":` + doc + `}`
+					sent, _ := f.post(exchange{mode: mode, path: path, body: fmt.Sprintf(native, short, phone), reply: `{}`})
+					require.Contains(t, sent, `"meta":`+want)
 					body := `{"model":"fake","messages":[{"role":"user","content":"hi"}],"input":"hi","` + field + `":%s}`
-					sent, _ := f.post(exchange{mode: mode, path: path, body: fmt.Sprintf(body, unrelated), reply: `{}`})
+					sent, _ = f.post(exchange{mode: mode, path: path, body: fmt.Sprintf(body, unrelated), reply: `{}`})
 					require.Contains(t, sent, `"`+field+`":`+unrelated)
 					for _, saved := range []string{short, phone} {
 						refusal := f.refused(exchange{mode: mode, path: path, body: fmt.Sprintf(body, saved)})
