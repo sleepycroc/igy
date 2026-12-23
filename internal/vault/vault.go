@@ -44,7 +44,6 @@ type Header struct {
 type Vault struct {
 	db      *sql.DB
 	stage   *stage
-	fresh   map[string]int
 	gen     *sync.Mutex
 	aead    cipher.AEAD
 	opts    Options

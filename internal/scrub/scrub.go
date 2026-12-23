@@ -73,7 +73,7 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 	}
 	// Resolve the entire selection before publishing any rewrite. Both
 	// passes use the same files, size limits and database selectors.
-	o.Engine, err = o.Engine.Prepare(ctx, func(discover func(string) error) error {
+	err = o.Engine.Prepare(ctx, func(discover func(string) error) error {
 		scan := o
 		scan.reserve = discover
 		var scanErr error

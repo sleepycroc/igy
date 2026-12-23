@@ -58,6 +58,30 @@ func TestFreshNormalizedPhone(t *testing.T) {
 	}
 }
 
+func TestFreshEncodedOriginal(t *testing.T) {
+	for _, spelling := range []string{`USER\u0040example.org`, `USER%40example.org`} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reverse=%t", spelling, reverse), func(t *testing.T) {
+				f := setup(t)
+				const original = "USER@example.org"
+				input := []string{`folder C:\src`, "use " + original, "prior " + spelling + "_backup"}
+				if reverse {
+					input[1], input[2] = input[2], input[1]
+				}
+				for range 2 {
+					got, err := f.e.MaskBatch(t.Context(), "", engine.UserInput, input)
+					require.NoError(t, err)
+					h, err := f.v.Lookup(t.Context(), token.EMAIL, original)
+					require.NoError(t, err)
+					for i, line := range input {
+						require.Equal(t, strings.NewReplacer(original, h, spelling, h).Replace(line), got[i].Text)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestLiteralPathMatrix(t *testing.T) {
 	for _, tc := range []struct {
 		kind          token.Type

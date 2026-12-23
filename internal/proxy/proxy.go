@@ -160,7 +160,9 @@ func (x *exchange) maskRequest(ctx context.Context, v *vault.Vault, header http.
 		return scan, masked, err
 	}
 	v.ResetStagedNotices()
-	render := &exchange{handler: x.handler, vault: v, engine: scan.engine, saved: scan.saved, path: x.path}
+	// The first escaped field may have built its matcher before discovery
+	// found an original. Rebuild it from the completed stage on demand.
+	render := &exchange{handler: x.handler, vault: v, engine: scan.engine, path: x.path}
 	masked, err = render.request(ctx, header, data)
 	return render, masked, err
 }

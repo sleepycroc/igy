@@ -19,18 +19,16 @@ const DeletedMarker = "⟦DELETED⟧"
 var ErrSource = errors.New("engine: invalid source")
 
 type message struct {
-	metadata  metadataIndex
-	ignored   map[string]bool
-	saved     map[string]detect.Kind
-	encoded   map[vault.Span]string
-	pending   []detect.Registered
-	projected []detect.Registered
-	numbers   []vault.Span
-	detect    detector
-	session   Session
-	source    Source
-	text      string
-	opts      detect.Options
+	metadata metadataIndex
+	ignored  map[string]bool
+	saved    map[string]detect.Kind
+	encoded  map[vault.Span]string
+	numbers  []vault.Span
+	detect   detector
+	session  Session
+	source   Source
+	text     string
+	opts     detect.Options
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
@@ -48,7 +46,7 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	if source != UserInput && source != ToolOutput && source != ModelBound {
 		return nil, ErrSource
 	}
-	render, err := e.Prepare(ctx, func(discover func(string) error) error {
+	err := e.Prepare(ctx, func(discover func(string) error) error {
 		for _, text := range texts {
 			if err := discover(text); err != nil {
 				return err
@@ -61,7 +59,7 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	}
 	results := make([]Result, len(texts))
 	for i, text := range texts {
-		results[i], err = render.MaskOutside(ctx, session, source, text, nil)
+		results[i], err = e.MaskOutside(ctx, session, source, text, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -69,10 +67,10 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	return results, nil
 }
 
-// Prepare returns a renderer scoped to one complete discovery unit.
+// Prepare commits discoveries before the normal saved-value matcher runs.
 // A file can stream its first pass without retaining the entire transcript.
 // No user timestamps or session notices are claimed during discovery.
-func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) (*Engine, error) {
+func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) error {
 	for range 3 {
 		v := e.v.Staged()
 		scan := e.With(v)
@@ -81,17 +79,13 @@ func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) e
 			return maskErr
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
-		render, err := v.CommitForRender(ctx)
-		if err == nil {
-			return e.With(render), nil
-		}
-		if !errors.Is(err, vault.ErrConflict) {
-			return nil, err
+		if err = v.Commit(ctx); !errors.Is(err, vault.ErrConflict) {
+			return err
 		}
 	}
-	return nil, vault.ErrConflict
+	return vault.ErrConflict
 }
 
 // MaskOutside masks one field of a unit. No detector for new values ever sees the bytes
@@ -205,18 +199,8 @@ func (e *Engine) loadCatalog(ctx context.Context) (message, error) {
 			return message{}, normErr
 		}
 		kind := detect.Kind(m.Type)
-		form := detect.Registered{Type: kind, Normalized: norm}
-		// Fresh originals and their normalized forms are literal matches
-		// only. A projection is not itself a stored spelling.
-		if e.v.PendingOriginal(m.Token) {
-			msg.pending = append(msg.pending, detect.Registered{Type: detect.Kind(effective), Normalized: r.Value})
-			if norm != r.Value {
-				msg.projected = append(msg.projected, form)
-			}
-			continue
-		}
 		msg.saved[r.Value] = detect.Kind(effective)
-		msg.opts.Registered = append(msg.opts.Registered, form)
+		msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: norm})
 		if norm != r.Value {
 			msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: r.Value})
 		}
