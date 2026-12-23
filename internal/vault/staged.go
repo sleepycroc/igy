@@ -27,7 +27,6 @@ type stage struct {
 	notices    map[Notice]bool
 	claimed    []Notice
 	alternates []stagedAlias
-	replayed   int
 }
 
 type stagedAlias struct {
@@ -78,6 +77,9 @@ func (v *Vault) write(ctx context.Context, fn func(*sql.Tx) error) error {
 // preference for the exact spelling.
 func (v *Vault) stagedLookup(ctx context.Context, id identity) (string, error) {
 	s := v.stage
+	if id.automatic {
+		return id.maskOwner(ctx, v.db, s)
+	}
 	if id.password {
 		if handle, ok := s.exact[string(id.exact.digest)]; ok {
 			return handle, nil

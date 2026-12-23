@@ -1,9 +1,71 @@
 package vault
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"slices"
 )
+
+// A classification is evidence for policy, not proof of ownership. Prefer
+// original bytes, then an exact reservation, then claimed strict identities
+// in kinds order. Finally consider every original under those same forms,
+// breaking ties by token. Staged and committed entries use the same order.
+func (id identity) maskOwner(ctx context.Context, q rowQuerier, s *stage) (string, error) {
+	if s != nil && s.exact[string(id.exact.digest)] != "" {
+		return s.exact[string(id.exact.digest)], nil
+	}
+	var handle string
+	err := q.QueryRowContext(ctx, `SELECT token FROM entries WHERE exact=? AND deleted IS NULL`,
+		id.exact.digest).Scan(&handle)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return handle, err
+	}
+	for _, digest := range append([][]byte{id.exact.digest, id.typed.digest}, id.forms...) {
+		if s != nil {
+			if a, ok := s.aliases[string(digest)]; ok {
+				return a.handle, nil
+			}
+		}
+		err = q.QueryRowContext(ctx, `SELECT token FROM aliases WHERE digest=?`, digest).Scan(&handle)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return handle, err
+		}
+	}
+	for _, digest := range id.forms {
+		var owner string
+		err = q.QueryRowContext(ctx, `SELECT token FROM original_forms WHERE digest=? ORDER BY token LIMIT 1`,
+			digest).Scan(&owner)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if s != nil {
+			owner = s.originalOwner(digest, owner)
+		}
+		if owner != "" {
+			return owner, nil
+		}
+	}
+	return "", ErrUnknown
+}
+
+func (s *stage) originalOwner(digest []byte, owner string) string {
+	for _, e := range s.entries {
+		if owner == "" || e.handle < owner {
+			if slices.ContainsFunc(e.forms, func(form []byte) bool { return bytes.Equal(form, digest) }) {
+				owner = e.handle
+			}
+		}
+	}
+	return owner
+}
+
+// PendingOriginal distinguishes a discovery in this unit from a previously
+// saved registration. Only the latter participates in escape expansion.
+func (v *Vault) PendingOriginal(handle string) bool {
+	return v.stage.entry(handle) != nil
+}
 
 // ScanAliases matches only exact reservations, not typed or numeric
 // projections. Originals are already in the engine's registered matcher.
@@ -69,15 +131,9 @@ func (v *Vault) stageAlias(ctx context.Context, a alias, handle string) error {
 	return nil
 }
 
-// ReplayAliases starts a new pass when a later field reserved a spelling
-// that an earlier field could have missed. Only the final pass owns notices.
-func (v *Vault) ReplayAliases() bool {
-	s := v.stage
-	if s == nil || s.replayed == len(s.alternates) {
-		return false
-	}
-	s.replayed = len(s.alternates)
-	clear(s.notices)
-	s.claimed = nil
-	return true
+// ResetStagedNotices discards provisional claims from request discovery.
+// The final pass must claim them in delivery order, not discovery order.
+func (v *Vault) ResetStagedNotices() {
+	clear(v.stage.notices)
+	v.stage.claimed = nil
 }

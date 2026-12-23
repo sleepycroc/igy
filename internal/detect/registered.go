@@ -76,24 +76,17 @@ func (s *scan) registered() {
 	// Only normalize bounded candidates, never a whole message as a phone
 	// number: that would join unrelated digit runs and lose source offsets.
 	if s.opts.Normalize != nil {
-		known := make(map[Registered]bool, len(s.opts.Registered))
-		for _, hit := range s.opts.Registered {
-			known[hit] = true
-		}
-		var alternates []Registered
 		for _, candidate := range s.matches {
-			raw := s.text[candidate.Start:candidate.End]
-			value := s.opts.Normalize(candidate.Type, raw)
-			literal := Registered{Type: candidate.Type, Normalized: raw}
-			if !known[literal] && value != "" && known[Registered{Type: candidate.Type, Normalized: value}] {
-				known[literal] = true
-				alternates = append(alternates, literal)
+			value := s.opts.Normalize(candidate.Type, s.text[candidate.Start:candidate.End])
+			n := root
+			for i := range len(value) {
+				n = n.step(value[i])
 			}
-		}
-		// A bounded match identifies the spelling; its other literal
-		// occurrences need not have detector boundaries, even earlier ones.
-		if len(alternates) != 0 {
-			s.search(build(alternates), s.text, nil)
+			for _, hit := range n.hits {
+				if hit.Type == candidate.Type && hit.Normalized == value {
+					s.add(hit.Type, candidate.span, registered)
+				}
+			}
 		}
 	}
 	s.search(root, s.text, nil)

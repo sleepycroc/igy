@@ -29,6 +29,7 @@ type identity struct {
 	number       *alias
 	typed, exact alias
 	password     bool
+	automatic    bool
 }
 
 // CredentialClass reports the strongest live credential alias for a handle
@@ -80,6 +81,9 @@ func (v *Vault) identify(kind token.Type, value string) (identity, error) {
 // Passwords may reuse an entry of any type only if its ciphertext restores
 // the exact input. An alternate spelling reserved by KEY is not that proof.
 func (id identity) lookup(ctx context.Context, q rowQuerier) (string, error) {
+	if id.automatic {
+		return id.maskOwner(ctx, q, nil)
+	}
 	var handle string
 	var err error
 	if id.password {

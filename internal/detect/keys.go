@@ -121,7 +121,11 @@ func (s *scan) environment(name, raw string, offset int) {
 		start++
 		value, _, _ = strings.Cut(value[1:], value[:1])
 	} else {
-		value, _, _ = strings.Cut(value, "#")
+		// Whitespace separating an unquoted value from a comment belongs
+		// to the assignment, not to the detected password's spelling.
+		if before, _, comment := strings.Cut(value, "#"); comment {
+			value = strings.TrimRight(before, " \t")
+		}
 	}
 	kind := Key
 	if strings.Contains(strings.ToLower(name), "passw") {

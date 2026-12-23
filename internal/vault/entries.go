@@ -53,20 +53,36 @@ func (v *Vault) digest(domain, value string) []byte {
 // GetOrCreate serializes the deny check, lookup and insert across processes.
 // Existing entries retain the first spelling, label and provider.
 func (v *Vault) GetOrCreate(ctx context.Context, in Entry) (string, error) {
-	return v.claim(ctx, in, true)
+	return v.claim(ctx, in, register)
+}
+
+type claimMode int
+
+const (
+	lookup claimMode = iota
+	register
+	automatic
+)
+
+// MaskOwner resolves a detected span across classifications. Only masking
+// uses this broader lookup; explicit PW registration remains byte-exact.
+func (v *Vault) MaskOwner(ctx context.Context, in Entry) (string, error) {
+	return v.claim(ctx, in, automatic)
 }
 
 // Lookup reserves both accepted spellings on a hit, but never creates an
 // entry. Like GetOrCreate it needs an immediate write transaction.
 func (v *Vault) Lookup(ctx context.Context, kind token.Type, value string) (string, error) {
-	return v.claim(ctx, Entry{Type: kind, Value: value}, false)
+	return v.claim(ctx, Entry{Type: kind, Value: value}, lookup)
 }
 
-func (v *Vault) claim(ctx context.Context, in Entry, create bool) (string, error) {
+func (v *Vault) claim(ctx context.Context, in Entry, mode claimMode) (string, error) {
 	id, err := v.identify(in.Type, in.Value)
 	if err != nil {
 		return "", err
 	}
+	id.automatic = mode == automatic
+	create := mode != lookup
 	if v.stage != nil {
 		return v.stagedClaim(ctx, pending{Entry: in, identity: id}, create)
 	}

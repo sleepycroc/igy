@@ -148,23 +148,20 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 
 const maskAttempts = 3
 
-// A detector may first recognize an alternate spelling in the last field.
-// Revisit the original request with those literal reservations before any
-// bytes leave the proxy. Fail closed if the set does not stabilize.
+// Use the same structural walk for discovery and rendering: in particular
+// neither pass may feed native number tokens to the text detectors. Only
+// the second exchange can publish notices or reach the upstream.
 func (x *exchange) maskRequest(ctx context.Context, v *vault.Vault, header http.Header, data []byte) (
 	*exchange, []byte, error,
 ) {
-	for range maskAttempts {
-		attempt := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
-		masked, err := attempt.request(ctx, header, data)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !v.ReplayAliases() {
-			return attempt, masked, nil
-		}
+	scan := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
+	if _, err := scan.request(ctx, header, data); err != nil {
+		return nil, nil, err
 	}
-	return nil, nil, errWire
+	v.ResetStagedNotices()
+	render := &exchange{handler: x.handler, vault: v, engine: scan.engine, saved: scan.saved, path: x.path}
+	masked, err := render.request(ctx, header, data)
+	return render, masked, err
 }
 
 func (x *exchange) known() bool {
