@@ -18,7 +18,7 @@ func TestImportPaddedKeyPreservesIdentityAndDeletion(t *testing.T) {
 		name, line string
 		deleted    bool
 	}{
-		{"reuse", `export OPENAI_API_KEY="  ` + key + `  " # test`, false},
+		{"alternate", `export OPENAI_API_KEY="  ` + key + `  " # test`, false},
 		{"denied", `export OPENAI_API_KEY="  ` + key + `  " # test`, true},
 		{"escaped padding", `OPENAI_API_KEY="\t` + key + `\t"`, true},
 		{"password variable", `DB_PASSWORD='  ` + key + `  '`, true},
@@ -38,8 +38,9 @@ func TestImportPaddedKeyPreservesIdentityAndDeletion(t *testing.T) {
 				require.ErrorIs(t, r.err, vault.ErrDenied)
 				require.Empty(t, r.out)
 			} else {
-				require.NoError(t, r.err)
-				require.Equal(t, "OPENAI_API_KEY -> "+handle+"\n", r.out)
+				require.ErrorContains(t, r.err, handle)
+				require.Empty(t, r.out)
+				require.NotContains(t, r.diagnostic, key)
 			}
 			require.Equal(t, before, success(t, "", "list", "--json"))
 		})

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -29,34 +30,75 @@ func runImport(cmd *cobra.Command, v *vault.Vault, args []string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
+	staged := v.Staged()
+	batch := importBatch{base: v, firstLine: make(map[string]int)}
+	var refused []error
 	lines := bufio.NewScanner(file)
 	for n := 1; lines.Scan(); n++ {
 		a, parseErr := assignment(lines.Text())
 		if parseErr != nil {
-			return fmt.Errorf("import line %d: %w", n, parseErr)
+			refused = append(refused, fmt.Errorf("import line %d: %w", n, parseErr))
+			continue
 		}
 		if a.value == "" {
 			continue
 		}
 		if detect.IsPlaceholderOrReference(a.value, a.literal) {
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: skipped (placeholder)\n", a.name); err != nil {
-				return err
-			}
+			fmt.Fprintf(&batch.output, "%s: skipped (placeholder)\n", a.name)
 			continue
 		}
 		entry := a.classify(detect.Options{Filename: args[0]})
 		if entry.Type == "" {
 			continue
 		}
-		handle, saveErr := v.GetOrCreate(cmd.Context(), entry)
+		handle, saveErr := register(cmd.Context(), staged, entry)
 		if saveErr != nil {
-			return fmt.Errorf("import line %d: %w", n, saveErr)
+			saveErr = batch.conflict(cmd.Context(), handle, saveErr)
+			refused = append(refused, fmt.Errorf("import line %d: %w", n, saveErr))
+			continue
 		}
-		if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s -> %s\n", a.name, handle); err != nil {
-			return err
-		}
+		batch.record(n, a.name, handle)
 	}
-	return lines.Err()
+	if err = lines.Err(); err != nil {
+		return err
+	}
+	if len(refused) != 0 {
+		return fmt.Errorf("[igy] nothing imported: %w", errors.Join(refused...))
+	}
+	if err = staged.Commit(cmd.Context()); err != nil {
+		return err
+	}
+	_, err = fmt.Fprint(cmd.OutOrStdout(), batch.output.String())
+	return err
+}
+
+type importBatch struct {
+	base      *vault.Vault
+	firstLine map[string]int
+	output    strings.Builder
+}
+
+// Name the earlier line rather than a provisional token that won't exist.
+func (b *importBatch) conflict(ctx context.Context, handle string, err error) error {
+	first := b.firstLine[handle]
+	if first == 0 || !errors.Is(err, errAlternate) {
+		return err
+	}
+	original, lookupErr := b.base.Resolve(ctx, handle)
+	if lookupErr != nil {
+		return lookupErr
+	}
+	if original.Status == vault.Unknown {
+		return fmt.Errorf("[igy] conflicts with line %d: %w", first, errAlternate)
+	}
+	return err
+}
+
+func (b *importBatch) record(line int, name, handle string) {
+	if b.firstLine[handle] == 0 {
+		b.firstLine[handle] = line
+	}
+	fmt.Fprintf(&b.output, "%s -> %s\n", name, handle)
 }
 
 var (
