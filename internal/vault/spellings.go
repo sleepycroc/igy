@@ -54,25 +54,29 @@ type SpellingIndex struct {
 	ctx    context.Context
 	data   windows
 	owners map[string]string
+	// FormSpace means at least one explicit spelling contains an ASCII space.
+	FormSpace bool
 }
 
 // AddedSpellings returns nil when the catalog alone handles this request.
 func (v *Vault) AddedSpellings(ctx context.Context) (index *SpellingIndex, err error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT size,fingerprint,scan,digest,token FROM aliases WHERE explicit=1`)
+	const query = `SELECT size,fingerprint,scan,digest,token,explicit FROM aliases WHERE explicit<>0`
+	rows, err := v.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
-		var size int
+		var size, mark int
 		var fp, scan, digest []byte
 		var owner string
-		if err = rows.Scan(&size, &fp, &scan, &digest, &owner); err != nil {
+		if err = rows.Scan(&size, &fp, &scan, &digest, &owner, &mark); err != nil {
 			return nil, err
 		}
 		if index == nil {
-			index = &SpellingIndex{v, ctx, newWindows(), make(map[string]string)}
+			index = &SpellingIndex{v: v, ctx: ctx, data: newWindows(), owners: make(map[string]string)}
 		}
+		index.FormSpace = index.FormSpace || mark == 2
 		if err = index.data.add(size, fp, scan); err != nil {
 			return nil, err
 		}

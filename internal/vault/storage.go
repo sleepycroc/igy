@@ -68,7 +68,7 @@ CREATE TABLE ignored (digest BLOB PRIMARY KEY) STRICT;
 CREATE TABLE notices (
  session TEXT NOT NULL, token TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(session,token,kind)
 ) STRICT;`, `
-ALTER TABLE aliases ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0 CHECK(explicit IN (0,1));
+ALTER TABLE aliases ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0 CHECK(explicit IN (0,1,2));
 CREATE TABLE credential_classes (
  token TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('KEY','PW'))
 ) STRICT;
@@ -77,7 +77,7 @@ WHEN OLD.deleted IS NULL AND NEW.deleted IS NOT NULL
 BEGIN
  DELETE FROM credential_classes WHERE token=NEW.token;
 END;
-CREATE INDEX explicit_spellings ON aliases(token) WHERE explicit=1;`}
+CREATE INDEX explicit_spellings ON aliases(token) WHERE explicit<>0;`}
 
 // SQLite derives sidecar permissions from the database even for read-only
 // header inspection. Tighten it first, then cover files created on first

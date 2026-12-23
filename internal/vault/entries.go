@@ -125,22 +125,32 @@ func (in pending) reuse(ctx context.Context, tx *sql.Tx, handle string, mode cla
 	if err := tx.QueryRowContext(ctx, check, in.exact.digest, handle).Scan(&original); err != nil {
 		return err
 	}
-	if original {
-		if mode != registerEntry {
+	if mode != registerEntry {
+		if original {
 			return recordClass(ctx, tx, handle, in.Type)
 		}
-		return in.reserve(ctx, tx, handle)
-	}
-	if mode != registerEntry {
 		return nil
 	}
-	if !eligibleSpelling(in.Value) {
+	if !original && !eligibleSpelling(in.Value) {
 		return ErrUnsafeAlias
 	}
 	if err := in.reserve(ctx, tx, handle); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE aliases SET explicit=1 WHERE digest=? AND token=?`, in.exact.digest, handle)
+	if in.Type == token.KEY || in.Type == token.PW {
+		if err := recordClass(ctx, tx, handle, in.Type); err != nil {
+			return err
+		}
+	}
+	if original {
+		return nil
+	}
+	mark := 1
+	if strings.Contains(in.Value, " ") {
+		mark = 2
+	}
+	const markSpelling = `UPDATE aliases SET explicit=? WHERE digest=? AND token=?`
+	_, err := tx.ExecContext(ctx, markSpelling, mark, in.exact.digest, handle)
 	return err
 }
 

@@ -30,6 +30,13 @@ func TestCredentialClassReadsOnlyAcceptedAliasesAcrossConnections(t *testing.T) 
 		got, readErr := reader.CredentialClass(ctx, handle, value)
 		require.NoError(t, readErr)
 		require.Equal(t, want, got)
+		list, readErr := reader.List(ctx)
+		require.NoError(t, readErr)
+		for _, entry := range list {
+			if entry.Token == handle {
+				require.Equal(t, want, entry.Credential)
+			}
+		}
 	}
 	check(h, "")
 	require.Equal(t, h, add(t, v, Entry{Type: token.PW, Value: value}))

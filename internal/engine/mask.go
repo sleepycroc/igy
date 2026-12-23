@@ -160,10 +160,7 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 		if r.Status != vault.Live {
 			return message{}, vault.ErrDenied
 		}
-		effective, classErr := e.effectiveType(ctx, m, r.Value)
-		if classErr != nil {
-			return message{}, classErr
-		}
+		effective := stricter(m.Type, m.Credential)
 		msg.saved[r.Value] = detect.Kind(effective)
 		msg.kinds[m.Token] = detect.Kind(effective)
 		ignored, ignoreErr := e.v.Ignored(ctx, effective, r.Value)
@@ -191,17 +188,6 @@ func (e *Engine) catalog(ctx context.Context) (message, error) {
 		}
 	}
 	return msg, nil
-}
-
-func (e *Engine) effectiveType(ctx context.Context, m vault.Metadata, value string) (token.Type, error) {
-	if m.Type == token.KEY {
-		return m.Type, nil
-	}
-	kind, err := e.v.CredentialClass(ctx, m.Token, value)
-	if err != nil {
-		return "", fmt.Errorf("read credential class: %w", err)
-	}
-	return stricter(m.Type, kind), nil
 }
 
 func (e *Engine) replace(ctx context.Context, msg message, m match) (string, string, error) {

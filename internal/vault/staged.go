@@ -238,7 +238,8 @@ func (s *stage) metadata() []Metadata {
 	for _, e := range s.entries {
 		list = append(list, Metadata{
 			Token: e.handle, Type: e.Type, Provider: e.Provider, Evidence: e.Evidence, Label: e.Label,
-			Created: timestamp(sql.NullInt64{Int64: e.created, Valid: true}),
+			Created:    timestamp(sql.NullInt64{Int64: e.created, Valid: true}),
+			Credential: s.classes[e.handle],
 		})
 	}
 	return list

@@ -16,7 +16,7 @@ import (
 var (
 	// ErrUnsafeSpelling refuses caller text outside the literal-only policy.
 	ErrUnsafeSpelling = errors.New("[igy] cannot safely mask a registered spelling")
-	encodedText       = regexp.MustCompile(`\+|%[[:xdigit:]]{2}|\\u[[:xdigit:]]{4}`)
+	encodedText       = regexp.MustCompile(`%[[:xdigit:]]{2}|\\u[[:xdigit:]]{4}`)
 	wireUnicode       = regexp.MustCompile(`\\u[[:xdigit:]]{4}`)
 )
 
@@ -97,7 +97,7 @@ func nestedRecord(s string) bool {
 func (p *spellingPlan) inspect(text string, quoted, output bool) error {
 	// A form can encode all its spaces as '+' with no percent triplet.
 	// Treat it as ambiguous rather than constructing a decoded view.
-	if !output && (encodedText.MatchString(text) || nestedRecord(text)) {
+	if !output && p.encoded(text) {
 		return ErrUnsafeSpelling
 	}
 	hits, err := p.callerHits(text)
@@ -118,6 +118,10 @@ func (p *spellingPlan) inspect(text string, quoted, output bool) error {
 	}
 	p.edits[text] = hits
 	return nil
+}
+
+func (p *spellingPlan) encoded(text string) bool {
+	return p.index.FormSpace && strings.Contains(text, "+") || encodedText.MatchString(text) || nestedRecord(text)
 }
 
 // A handle splits regions; no match can consume its bytes or bridge it.

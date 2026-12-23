@@ -96,9 +96,10 @@ An invalid addition returns an `[igy]` error. This does not restrict first saves
 **An additional spelling enables a stricter policy for the entire vault.** Simple literal
 occurrences inside prose use the existing handle. Ambiguous matches, including ones
 touching a JSON string delimiter or continuing a number, are refused. A caller-supplied
-percent escape, Unicode escape, `+` (a possible form space), or string containing JSON (including a scalar) or JSON
+percent escape, Unicode escape, or string containing JSON (including a scalar) or JSON
 Lines can block the whole request even when unrelated to the spelling. The proxy
-returns HTTP 400 before forwarding or committing staged writes. This affects serialized
+also refuses `+` as a possible form space when a registered addition contains an ASCII space.
+It returns HTTP 400 before forwarding or committing staged writes. This affects serialized
 tool arguments too. Without additions, the normal catalog and saved-number path apply.
 
 **Older vaults:** old alias rows have no registration provenance. igy upgrades a vault
