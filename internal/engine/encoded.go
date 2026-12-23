@@ -78,6 +78,22 @@ type spellingScan struct {
 	message
 }
 
+// A normalized projection that cuts an escape in serialized JSON is
+// not a complete spelling at this layer. Widening it would claim a
+// different value. Exact originals are matched separately.
+func (msg message) projections() []detect.Finding {
+	hits := msg.detect(msg.text, detect.Options{Registered: msg.projected, RegisteredOnly: true})
+	if len(hits) == 0 || !strings.Contains(msg.text, `\`) || !json.Valid([]byte(msg.text)) {
+		return hits
+	}
+	units := exitcheck.JSONEscapeUnits(msg.text)
+	return slices.DeleteFunc(hits, func(f detect.Finding) bool {
+		_, start := units[f.Start]
+		_, end := units[f.End]
+		return start || end
+	})
+}
+
 // Bind matches to occurrences, not strings. The same bytes can be a
 // complete value in one member and the tail of a newline escape in another.
 func (s *spellingScan) layer(text string, raw func(int) int) {

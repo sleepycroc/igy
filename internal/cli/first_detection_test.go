@@ -41,11 +41,26 @@ func TestFirstDetectionPreservesSurroundingBytes(t *testing.T) {
 	}
 }
 
+func TestFreshNormalizedCopy(t *testing.T) {
+	const text = "use USER@example.org; prior ...user@example.org_backup"
+	for _, surface := range []string{"argv", "pipe", "omo", "omo-result", "claude-post", "claude", "codex"} {
+		t.Run(surface, func(t *testing.T) {
+			initialize(t)
+			got := firstDelivery(t, surface, text)
+			h, err := opened(t).Lookup(t.Context(), token.EMAIL, "USER@example.org")
+			require.NoError(t, err)
+			want := "use " + h + "; prior ..." + h + "_backup"
+			require.Equal(t, want, got)
+			require.Equal(t, want, firstDelivery(t, surface, text))
+		})
+	}
+}
+
 func firstDelivery(t *testing.T, surface, text string) string {
 	t.Helper()
 	dir := t.TempDir()
 	switch surface {
-	case "argv":
+	case "argv", "pipe":
 		child := filepath.Join(dir, "harness")
 		record := filepath.Join(dir, "argv")
 		out, err := exec.CommandContext(t.Context(), "go", "build", "-o", child, "../wrap/testdata/harness").CombinedOutput()
@@ -53,7 +68,11 @@ func firstDelivery(t *testing.T, surface, text string) string {
 		t.Setenv("FAKE_EXIT", "0")
 		t.Setenv("FAKE_TTY", "")
 		t.Setenv("FAKE_RECORD", record)
-		success(t, "", "run", child, text)
+		if surface == "pipe" {
+			success(t, text, "run", child)
+		} else {
+			success(t, "", "run", child, text)
+		}
 		data, readErr := os.ReadFile(record)
 		require.NoError(t, readErr)
 		return string(data)
@@ -62,6 +81,21 @@ func firstDelivery(t *testing.T, surface, text string) string {
 		var result struct{ Text string }
 		require.NoError(t, json.Unmarshal([]byte(success(t, payload, "hook", "omo", "input")), &result))
 		return result.Text
+	case "omo-result":
+		payload := fmt.Sprintf(`{"sessionId":"s","event":{"type":"tool_result","toolName":"bash",`+
+			`"toolCallId":"r","content":[{"type":"text","text":%q}]}}`, text)
+		var result struct{ Content []struct{ Text string } }
+		require.NoError(t, json.Unmarshal([]byte(success(t, payload, "hook", "omo", "tool_result")), &result))
+		require.NotEmpty(t, result.Content)
+		return result.Content[0].Text
+	case "claude-post":
+		payload := fmt.Sprintf(`{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash",`+
+			`"tool_response":{"stdout":%q,"stderr":"","interrupted":false}}`, text)
+		var result struct {
+			HookSpecificOutput struct{ UpdatedToolOutput struct{ Stdout string } }
+		}
+		require.NoError(t, json.Unmarshal([]byte(success(t, payload, "hook", "claude", "PostToolUse")), &result))
+		return result.HookSpecificOutput.UpdatedToolOutput.Stdout
 	}
 	sub, name := "projects", "sample.jsonl"
 	if surface == "codex" {

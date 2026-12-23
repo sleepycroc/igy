@@ -13,6 +13,23 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
+func TestFreshNormalizedPaste(t *testing.T) {
+	r, _ := runnerFixture(t)
+	var child bytes.Buffer
+	s := inputStream{runner: r, dest: &child}
+	s.requested.Store(true)
+	const input = pasteStart + "use USER@example.org; prior ...user@example.org_backup" + pasteEnd
+	require.NoError(t, s.write(t.Context(), []byte(input)))
+	got := child.String()
+	spans := token.Scan(got)
+	require.Len(t, spans, 2)
+	h := got[spans[0].Start:spans[0].End]
+	require.Equal(t, pasteStart+"use "+h+"; prior ..."+h+"_backup"+pasteEnd, got)
+	child.Reset()
+	require.NoError(t, s.write(t.Context(), []byte(input)))
+	require.Equal(t, got, child.String())
+}
+
 func TestFirstDetectionPreservesPasteBoundaries(t *testing.T) {
 	r, _ := runnerFixture(t)
 	var child bytes.Buffer

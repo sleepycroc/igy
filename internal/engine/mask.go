@@ -19,17 +19,18 @@ const DeletedMarker = "⟦DELETED⟧"
 var ErrSource = errors.New("engine: invalid source")
 
 type message struct {
-	metadata metadataIndex
-	ignored  map[string]bool
-	saved    map[string]detect.Kind
-	encoded  map[vault.Span]string
-	pending  []detect.Registered
-	numbers  []vault.Span
-	detect   detector
-	session  Session
-	source   Source
-	text     string
-	opts     detect.Options
+	metadata  metadataIndex
+	ignored   map[string]bool
+	saved     map[string]detect.Kind
+	encoded   map[vault.Span]string
+	pending   []detect.Registered
+	projected []detect.Registered
+	numbers   []vault.Span
+	detect    detector
+	session   Session
+	source    Source
+	text      string
+	opts      detect.Options
 }
 
 // Mask replaces sensitive byte ranges and returns safe, separate notice lines.
@@ -199,19 +200,23 @@ func (e *Engine) loadCatalog(ctx context.Context) (message, error) {
 		if ignored {
 			msg.ignored[r.Value] = true
 		}
-		// A new literal needs attribution but not escape expansion: widening
-		// its first detected span can consume an adjacent path separator.
-		if e.v.PendingOriginal(m.Token) {
-			msg.pending = append(msg.pending, detect.Registered{Type: detect.Kind(effective), Normalized: r.Value})
-			continue
-		}
-		msg.saved[r.Value] = detect.Kind(effective)
 		norm, normErr := token.Normalize(m.Type, r.Value)
 		if normErr != nil {
 			return message{}, normErr
 		}
 		kind := detect.Kind(m.Type)
-		msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: norm})
+		form := detect.Registered{Type: kind, Normalized: norm}
+		// Fresh originals and their normalized forms are literal matches
+		// only. A projection is not itself a stored spelling.
+		if e.v.PendingOriginal(m.Token) {
+			msg.pending = append(msg.pending, detect.Registered{Type: detect.Kind(effective), Normalized: r.Value})
+			if norm != r.Value {
+				msg.projected = append(msg.projected, form)
+			}
+			continue
+		}
+		msg.saved[r.Value] = detect.Kind(effective)
+		msg.opts.Registered = append(msg.opts.Registered, form)
 		if norm != r.Value {
 			msg.opts.Registered = append(msg.opts.Registered, detect.Registered{Type: kind, Normalized: r.Value})
 		}

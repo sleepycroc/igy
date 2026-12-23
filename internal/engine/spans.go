@@ -52,6 +52,9 @@ func (e *Engine) findings(ctx context.Context, msg message) ([]detect.Finding, e
 		opts := detect.Options{Registered: msg.pending, RegisteredOnly: true}
 		found = append(found, msg.detect(msg.text, opts)...)
 	}
+	if len(msg.projected) != 0 {
+		found = append(found, msg.projections()...)
+	}
 	err = e.v.ScanAliases(ctx, msg.text, func(span vault.Span, handle string) {
 		found = append(found, detect.Finding{
 			Start: span.Start, End: span.End, Type: detect.Kind(msg.metadata[handle].Type), Registered: true,
