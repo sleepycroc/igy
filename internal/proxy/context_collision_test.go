@@ -48,6 +48,7 @@ func TestContextChecksCarrierCopies(t *testing.T) {
 		{"AB33", `"{\"note\":\"A\\u004233\"}"`},
 		{"u0042", `"\u0042"`},
 		{"4B", `"%4B"`},
+		{"Dawn9R", `"Dawn9R"`},
 	} {
 		t.Run(tc.other, func(t *testing.T) {
 			stage := proxy.DocumentFixture{Engine: e, Vault: f.v.Staged()}
@@ -55,6 +56,23 @@ func TestContextChecksCarrierCopies(t *testing.T) {
 				`"},{"role":"user","content":` + tc.other + `}]}`
 			sent := stage.MaskChat(t, proxy.Restore, body)
 			require.Equal(t, userContents(t, body), userContents(t, sent))
+			require.Zero(t, stage.Vault.StagedRevision())
+		})
+	}
+}
+
+func TestContextKeepsDeclaredTool(t *testing.T) {
+	f := setup(t)
+	e, err := engine.New(f.cfg, f.v)
+	require.NoError(t, err)
+	const body = `{"tools":[{"type":"function","function":{"name":"bash"}}],` +
+		`"messages":[{"role":"user","content":"--password bash"}]}`
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		t.Run(string(mode), func(t *testing.T) {
+			stage := proxy.DocumentFixture{Engine: e, Vault: f.v.Staged()}
+			sent := stage.MaskChat(t, mode, body)
+			require.Contains(t, sent, `"name":"bash"`)
+			require.Equal(t, []string{"--password bash"}, userContents(t, sent))
 			require.Zero(t, stage.Vault.StagedRevision())
 		})
 	}

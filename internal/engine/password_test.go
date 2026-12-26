@@ -82,7 +82,7 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 		{"비번은 `", "Peach80", "`야"},
 		{`"password": `, "Lilac71", ""},
 		{"{\"password\"\n: \"", "Lilac73", `"}`},
-		{`{"password":"`, "[95317]", `"}`},
+		{`{"password":"`, "[Oak95317]", `"}`},
 		{`{"stdout":"[INFO] DB_PASSWORD=`, "Gull88", `","code":0}`},
 		{"curl -u admin:", "Fir24", " https://api.internal/x"},
 		{"<password>", "Fir30", "</password>"},
@@ -152,6 +152,7 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 
 func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	for _, text := range []string{
+		`{"password":"[95317]"}`, `{"password":":true","ok":true}`, `{"password":"[42]","n":[42]}`,
 		"client --db-password -984213", "비번은 1234 정책에 따라", "비밀번호: 1357 알려주지 마",
 		"client --password -v", "client --password --verbose", "client --password -abc",
 		"pw xxx임", "비번은 $VAR인데", "비밀번호: changeme라고", "pw ****임", "비번은 <your-password>임",

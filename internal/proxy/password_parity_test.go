@@ -57,7 +57,7 @@ func inlinePasswordWire(t *testing.T, row int, want string) string {
 // Only top-level byte-identical values may differ from the original
 // conversation. Nested, escaped and numeric cases use main's verdict.
 func (d depthGroup) passwordVerdict(row [2]int, got string) (string, error) {
-	const first, second = "⟦PW:#1⟧", "⟦PW:#2⟧"
+	const first = "⟦PW:#1⟧"
 	j := row[1]
 	want, notices := d.Base[j], pwNotices(first)
 	switch row {
@@ -68,18 +68,6 @@ func (d depthGroup) passwordVerdict(row [2]int, got string) (string, error) {
 		notices = pwNotices(first, old)
 	case [2]int{128, 13}:
 		want = strings.ReplaceAll(want, "fake,Breeze", first)
-	case [2]int{143, 5}:
-		// The email is still #1. The bracketed password is not numeric.
-		masked, info, _ := strings.Cut(pwNotices(second), `\n[igy] token info:`)
-		want = strings.NewReplacer(
-			"[42]", second,
-			`\n[igy] masked:`, masked+`\n[igy] masked:`,
-			`\n[igy] token info:`, `\n[igy] token info:`+info+`\n[igy] token info:`,
-		).Replace(want)
-		return d.checkPasswordWire(j, want, got)
-	case [2]int{143, 14}:
-		want = strings.ReplaceAll(want, "[42]", second)
-		notices = pwNotices(second)
 	default:
 		return d.verdict(j, got)
 	}

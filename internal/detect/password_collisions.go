@@ -14,6 +14,28 @@ var (
 	percentUnit        = regexp.MustCompile(`%[[:xdigit:]]{2}`)
 )
 
+// Registered matches can hide either edge of a later placeholder. Require
+// three shared bytes at a boundary; containment has no minimum length.
+func overlapsLiteral(value, literal string) bool {
+	if strings.Contains(literal, value) || strings.Contains(value, literal) {
+		return true
+	}
+	for n := 3; n < min(len(value), len(literal)); n++ {
+		if strings.HasSuffix(value, literal[:n]) || strings.HasPrefix(value, literal[len(literal)-n:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// A complete JSON string can be a callable name, ID or enum. Unlike an
+// object key, it vetoes only exact copies outside credential positions.
+func (s ContextScope) checkWholeValue(name, value string) {
+	if _, candidate := s.candidates[value]; candidate && !memberName.MatchString(name) {
+		s.candidates[value] = true
+	}
+}
+
 func (s ContextScope) checkField(name, raw, value string) {
 	switch name {
 	case "role", "model", "type":
@@ -40,6 +62,12 @@ func (s ContextScope) checkField(name, raw, value string) {
 func (s ContextScope) Check(text string) {
 	if len(s.candidates) == 0 {
 		return
+	}
+	// Revisit JSON after all candidates are known, rather than retaining
+	// every string from a streamed transcript. This is inside the carrier.
+	if strings.Contains(text, `"`) {
+		s.carrier = false
+		s.records(text, nil)
 	}
 	s.checkView(text, collisionView{text: text, raw: text})
 	if strings.ContainsAny(text, `\%`) {

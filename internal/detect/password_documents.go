@@ -35,12 +35,13 @@ func NewContextScope() ContextScope {
 	}
 }
 
-var numericPassword = regexp.MustCompile(`^[+\-.\pN]+$|^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$`)
+// A saved spelling can span several JSON tokens, not just a single number.
+var jsonSyntaxOnly = regexp.MustCompile(`^(?:true|false|null|[{}\[\]:,"\s\p{Z}\pN.+eE-])+$`)
 
 // Allows reports whether a new registration can safely replay in this unit.
 func (s ContextScope) Allows(candidate ContextValue) bool {
 	value := candidate.Value
-	if blocked := s.candidates[value]; blocked || !content.MatchString(value) || numericPassword.MatchString(value) {
+	if s.candidates[value] || !content.MatchString(value) || jsonSyntaxOnly.MatchString(value) {
 		return false
 	}
 	// Saved values replay byte-for-byte inside later requests. Protect
@@ -49,7 +50,7 @@ func (s ContextScope) Allows(candidate ContextValue) bool {
 		"<your-password>", "xxx", "****", "changeme", "${DB_PASSWORD}", "$PASSWORD",
 		"password: must be 8+ chars", "true", "false", "null",
 	} {
-		if strings.Contains(literal, value) {
+		if overlapsLiteral(value, literal) {
 			return false
 		}
 	}
@@ -187,13 +188,13 @@ func (s ContextScope) document(raw json.RawMessage, base int, visit fieldVisitor
 			s.reserved[string(token[1:len(token)-1])] = struct{}{}
 			continue
 		}
+		s.checkWholeValue(name, string(value))
 		if s.carrier {
 			s.checkField(name, string(token[1:len(token)-1]), string(value))
 			name = ""
 			continue
 		}
-		// An opaque string like "[95317]" contains no nested string.
-		// Preserve that top-level password; skip serialized command logs.
+		// Skip serialized command logs, not ordinary opaque strings.
 		nested := s.records(string(value), nil)
 		if visit != nil && nested && strings.Contains(string(value), `"`) {
 			s.nested[string(value)] = struct{}{}

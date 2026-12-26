@@ -20,6 +20,11 @@ func TestContextCollisions(t *testing.T) {
 		{"--password must", "password: must be 8+ chars"},
 		{"--password xyz", "Azxyz899"},
 		{"--password AB33", `{"AB33":"note"}`},
+		{"--password AB33", `{"note":"AB33"}`},
+		{"--password bash", `{"tools":[{"function":{"name":"bash"}}]}`},
+		{"--password Cedar97", `["Cedar97"]`},
+		{"--password 'pw xxx'", "pw xxx"},
+		{"--password 'pw changeme'", "pw changeme"},
 		{"--password AB33", `{"A\u004233":"note"}`},
 		{"--password AB33", `{"note":"A\u004233"}`},
 		{"--password AB33", `{"note":"{\"k\":\"A\\u004233\"}"}`},
@@ -63,7 +68,7 @@ func TestCollisionKeepsIndependentKey(t *testing.T) {
 func TestWholeCopiesShareContext(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
-	input := []string{`{"note":"AB33"}`, "--password AB33"}
+	input := []string{`{"password":"AB33"}`, "--password AB33", "AB33"}
 	got, err := f.e.MaskBatch(ctx, "", engine.UserInput, input)
 	require.NoError(t, err)
 	h, err := f.v.Lookup(ctx, token.PW, "AB33")
@@ -86,6 +91,17 @@ func TestContextProtectsLaterLiterals(t *testing.T) {
 		{"--password tru", `{"n":true}`},
 		{"--password als", `{"n":false}`},
 		{"--password ull", `{"n":null}`},
+		{"--password ':true'", `{"n":true}`},
+		{"--password '[42]'", `{"n":[42]}`},
+		{"--password '[1,2]'", `{"n":[1,2]}`},
+		{"--password ':1e5'", `{"n":1e5}`},
+		{"--password 'false,'", `[false,1]`},
+		{"--password 'null]'", `[null]`},
+		{"--password 'pw xxx'", "pw xxx"},
+		{"--password 'pw change'", "pw changeme"},
+		{"--password ': xxx'", "password: xxx"},
+		{"--password 'pw cha'", "pw changeme"},
+		{"--password 'eme more'", "pw changeme more"},
 	} {
 		t.Run(tc.first, func(t *testing.T) {
 			f := setup(t)
@@ -101,4 +117,17 @@ func TestContextProtectsLaterLiterals(t *testing.T) {
 			require.Empty(t, list)
 		})
 	}
+}
+
+func TestProtectedPhraseKeepsRefusal(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	_, err := f.e.Mask(ctx, "", engine.UserInput, "--password 'pw change'")
+	require.NoError(t, err)
+	next, err := f.e.Mask(ctx, "", engine.UserInput, "pw changeme")
+	require.NoError(t, err)
+	result, err := f.e.Restore(ctx, "", exitcheck.Command{}, next.Text)
+	require.NoError(t, err)
+	require.NotNil(t, result.Block)
+	require.Equal(t, exitcheck.Placeholder, result.Block.Reason)
 }
