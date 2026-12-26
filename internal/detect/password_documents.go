@@ -20,21 +20,27 @@ type ContextValue struct {
 // ContextScope excludes spellings a new registration could rewrite in
 // a scalar or out-of-scope encoded field elsewhere in the same unit.
 type ContextScope struct {
-	reserved map[string]struct{}
-	nested   map[string]struct{}
+	reserved   map[string]struct{}
+	nested     map[string]struct{}
+	candidates map[string]bool
+	carrier    bool
 }
 
 // NewContextScope starts one request, batch or transcript selection.
 func NewContextScope() ContextScope {
-	return ContextScope{reserved: make(map[string]struct{}), nested: make(map[string]struct{})}
+	return ContextScope{
+		reserved:   make(map[string]struct{}),
+		nested:     make(map[string]struct{}),
+		candidates: make(map[string]bool),
+	}
 }
 
 var numericPassword = regexp.MustCompile(`^[+\-.\pN]+$|^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$`)
 
-// Allows reports whether a new registration can leave JSON scalars intact.
+// Allows reports whether a new registration can safely replay in this unit.
 func (s ContextScope) Allows(candidate ContextValue) bool {
 	value := candidate.Value
-	if !content.MatchString(value) || numericPassword.MatchString(value) {
+	if blocked := s.candidates[value]; blocked || !content.MatchString(value) || numericPassword.MatchString(value) {
 		return false
 	}
 	switch value {
@@ -61,7 +67,10 @@ func (s ContextScope) Allows(candidate ContextValue) bool {
 
 // ContextValues handles an individual input without a surrounding batch.
 func ContextValues(text string, opts Options) []ContextValue {
-	return NewContextScope().Values(text, opts)
+	scope := NewContextScope()
+	hits := scope.Values(text, opts)
+	scope.Check(text)
+	return slices.DeleteFunc(hits, func(v ContextValue) bool { return !scope.Allows(v) })
 }
 
 // Values visits plain text and top-level string values. Nested documents
@@ -75,11 +84,23 @@ func (s ContextScope) Values(text string, opts Options) []ContextValue {
 		result = append(result, s.fieldValues(field, start, name, opts)...)
 	}
 	s.records(text, visit)
-	return slices.DeleteFunc(result, func(v ContextValue) bool { return !s.Allows(v) })
+	return slices.DeleteFunc(result, func(v ContextValue) bool {
+		if !s.Allows(v) {
+			return true
+		}
+		s.candidates[v.Value] = false
+		return false
+	})
 }
 
-// Observe collects scalar exclusions without running contextual discovery.
-func (s ContextScope) Observe(text string) { s.records(text, nil) }
+// CheckCarrier walks the native envelope once after candidate collection.
+// The value receiver keeps this mode local to the carrier walk.
+func (s ContextScope) CheckCarrier(body []byte) {
+	if len(s.candidates) != 0 {
+		s.carrier = true
+		s.document(body, 0, nil)
+	}
+}
 
 type fieldVisitor func(raw string, start int, name string)
 
@@ -156,6 +177,13 @@ func (s ContextScope) document(raw json.RawMessage, base int, visit fieldVisitor
 		}
 		if strings.HasPrefix(strings.TrimLeft(text[end:], " \t\r\n"), ":") {
 			name = string(value)
+			s.reserved[name] = struct{}{}
+			s.reserved[string(token[1:len(token)-1])] = struct{}{}
+			continue
+		}
+		if s.carrier {
+			s.checkField(name, string(token[1:len(token)-1]), string(value))
+			name = ""
 			continue
 		}
 		// An opaque string like "[95317]" contains no nested string.

@@ -17,6 +17,14 @@ func TestPasswordReviewCorpus(t *testing.T) {
 	const key = `ghp_Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7xXx`
 	for _, marked := range []string{
 		key,
+		`{"password":"AB33","note":"A\u004233"}`, `{"password":"AB33","note":"A%4233"}`,
+		`{"password":"AB33","AB33":"note"}`, `{"password":"AB33","note":"preAB33"}`,
+		`{"password":"AB33","note":"AB33후"}`, `{"password":"|AB33|","note":"AB33"}`,
+		`{"password":"u0042","note":"\u0042"}`, `{"password":"A/B33","note":"A\/B33"}`,
+		`--password xxx, next`, `client --password xxx.`, `--password changeme, next`, `--password xxx]`,
+		`client --password |secret!|`, `client --password "|xxx,|"`,
+		"--password xxx\u00a0--dry-run", "--password changeme\u00a0--dry-run",
+		"--password must\npassword: must be 8+ chars", "--password your\n--password <your-password>",
 		`client --password |-8zH92|`, `client --db-password -984213`, `mysql --password -Tango93`,
 		`client --password -v`, `client --password --verbose`, `client --password -abc`,
 		`client --password |-a_b|`, `client --password |--8abc|`, `client --password="|-abc|"`,

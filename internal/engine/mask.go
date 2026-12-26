@@ -70,7 +70,7 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 
 // Prepare visits the entire unit for original registrations before adding
 // context. The visitor must be replayable; files can stream each pass
-// without retaining the transcript. Both passes commit together.
+// without retaining the transcript. All registrations commit together.
 func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) error {
 	discover := func(scan *Engine) error {
 		return visit(func(text string) error {
@@ -81,11 +81,18 @@ func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) e
 	for range 3 {
 		v := e.v.Staged()
 		scan := e.With(v)
-		// Collect scalar exclusions across the entire selection before
-		// the second visit can register even its first contextual match.
-		scan.contextual = detect.NewContextScope().Values
+		scope := detect.NewContextScope()
+		scan.contextual = scope.Values
 		pending := false
 		err := discover(scan.Originals(func() { pending = true }))
+		if err == nil && pending {
+			// Revisit the full selection: a later candidate may collide
+			// with an earlier field. Do not retain whole scrub histories.
+			err = visit(func(text string) error {
+				scope.Check(text)
+				return nil
+			})
+		}
 		if err == nil && pending {
 			err = discover(scan)
 		}

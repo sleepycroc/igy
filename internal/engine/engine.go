@@ -137,12 +137,12 @@ func (e *Engine) Originals(pending func()) *Engine {
 // used, not on a serialized spelling that may itself be registered.
 func (e *Engine) ContextPass(body []byte) (func(string), func(context.Context) error) {
 	scope := detect.NewContextScope()
-	scope.Observe(string(body))
 	var pending []detect.ContextValue
 	observe := func(text string) {
 		pending = append(pending, scope.Values(text, detect.Options{})...)
 	}
 	return observe, func(ctx context.Context) error {
+		scope.CheckCarrier(body)
 		scan := e.WithDetector(func(text string, opts detect.Options) []detect.Finding {
 			opts.RegisteredOnly = true
 			return detect.Candidates(text, opts)

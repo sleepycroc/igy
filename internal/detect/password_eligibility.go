@@ -11,7 +11,8 @@ var (
 	contextReference = regexp.MustCompile(`\$\{\{[^\r\n]*?\}\}|\$\{[A-Za-z_]\w*[^}\r\n]*\}|` + reference.String())
 	contextFiller    = regexp.MustCompile(`(?i)^(?:` + exitcheck.Template + `|` + exitcheck.Filler +
 		`|password|passwd|secret|sample|dummy|foo|bar|test|mypassword|yourpassword|\.{3,}|•+)$`)
-	proseWords = regexp.MustCompile(`(?i)^(?:to|the|a|an|is|was|be|are|for|of|and|or|in|on|at|by|as|if|when|` +
+	optionFiller = regexp.MustCompile(`(?i)^` + exitcheck.Filler + `(?:[.,!?;:)\]}]+$|[\s\p{Z}])`)
+	proseWords   = regexp.MustCompile(`(?i)^(?:to|the|a|an|is|was|be|are|for|of|and|or|in|on|at|by|as|if|when|` +
 		`it|this|that|here|there|not|no|never|none|wrong|invalid|incorrect|correct|valid|required|optional|` +
 		`expired|missing|empty|blank|set|unset|changed|reset|weak|strong|short|long|too|also|still|now|same|` +
 		`different|hidden|protected|encrypted|mandatory|case-sensitive|ok|fine|documentation|docs|doc|flag|` +
@@ -32,8 +33,12 @@ var (
 )
 
 func (site passwordSite) excluded(value string) bool {
-	if site.quote == 0 && (site.syntax == optionValue || site.syntax == commandValue) && flagWord.MatchString(value) {
-		return true
+	if site.quote == 0 && (site.syntax == optionValue || site.syntax == commandValue) {
+		// Delimiters do not turn a filler into a credential. Never
+		// shorten a real argument or change a quoted literal.
+		if flagWord.MatchString(value) || optionFiller.MatchString(value) {
+			return true
+		}
 	}
 	return value == "" || placeholder.MatchString(value) || contextFiller.MatchString(value) ||
 		contextReference.FindString(value) == value
