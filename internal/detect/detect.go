@@ -99,9 +99,7 @@ func collect(text string, opts Options) scan {
 	s.registered()
 	s.excludeNumbers()
 	if strings.ContainsAny(text, "$%<") || strings.Contains(text, "⟦") {
-		s.exclude(referenceSpans(text), func(m candidate) bool {
-			return m.Type == Password || m.Type == Key && m.rank == specific
-		})
+		s.exclude(referenceSpans(text), func(m candidate) bool { return m.Type == Key && m.rank == specific })
 	}
 	return s
 }

@@ -35,8 +35,7 @@ func TestThirteenJSON(t *testing.T) {
 			ctx := t.Context()
 			h, err := f.v.GetOrCreate(ctx, vault.Entry{Type: token.PW, Value: tc.value})
 			require.NoError(t, err)
-			// A hint tests registered spellings in isolation. A password
-			// field additionally protects the entire previously unseen value.
+			// A password field cannot widen an existing registered spelling.
 			const before, after = `{"password_hint":"`, `","tag":"ok"}`
 			wire := before + tc.spelling + after
 			want := before + strings.ReplaceAll(tc.want, "~", h) + after
@@ -52,15 +51,14 @@ func TestThirteenJSON(t *testing.T) {
 			field := strings.Replace(wire, "password_hint", "password", 1)
 			full, err := f.e.Mask(ctx, "", engine.ModelBound, field)
 			require.NoError(t, err)
-			if tc.name == "multiple" || tc.name == "nestedNear" {
-				require.Equal(t, strings.Replace(want, "password_hint", "password", 1), full.Text)
+			if !strings.Contains(tc.want, "~") {
+				// A near miss has no registered span to protect.
+				learned, lookupErr := f.v.Lookup(ctx, token.PW, tc.spelling)
+				require.NoError(t, lookupErr)
+				require.Equal(t, `{"password":"`+learned+after, full.Text)
 				return
 			}
-			if tc.want != "~" {
-				h, err = f.v.Lookup(ctx, token.PW, tc.spelling)
-				require.NoError(t, err)
-			}
-			require.Equal(t, `{"password":"`+h+after, full.Text)
+			require.Equal(t, strings.Replace(want, "password_hint", "password", 1), full.Text)
 		})
 	}
 }

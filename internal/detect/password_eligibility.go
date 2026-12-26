@@ -8,9 +8,9 @@ import (
 )
 
 var (
-	placeholder = regexp.MustCompile(`(?i)^(?:` + exitcheck.Template + `|` + exitcheck.Filler +
-		`|your[_-].*|x{1,2}|<[^>]*>|change_me|example|\*+|password|passwd|secret|sample|dummy|foo|bar|test|` +
-		`mypassword|yourpassword|\.{3,}|•+)$`)
+	contextReference = regexp.MustCompile(`\$\{\{[^\r\n]*?\}\}|\$\{[A-Za-z_]\w*[^}\r\n]*\}|` + reference.String())
+	contextFiller    = regexp.MustCompile(`(?i)^(?:` + exitcheck.Template + `|` + exitcheck.Filler +
+		`|password|passwd|secret|sample|dummy|foo|bar|test|mypassword|yourpassword|\.{3,}|•+)$`)
 	proseWords = regexp.MustCompile(`(?i)^(?:to|the|a|an|is|was|be|are|for|of|and|or|in|on|at|by|as|if|when|` +
 		`it|this|that|here|there|not|no|never|none|wrong|invalid|incorrect|correct|valid|required|optional|` +
 		`expired|missing|empty|blank|set|unset|changed|reset|weak|strong|short|long|too|also|still|now|same|` +
@@ -19,7 +19,7 @@ var (
 		`change|policy|manager|strength|must|should|will|can|with|recovery|case|entirely|already|` +
 		`syntax|switch|sent)$`)
 	sentenceEnd = regexp.MustCompile(`[.,!?;:)]$`)
-	particle    = regexp.MustCompile(`(?:입니다|이야|야|으로|로)$`)
+	particle    = regexp.MustCompile(`(?:입니다|이에요|예요|이고|이야|야|으로|로)$`)
 	hangul      = regexp.MustCompile(`^\p{Hangul}+$`)
 	count       = regexp.MustCompile(`^[0-9]+(?:[~-][0-9]+)?`)
 	countUnit   = regexp.MustCompile(`^(?:자|글자|자리|문자|개|이상|이하|미만|초과)`)
@@ -30,17 +30,29 @@ var (
 )
 
 func (site passwordSite) excluded(value string) bool {
-	if strings.HasPrefix(value, "-") && (site.syntax != assignmentValue || site.quote == 0) {
+	if strings.HasPrefix(value, "-") && site.quote == 0 && (site.syntax == optionValue || site.syntax == commandValue) {
 		return true
 	}
-	return value == "" || placeholder.MatchString(value) || reference.FindString(value) == value
+	return value == "" || placeholder.MatchString(value) || contextFiller.MatchString(value) ||
+		contextReference.FindString(value) == value
 }
 
 // Explicit quotes delimit a literal even in chat. Otherwise only weak
 // positions let surrounding language shorten or disqualify a value.
 func (site passwordSite) eligiblePassword(value, after string) string {
-	clean := strings.TrimSpace(value)
-	if site.excluded(clean) || site.example {
+	if site.example {
+		return ""
+	}
+	strong := site.strong()
+	word := value
+	if !strong {
+		word = sentenceEnd.ReplaceAllString(value, "")
+		if site.syntax == koreanValue || site.syntax == chatValue {
+			word = particle.ReplaceAllString(word, "")
+		}
+	}
+	clean := strings.TrimSpace(word)
+	if site.excluded(clean) || contextFiller.MatchString(value) {
 		return ""
 	}
 	switch site.syntax {
@@ -50,15 +62,8 @@ func (site passwordSite) eligiblePassword(value, after string) string {
 		}
 	case headerValue, yamlValue, memberValue, literalValue, chatValue, koreanValue, englishValue:
 	}
-	if site.strong() {
+	if strong {
 		return value
-	}
-	word := sentenceEnd.ReplaceAllString(value, "")
-	if site.syntax == koreanValue {
-		word = particle.ReplaceAllString(word, "")
-	}
-	if word != value && site.excluded(word) {
-		return ""
 	}
 	if proseWords.MatchString(word) || hangul.MatchString(word) || koreanCount(word, after) {
 		return ""

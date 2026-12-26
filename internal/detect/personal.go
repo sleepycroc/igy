@@ -34,9 +34,6 @@ func (s *scan) personal() {
 			}
 		}
 	}
-	if strings.Contains(s.text, "://") {
-		s.urlPasswords()
-	}
 	for _, m := range koreanPhone.FindAllStringIndex(s.text, -1) {
 		s.add(Phone, span{m[0], m[1]}, specific)
 	}

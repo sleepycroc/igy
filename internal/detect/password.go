@@ -2,6 +2,7 @@ package detect
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -26,19 +27,59 @@ const (
 	literalValue
 )
 
-func (s *scan) passwords() {
+// ContextCandidates finds additional credentials only. The engine calls it
+// with the same number-free pieces as the original detectors. Import and
+// explicit add continue to use Detect and never run this pass.
+func ContextCandidates(text string, opts Options) []Finding {
+	if opts.RegisteredOnly {
+		return nil
+	}
+	s := scan{text: text, opts: opts}
 	s.passwordMembers()
 	s.passwordArguments()
 	s.passwordElements()
+	if strings.Contains(text, "://") {
+		s.urlPasswords()
+	}
 	if strings.Contains(s.text, "?") {
 		s.queryPasswords()
 	}
 	offset := 0
 	for line := range strings.SplitSeq(s.text, "\n") {
+		if strings.Contains(line, "=") {
+			s.assignments(strings.TrimSuffix(line, "\r"), offset)
+		}
 		// Keep the line break so a shell continuation is not a literal password.
 		s.passwordLine(s.text[offset:min(offset+len(line)+1, len(s.text))], offset)
 		offset += len(line) + 1
 	}
+	if strings.ContainsAny(text, "$%<⟦") {
+		s.exclude(contextReference.FindAllStringIndex(text, -1), func(candidate) bool { return true })
+	}
+	return s.resolve()
+}
+
+// AddContext preserves every existing candidate, including overlapping
+// registrations and their encoded spellings. Never widen a partial match.
+func AddContext(text string, existing, extra []Finding) []Finding {
+	if len(extra) == 0 {
+		return existing
+	}
+	if len(existing) == 0 {
+		return extra
+	}
+	occupied := make([]bool, len(text))
+	for _, hit := range existing {
+		for i := hit.Start; i < hit.End; i++ {
+			occupied[i] = true
+		}
+	}
+	for _, hit := range extra {
+		if !slices.Contains(occupied[hit.Start:hit.End], true) {
+			existing = append(existing, hit)
+		}
+	}
+	return existing
 }
 
 type passwordSite struct {

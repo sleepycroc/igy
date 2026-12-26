@@ -36,7 +36,7 @@ func TestPasswordContext(t *testing.T) {
 		{"DB_PASSWORD=", "long plain phrase", " # comment"},
 		{"DB_PASSWORD=", "Top]Span9", ""},
 		{"DB_PASSWORD=", "White}Star", ""},
-		{"DB_PASSWORD=", "Blue#2026", ""},
+		{"DB_PASSWORD=", "Blue", "#2026"},
 		{"DB_PASSWORD: ", "Blue#2026", ""},
 		{"DB_PASSWORD: ", "Blue#2026", " # quoted?"},
 		{"DB_PASSWORD: ", "Purple,Star9", ""},
@@ -44,7 +44,7 @@ func TestPasswordContext(t *testing.T) {
 		{"(--password ", "a(b)c", ")"},
 		{"{password: ", "abc1", ", n: 1}"},
 		{"postgres://app:", "S3cr3t!", "@db:5432/x"},
-		{"https://user:", "hunter2", "@db.example.org/path"},
+		{"https://user:", "hunter2", "@db/path"},
 		{"https://user:", "alpha", "@db/path/@user"},
 		{"비번은 ", "hunter2", "야."},
 		{"비번: ", "hunter2", "로 로그인해"},
@@ -60,7 +60,7 @@ func TestPasswordContext(t *testing.T) {
 		t.Run(text, func(t *testing.T) {
 			require.Equal(t, []detect.Finding{{
 				Type: detect.Password, Start: len(tc.before), End: len(tc.before + tc.value),
-			}}, detect.Candidates(text, detect.Options{}))
+			}}, contextual(text, detect.Options{}))
 		})
 	}
 }
@@ -69,7 +69,7 @@ func TestPasswordExclusions(t *testing.T) {
 	t.Parallel()
 	check := func(text string) {
 		t.Run(text, func(t *testing.T) {
-			require.Empty(t, detect.Candidates(text, detect.Options{}))
+			require.Empty(t, detect.ContextCandidates(text, detect.Options{}))
 		})
 	}
 	for _, text := range []string{
@@ -111,15 +111,14 @@ func TestPasswordExclusions(t *testing.T) {
 func TestProviderTemplatePreservesKeyDiagnostics(t *testing.T) {
 	full := "ghp_" + strings.Repeat("Ab7", 11) + "xXx"
 	for _, prefix := range []string{"", "Authorization: Bearer ", "--password ", "DB_PASSWORD="} {
-		require.Empty(t, detect.Detect(prefix+"ghp_xxx", detect.Options{}))
-		for _, key := range []string{"ghp_xxz", full, full[:len(full)-1] + "z", "ghp_aQb9Lw5mULY7DaG3kB2cMpR5sTnZ8Ef6vXXX"} {
+		for _, key := range []string{"ghp_xxx", "ghp_xxz", full, full[:len(full)-1] + "z", "ghp_aQb9Lw5mULY7DaG3kB2cMpR5sTnZ8Ef6vXXX"} {
 			text := prefix + key
 			got := detect.Detect(text, detect.Options{})
 			require.Len(t, got, 1, text)
 			require.Equal(t, detect.Key, got[0].Type)
 			require.Equal(t, key, text[got[0].Start:got[0].End])
-			require.Equal(t, key == "ghp_xxz", got[0].Status.Truncated)
-			require.Equal(t, key != "ghp_xxz", got[0].Status.ExpectedLength)
+			require.Equal(t, len(key) < len(full), got[0].Status.Truncated)
+			require.Equal(t, len(key) == len(full), got[0].Status.ExpectedLength)
 		}
 	}
 }

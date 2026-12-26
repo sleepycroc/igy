@@ -23,16 +23,16 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`docker run -e DB_PASSWORD=|Fjord77| app`, `export PGPASSWORD=|lantern9|`,
 		`PGPASSWORD=|lantern8| psql -h db`, `PGPASSWORD=|lantern9| psql -h db`, `pw는 |orchid9|야`,
 		`docker run --env MYSQLPASSWD=|Red#9,Blue| image`, `docker run --env=DBPASS=|juniper| image`,
-		`env PGPASSWORD="|blue sky|" psql`, `run DB_PASSWORD=|a,b]| here`, `DB_PASSWORD=|Juniper9| client --quiet`,
+		`env PGPASSWORD="|blue sky|" psql`, `run DB_PASSWORD=|a,b]| here`, `DB_PASSWORD=|Juniper9 client --quiet|`,
 		`env DBPASS=|first| MYSQLPASSWD=|second| client`, `MYSQLPASSWD=|orange| mysql`,
 		`docker run -e 'DB_PASSWORD=|red bird|' app`, `docker run -e DB_PASSWORD="|red bird|" app`,
 		`env MODE="a # b" PGPASSWORD=|mango9| psql`, `env DB_PASSWORD="|a # b|" DBPASS=|berry9| app`,
-		`export PGPASSWORD=|mango9| DB_PASSWORD=|berry9|`, `export DB_PASSWORD=|mango9| PGPASSWORD=|berry9|`,
+		`export PGPASSWORD=|mango9| DB_PASSWORD=|berry9|`, `export DB_PASSWORD=|mango9 PGPASSWORD=berry9|`,
 		`if password=="hunter2":`, `export DB_PASSWORD=|long plain phrase| # note`,
 		`export DB_PASSWORD="|long plain phrase|" # note`,
-		"DB_PASSWORD=|blue|\tclient --quiet", `PGPASSWORD=${PGPASSWORD} psql`, `env DB_PASSWORD=xxx app`,
+		"DB_PASSWORD=|blue\tclient --quiet|", `PGPASSWORD=${PGPASSWORD} psql`, `env DB_PASSWORD=xxx app`,
 		`export MYSQLPASSWD=|blue#berry| # note`, `env DB_PASSWORD=$PASSWORD app`, `export PGPASSWORD=${DB_PASSWORD}`,
-		`docker run --env DBPASS=**** image`, `DB_PASSWORD_FILE=/tmp/secret`, `--password-file=/tmp/secret`,
+		`docker run --env DBPASS=**** image`, `DB_PASSWORD_FILE=|/tmp/secret|`, `--password-file=/tmp/secret`,
 		`docker run -e DB_PASSWORD= app`, `# DB_PASSWORD=unused`, `pw은 |cedar7|입니다.`, `pw: |poppy7|야`,
 		`pw는 8 글자 이상`, `pw은 변경`, `pw는 changeme야`, `pw는 ${PASSWORD}`,
 		`sudo mysql --password |Birch8| -h db`, `mysql -h db -P 3306 --password |birchwood|`,
@@ -44,7 +44,7 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`password is |sunflower|`, `pw: |Orchid#9|`, `비밀번호 바꿨어요`, `비밀번호는 |orchid9| 입니다`,
 		`비밀번호는 보안상 알려줄 수 없어요`, `비번 알려줘`, `DB 비밀번호: |Cedar!77|`, `접속 비번은 "|big blue sky|"`,
 		`{"user":"a","password":"|Juniper3|","port":5432}`, `password: "|must be 8+ chars|"`, `api_password: ${{ secrets.DB }}`,
-		`url: https://admin:|Hemlock5|@db.internal/x`, `See https://example.com/docs#password for details.`,
+		`url: https://admin:|EMAIL:Hemlock5@db.internal|/x`, `See https://example.com/docs#password for details.`,
 		`Authorization: Bearer ${TOKEN}`, `Authorization: Bearer <token>`,
 		`mysql -u a --password |orchard| mydb`, `mysql -u a --password |Orchard93| mydb`,
 		"I ran `mysql --password=|Plum9| -u root` and got an error.",
@@ -75,7 +75,7 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`비밀번호: 8자리`, `pw 1234 자리 이상`, `password is wrong!`, `Your password is INVALID.`,
 		`The password is incorrect!`, `The password is required!`, `See the --password documentation.`,
 		`This is the --password documentation.`, `pw changeme!`, `pw ****!`, `pw ${DB_PASSWORD}!`,
-		`--password-file /tmp/pw`, `-p 5432`, `이걸로 로그인해: hunter2`, `sk-proj-xxxx`,
+		`--password-file /tmp/pw`, `-p 5432`, `이걸로 로그인해: hunter2`, `|KEY:sk-proj-xxxx|`,
 		`pw |chestnut|!`, `pw |chestnut|:`, `pw |chestnut!|!`, `pw <your-password>!`,
 		`비번은 changeme야!`, `pw 12개입니다`, `비번은 12 이상`, `pw 12문자`, `비번은 12글자부터`,
 		`See --password syntax.`, `The --password switch takes input`, `--password accepts strings`,
@@ -83,7 +83,7 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`--password |help|>out`, `--password |never|<in`, "`mysql --password |never|`",
 		`Via --password |Meadow9| for login`, `--password |Meadow9| for login`,
 		`"--password |wrong|" here`, `--password |chestnut|.`, `--password |Reset!| --next`,
-		"--password |help|\nnext line", `pw |a$bc92|!`, `pw |che로|`, `password is |chestnut| please`,
+		"--password |help|\nnext line", `pw |a$bc92|!`, `pw |che|로`, `password is |chestnut| please`,
 		`mysql --password |plumtree| app`, `mysql -u root --password |orchard| mydb`,
 		`--password |q|`, `mysql --password=|plumtree| app`, `--password |apricot|`,
 		`mysql --password=|Banana| --quiet`, `--password |apple,pie9|`, `--password |abc1,snow2|`,
@@ -101,7 +101,7 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`DB_PASSWORD=|Top]Span9|`, `DB_PASSWORD=|White}Star|`, `DB_PASSWORD=|Reset!|`, `PW=|abcd123|`,
 		`DB_PASSWORD=|abc| # comment`, `DB_PASSWORD=|River9| # comment`, `DB_PASSWORD=|Leaf7| # comment $NAME`,
 		`password = |request.form["password"]|`,
-		`Example: https://user:|pass|@example.org/`, `postgres://user:|S3cr3t!|@host/@abc`,
+		`Example: https://user:|EMAIL:pass@example.org|/`, `postgres://user:|S3cr3t!|@host/@abc`,
 		`postgres://user:|foo$val99|@host`, `postgres://user:|p%40ss%2Fword9|@db`,
 		`postgres://user:|juniper|@host`, `scheme://user:|chestnut|@host`,
 		`{"one":"postgres://a:|Saffron7|@db","two":"postgres://b:|Pebble4|@host"}`,
@@ -115,7 +115,7 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`{"password":"|p@$w0rd|","n":1}`, `{"password":"|Cedar9R|","n":2}`,
 		`{"password":"|[42]|","n":2}`, `{"n":1,"password":"|fake\u0041Breeze|"}`,
 		`{"n":1,"password":"|foo$val99|"}`, `{"password":"|1357|","n":1}`, `{"password":"|1234|","n":42}`,
-		`Authorization: Bearer |rose@example.org|`,
+		`Authorization: Bearer |EMAIL:rose@example.org|`,
 		`비번은 |walnut|`, `비밀번호: |spruce|`, `pw |fern|`, `pw |a1|`, `pw |Kiwi123|`,
 		`비번은 "|two words|"`, `비밀번호: "|Red Bird 7|"`, `비밀번호: "|lower case|"`,
 		`pw |walnut|`, `pw "|walnut|"`, `비밀번호: "|봄바람|"`, `비밀번호: |abc1|`,
@@ -151,12 +151,12 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`DB_PASSWORD=****`, `pw changeme`, `pw <your-password>`, `DB_PASSWORD=$PASSWORD`, `pw ${DB_PASSWORD}`, `pw x`,
 		`{"password":42}`, `{"password":4111111111111111,"n":1700000000123}`,
 		`{"password":"<your-password>","n":1}`, `{"n":1,"password":"${DB_PASSWORD}"}`,
-		`{"password":"ghp_xxx","n":1}`, `Example: --password ghp_xxx`, `--password ghp_xxx`,
-		"Use `mysql --password ghp_xxx` as an example.", `mysql --password ghp_xxx`, `ghp_xxx`,
+		`{"password":"|KEY:ghp_xxx|","n":1}`, `Example: --password |KEY:ghp_xxx|`, `--password |KEY:ghp_xxx|`,
+		"Use `mysql --password |KEY:ghp_xxx|` as an example.", `mysql --password |KEY:ghp_xxx|`, `|KEY:ghp_xxx|`,
 	} {
-		text := strings.NewReplacer("|KEY:", "", "|", "").Replace(marked)
+		text := strings.NewReplacer("|KEY:", "", "|EMAIL:", "", "|", "").Replace(marked)
 		t.Run(text, func(t *testing.T) {
-			found := detect.Candidates(text, detect.Options{})
+			found := contextual(text, detect.Options{})
 			if text == key {
 				require.Len(t, found, 1)
 				require.Equal(t, detect.Key, found[0].Type)
@@ -170,6 +170,8 @@ func TestPasswordReviewCorpus(t *testing.T) {
 					kind := detect.Password
 					if value, isKey := strings.CutPrefix(part, "KEY:"); isKey {
 						part, kind = value, detect.Key
+					} else if address, isEmail := strings.CutPrefix(part, "EMAIL:"); isEmail {
+						part, kind = address, detect.Email
 					} else {
 						checkBarePassword(t, part)
 					}
@@ -179,10 +181,10 @@ func TestPasswordReviewCorpus(t *testing.T) {
 			}
 			for _, f := range found {
 				switch f.Type {
-				case detect.Password, detect.Key:
+				case detect.Password, detect.Key, detect.Email:
 					got = append(got, reviewHit{f.Type, f.Start, f.End, f.Registered})
-				case detect.Email, detect.Card:
-					require.Contains(t, []string{"rose@example.org", "4111111111111111"}, text[f.Start:f.End])
+				case detect.Card:
+					require.Equal(t, "4111111111111111", text[f.Start:f.End])
 				case detect.Phone, detect.RRN, detect.Name:
 					t.Fatalf("unexpected %s at %d:%d", f.Type, f.Start, f.End)
 				}
@@ -194,12 +196,16 @@ func TestPasswordReviewCorpus(t *testing.T) {
 
 func checkBarePassword(t *testing.T, value string) {
 	t.Helper()
-	for _, f := range detect.Candidates(value, detect.Options{}) {
-		require.Equal(t, detect.Email, f.Type, value)
-		require.Equal(t, "rose@example.org", value)
+	if value == "mango9 PGPASSWORD=berry9" {
+		// The whole dotenv tail contains an independent marker on its own.
+		require.Equal(t, []detect.Finding{{
+			Type: detect.Password, Start: len("mango9 PGPASSWORD="), End: len(value),
+		}}, contextual(value, detect.Options{}))
+	} else {
+		require.Empty(t, contextual(value, detect.Options{}), value)
 	}
 	opts := detect.Options{Registered: []detect.Registered{{Type: detect.Password, Normalized: value}}}
 	require.Equal(t, []detect.Finding{{
 		Type: detect.Password, End: len(value), Registered: true,
-	}}, detect.Detect(value, opts), value)
+	}}, contextual(value, opts), value)
 }

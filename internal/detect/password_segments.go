@@ -14,6 +14,8 @@ var (
 		`((?:비번|비밀번호|패스워드|pw)(?:은|는|:))|(password[ \t]+is[ \t]+)|pw[ \t]+)`)
 	optionToken = regexp.MustCompile(`(?:^|[\s"'(;|])--?\w`)
 	initialWord = regexp.MustCompile(`^[A-Z][A-Za-z]*(?:[ \t]|$)`)
+	program     = regexp.MustCompile(`^(?:psql|mysql|mariadb|redis-cli|docker|podman|kubectl|client|curl|` +
+		`node|npm|npx|yarn|pnpm|python3?|pip|ruby|bundle|go|java|cargo|make|bash|sh|zsh|deno|bun|php)(?:[ \t]|$)`)
 	// A bare flag definition can be help text without final punctuation.
 	// Require both a definition verb and a type, never just two words.
 	flagHelp = regexp.MustCompile(`(?i)^[ \t]*--[\w-]+[ \t]+(?:accepts|expects|takes|requires)[ \t]+` +
@@ -71,7 +73,7 @@ func (s *scan) passwordLine(line string, offset int) {
 	start, code := 0, false
 	for segment := range strings.SplitSeq(line, "`") {
 		end := start + len(segment)
-		command := code || commandSegment(segment)
+		command := code || commandSegment(segment, start == 0)
 		for len(matches) > 0 && matches[0][1] <= end {
 			m := matches[0]
 			matches = matches[1:]
@@ -109,8 +111,17 @@ func markerSyntax(line string, m []int, command bool) valueContext {
 	}
 }
 
-func commandSegment(segment string) bool {
-	return !sentenceLike(segment) || len(optionToken.FindAllStringIndex(segment, 2)) == 2
+func commandSegment(segment string, lineStart bool) bool {
+	text := strings.TrimSpace(segment)
+	if program.MatchString(text) || len(optionToken.FindAllStringIndex(text, 2)) == 2 {
+		return true
+	}
+	// Only a line's first word can introduce an unknown executable.
+	// Text resuming after a code span is still part of the sentence.
+	if lineStart && !strings.HasPrefix(text, "-") && strings.Contains(text, "--") {
+		text = argument.ReplaceAllString(text, " ")
+	}
+	return !sentenceLike(text)
 }
 
 func sentenceLike(segment string) bool {

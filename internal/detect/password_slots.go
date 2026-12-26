@@ -50,7 +50,6 @@ func (s *scan) passwordElements() {
 // connection list must not become part of the first URL's userinfo.
 func (s *scan) urlPasswords() {
 	urls := scheme.FindAllStringIndex(s.text, -1)
-	authorities := make([][]int, 0, len(urls))
 	for i, m := range urls {
 		end := len(s.text)
 		if i+1 < len(urls) {
@@ -69,10 +68,7 @@ func (s *scan) urlPasswords() {
 			continue
 		}
 		s.passwordValue(value, start+at-len(value), passwordSite{syntax: literalValue})
-		authorities = append(authorities, []int{start, start + at + 1 + len(host)})
 	}
-	// A password followed by @ and a dotted host looks like an email.
-	s.exclude(authorities, func(m candidate) bool { return m.Type == Email })
 }
 
 // Query syntax is independent of a scheme or authority. Only a question

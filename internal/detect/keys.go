@@ -5,8 +5,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
-
-	"github.com/sleepycroc/igy/internal/exitcheck"
 )
 
 // Evidence records why an attribution was made, never the surrounding text.
@@ -31,10 +29,9 @@ type KeyStatus struct {
 
 var (
 	assignment  = regexp.MustCompile(`^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=`)
-	secretName  = regexp.MustCompile(`(?i)(^|_)(?:api_?key|key|token|secret)(?:_|$)`)
-	keyTemplate = regexp.MustCompile(`(?i)^` + exitcheck.Template + `$`)
-	reference   = regexp.MustCompile(`\$\{\{[^\r\n]*?\}\}|\$\{[A-Za-z_]\w*[^}\r\n]*\}|\$[A-Za-z_]\w*|` +
-		`%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
+	secretName  = regexp.MustCompile(`(?i)(^|_)(?:api_?key|key|token|secret|password|passwd)(?:_|$)`)
+	placeholder = regexp.MustCompile(`(?i)^(?:your[_-].*|x+|<[^>]*>|change_?me|example|placeholder|replace_?me|\*+)$`)
+	reference   = regexp.MustCompile(`\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
 )
 
 // IsPlaceholderOrReference checks a decoded dotenv value and its source
@@ -91,7 +88,6 @@ func templateValue(value string, quote byte, windows bool) bool {
 }
 
 func (s *scan) keys() {
-	s.passwords()
 	for _, m := range privateKey.FindAllStringSubmatchIndex(s.text, -1) {
 		if s.text[m[2]:m[3]] == s.text[m[4]:m[5]] {
 			s.add(Key, span{m[0], m[1]}, specific)
@@ -100,19 +96,12 @@ func (s *scan) keys() {
 	offset := 0
 	for line := range strings.SplitSeq(s.text, "\n") {
 		value := strings.TrimSuffix(line, "\r")
-		if strings.Contains(value, "=") {
-			s.assignments(value, offset)
-		}
 		if m := assignment.FindStringSubmatchIndex(value); m != nil {
+			name := value[m[2]:m[3]]
 			value = value[m[1]:]
+			s.environment(name, value, offset+m[1])
 		}
 		for _, m := range keyPattern.FindAllStringIndex(value, -1) {
-			key := value[m[0]:m[1]]
-			if keyTemplate.MatchString(key) {
-				if _, status := keyFormat(key); !status.ExpectedLength {
-					continue
-				}
-			}
 			base := offset + len(strings.TrimSuffix(line, "\r")) - len(value)
 			s.add(Key, span{base + m[0], base + m[1]}, specific)
 		}
@@ -120,17 +109,39 @@ func (s *scan) keys() {
 	}
 }
 
-func (s *scan) environment(value string, start int, quote byte) {
-	trimmed := strings.TrimLeftFunc(value, unicode.IsSpace)
-	start += len(value) - len(trimmed)
-	value = strings.TrimRightFunc(trimmed, unicode.IsSpace)
+func (s *scan) environment(name, raw string, offset int) {
+	if !secretName.MatchString(name) {
+		return
+	}
+	value := strings.TrimLeftFunc(raw, unicode.IsSpace)
+	start := offset + len(raw) - len(value)
+	var quote byte
+	if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`) {
+		quote = value[0]
+		start++
+		value, _, _ = strings.Cut(value[1:], value[:1])
+	} else {
+		// Whitespace separating an unquoted value from a comment belongs
+		// to the assignment, not to the detected password's spelling.
+		if before, _, comment := strings.Cut(value, "#"); comment {
+			value = strings.TrimRight(before, " \t")
+		}
+	}
+	kind := Key
+	if strings.Contains(strings.ToLower(name), "passw") {
+		kind = Password
+	} else {
+		trimmed := strings.TrimLeftFunc(value, unicode.IsSpace)
+		start += len(value) - len(trimmed)
+		value = strings.TrimRightFunc(trimmed, unicode.IsSpace)
+	}
 	clean := strings.TrimSpace(value)
 	if clean == "" || placeholder.MatchString(clean) {
 		return
 	}
 	ext := strings.ToLower(filepath.Ext(s.opts.Filename))
 	if !templateValue(clean, quote, ext == ".cmd" || ext == ".bat") {
-		s.add(Key, span{start, start + len(value)}, generic)
+		s.add(kind, span{start, start + len(value)}, generic)
 	}
 }
 

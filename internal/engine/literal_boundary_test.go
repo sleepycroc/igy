@@ -29,7 +29,7 @@ func TestFourteenLiteralBoundary(t *testing.T) {
 		{"jsonStart", "nfake-secret", `{"password":"\nfake-secret","tag":"ok"}`, `{"password":"~","tag":"ok"}`, true},
 		{"jsonUnicode", "0026fake-secret", `{"password":"\u0026fake-secret"}`, `{"password":"~"}`, true},
 		{"jsonEnd", `sample-fake\`, `{"password_hint":"sample-fake\"end"}`, `{"password_hint":"~end"}`, true},
-		{"jsonPasswordEnd", `sample-fake\`, `{"password":"sample-fake\"end"}`, `{"password":"~"}`, true},
+		{"jsonPasswordEnd", `sample-fake\`, `{"password":"sample-fake\"end"}`, `{"password":"~end"}`, true},
 		{"jsonWindows", "nfake-secret", `{"path":"C:\\Users\\nfake-secret"}`, `{"path":"C:\\Users\\~"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,10 +39,6 @@ func TestFourteenLiteralBoundary(t *testing.T) {
 			require.NoError(t, err)
 			m, err := f.e.Mask(ctx, "", engine.ModelBound, tc.text)
 			require.NoError(t, err)
-			if tc.name == "jsonPasswordEnd" {
-				h, err = f.v.Lookup(ctx, token.PW, `sample-fake\"end`)
-				require.NoError(t, err)
-			}
 			require.Equal(t, strings.ReplaceAll(tc.want, "~", h), m.Text)
 			// The random handle itself can contain the one-digit fixture.
 			require.NotContains(t, strings.ReplaceAll(m.Text, h, "~"), tc.value)

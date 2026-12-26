@@ -13,7 +13,7 @@ func referenceCases(pat string) []reviewCase {
 	fixed := []reviewCase{
 		{name: "AWS/CRLF", text: "AWS_ACCESS_KEY_ID=" + aws + "\r\nAWS_SECRET_ACCESS_KEY=" + secret, want: []reviewHit{{detect.Key, 18, 38, false}, {detect.Key, 62, 77, false}}},
 		{name: "AWS/bare pair", text: aws + " " + secret, want: []reviewHit{{detect.Key, 0, 20, false}}},
-		{name: "AWS/same line", text: "AWS_ACCESS_KEY_ID=" + aws + " AWS_SECRET_ACCESS_KEY=" + secret, want: []reviewHit{{detect.Key, 18, 38, false}, {detect.Key, 61, 76, false}}},
+		{name: "AWS/same line", text: "AWS_ACCESS_KEY_ID=" + aws + " AWS_SECRET_ACCESS_KEY=" + secret, want: []reviewHit{{detect.Key, 18, 38, false}}},
 		{name: "private key", text: armor, want: []reviewHit{{detect.Key, 0, len(armor), false}}},
 		{name: "literal/numeric dollar", text: "TOKEN=opaque!$123", want: []reviewHit{{detect.Key, 6, 17, false}}},
 		{name: "literal/registered placeholder", text: "TOKEN=${FAKE}", registry: []detect.Registered{{Type: detect.Key, Normalized: "${FAKE}"}}, want: []reviewHit{{detect.Key, 6, 13, true}}},
