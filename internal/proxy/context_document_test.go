@@ -29,12 +29,18 @@ type documentCase struct {
 
 func TestDecodedPasswordDocuments(t *testing.T) {
 	cfg := wireConfig(t)
-	run := func(c documentCase) {
+	// Snapshot only after Close has flushed the empty database. Each case
+	// opens a private copy; migrations and key generation run just once.
+	seed, err := (vault.Options{}).Create(t.Context(), cfg.Paths.VaultDB, vault.Keys{})
+	require.NoError(t, err)
+	require.NoError(t, seed.Close())
+	empty, err := os.ReadFile(cfg.Paths.VaultDB)
+	require.NoError(t, err)
+	matrix := func(c documentCase) {
 		t.Helper()
 		t.Run(c.text, func(t *testing.T) {
-			for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly, "scrub"} {
-				t.Run(string(mode), func(t *testing.T) { c.check(t, cfg, mode) })
-			}
+			t.Parallel()
+			c.exercise(t, cfg, empty)
 		})
 	}
 	passwords := []string{"chestnut", "Kestrel73", siblingKey, "초록달빛", "A%43D55", `A\B33`, `A\\B33`, `A"B33`}
@@ -44,10 +50,27 @@ func TestDecodedPasswordDocuments(t *testing.T) {
 		"<your-password>", "$PASSWORD", "${DB_PASSWORD}", "$VAR", "${VAR}",
 	}
 	for _, value := range passwords {
-		wrapCommands(value, value, run)
+		wrapCommands(value, value, matrix)
 	}
 	for _, value := range visible {
-		wrapCommands(value, "", run)
+		wrapCommands(value, "", matrix)
+	}
+	// Keep the explicit regressions on the full HTTP and commit paths.
+	run := func(c documentCase) {
+		t.Helper()
+		t.Run(c.text, func(t *testing.T) {
+			for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly, "scrub"} {
+				t.Run(string(mode), func(t *testing.T) {
+					f := openDocument(t, cfg, empty)
+					if mode == "scrub" {
+						c.scrub(t, f)
+						return
+					}
+					wire := fixture{t: t, cfg: cfg, v: f.Vault}
+					c.check(t, f, wire.postUserText(mode, c.text)[0])
+				})
+			}
+		})
 	}
 	for _, scalar := range []string{"42", "true", "false", "null"} {
 		run(documentCase{text: fmt.Sprintf(`{"password":%q,"n":%s}`, scalar, scalar)})
@@ -92,23 +115,41 @@ func wrapCommands(value, password string, run func(documentCase)) {
 	}
 }
 
-func (c documentCase) check(t *testing.T, cfg config.Config, mode proxy.Mode) {
+func openDocument(t *testing.T, cfg config.Config, empty []byte) proxy.DocumentFixture {
 	t.Helper()
-	ctx := t.Context()
-	dir := t.TempDir()
-	cfg.Paths.VaultDB = filepath.Join(dir, "vault.db")
-	v, err := (vault.Options{}).Create(ctx, cfg.Paths.VaultDB, vault.Keys{})
+	cfg.Paths.VaultDB = filepath.Join(t.TempDir(), "vault.db")
+	require.NoError(t, os.WriteFile(cfg.Paths.VaultDB, empty, 0o600))
+	v, err := (vault.Options{}).Open(t.Context(), cfg.Paths.VaultDB, vault.Keys{}.Master)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, v.Close()) })
 	e, err := engine.New(cfg, v)
 	require.NoError(t, err)
-	var got string
-	if mode == "scrub" {
-		got = c.scrubbed(t, scrub.Options{Engine: e, Home: dir, Offline: true})
-	} else {
-		f := fixture{t: t, cfg: cfg, v: v}
-		got = f.postUserText(mode, c.text)[0]
+	return proxy.DocumentFixture{Engine: e, Vault: v}
+}
+
+func (c documentCase) exercise(t *testing.T, cfg config.Config, empty []byte) {
+	t.Helper()
+	f := openDocument(t, cfg, empty)
+	body := chatBody([]string{c.text})
+	for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+		t.Run(string(mode), func(t *testing.T) {
+			stage := f
+			stage.Vault = f.Vault.Staged()
+			sent := stage.MaskChat(t, mode, body)
+			require.NotContains(t, sent, fake)
+			require.NotContains(t, sent, email)
+			c.check(t, stage, maskedUserText(t, sent, 1)[0])
+		})
 	}
+	// Only scrub commits. Both request stages above were discarded.
+	t.Run("scrub", func(t *testing.T) { c.scrub(t, f) })
+}
+
+func (c documentCase) check(t *testing.T, f proxy.DocumentFixture, got string) {
+	t.Helper()
+	ctx := t.Context()
+	v := f.Vault
+	e := f.Engine.With(v)
 	want := c.text
 	entries, err := v.List(ctx)
 	require.NoError(t, err)
@@ -156,8 +197,9 @@ func (c documentCase) check(t *testing.T, cfg config.Config, mode proxy.Mode) {
 	require.Equal(t, c.text, restored.Text)
 }
 
-func (c documentCase) scrubbed(t *testing.T, opts scrub.Options) string {
+func (c documentCase) scrub(t *testing.T, f proxy.DocumentFixture) {
 	t.Helper()
+	opts := scrub.Options{Engine: f.Engine, Home: t.TempDir(), Offline: true}
 	dir := filepath.Join(opts.Home, "projects")
 	require.NoError(t, os.Mkdir(dir, 0o700))
 	path := filepath.Join(dir, "case.jsonl")
@@ -169,5 +211,5 @@ func (c documentCase) scrubbed(t *testing.T, opts scrub.Options) string {
 	require.NoError(t, err)
 	var record struct{ Text string }
 	require.NoError(t, json.Unmarshal(data, &record))
-	return record.Text
+	c.check(t, f, record.Text)
 }

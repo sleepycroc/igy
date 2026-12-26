@@ -30,14 +30,22 @@ func TestOriginalSiblingNotice(t *testing.T) {
 
 func (f *fixture) postUserText(mode proxy.Mode, messages ...string) []string {
 	f.t.Helper()
+	sent, _ := f.post(exchange{path: chat, mode: mode, body: chatBody(messages), reply: `{}`})
+	return maskedUserText(f.t, sent, len(messages))
+}
+
+func chatBody(messages []string) string {
 	parts := make([]string, len(messages))
 	for i, text := range messages {
 		parts[i] = fmt.Sprintf(`{"role":"user","content":%q}`, text)
 	}
-	body := `{"messages":[` + strings.Join(parts, ",") + `]}`
-	sent, _ := f.post(exchange{path: chat, mode: mode, body: body, reply: `{}`})
-	got := userContents(f.t, sent)
-	require.Len(f.t, got, len(messages))
+	return `{"messages":[` + strings.Join(parts, ",") + `]}`
+}
+
+func maskedUserText(t *testing.T, sent string, count int) []string {
+	t.Helper()
+	got := userContents(t, sent)
+	require.Len(t, got, count)
 	for i := range got {
 		got[i], _ = splitNotices(got[i])
 	}
