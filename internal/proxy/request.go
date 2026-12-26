@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
@@ -119,16 +120,19 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 	}
 	scan := textMask{
 		observe: x.observe,
-		replay: func(text string) (string, error) {
-			m, err := x.engine.ReplayContext(ctx, "", text)
+		replay: func(field engine.Field) (string, error) {
+			m, err := x.engine.ReplayContext(ctx, "", field)
 			return m.Text, err
 		},
 		scan:    func(s string) (string, error) { return x.escaped(ctx, s, fieldMask{scan: mask}) },
 		detects: func(texts []string) (bool, error) { return x.engine.Detects(ctx, texts) },
 		saved:   x.numbers.isSaved,
 	}
-	value := func(s string) (string, error) { return scan.documentStrings(x.numbers, s) }
-	masked, err := walk(raw, value, scan.text)
+	w := fieldWalker{
+		value: func(s string, field detect.TextField) (string, error) { return scan.field(x.numbers, s, field) },
+		name:  scan.text,
+	}
+	masked, err := w.walk(raw, detect.Protocol)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +169,7 @@ func prefix(line, text string) string {
 // Session claims govern only the human channel. Replay the model channel
 // from the ordered history even after a previous request claimed the notice.
 func (h *history) text(ctx context.Context, s string, result bool) (string, error) {
-	return h.textMask(ctx, result).documentStrings(h.numbers, s)
+	return h.textMask(ctx, result).field(h.numbers, s, detect.FreeText)
 }
 
 // Member names take the text path as they are, never the number layer.
@@ -197,16 +201,16 @@ func (h *history) textMask(ctx context.Context, result bool) textMask {
 	}}
 	return textMask{
 		observe: h.observe,
-		replay: func(text string) (string, error) {
-			m, err := h.engine.ReplayContext(ctx, "", text)
-			if err != nil || m.Text == text {
-				return text, err
+		replay: func(input engine.Field) (string, error) {
+			m, err := h.engine.ReplayContext(ctx, "", input)
+			if err != nil || m.Text == input.Text {
+				return input.Text, err
 			}
 			safe, err := h.maskResult(ctx, shown, func(session engine.Session) (engine.Result, error) {
 				if session == "" {
 					return m, nil
 				}
-				return h.engine.ReplayContext(ctx, session, text)
+				return h.engine.ReplayContext(ctx, session, input)
 			})
 			if err == nil {
 				orderFieldNotices(safe, h.lines[modelStart:], h.visible[humanStart:])

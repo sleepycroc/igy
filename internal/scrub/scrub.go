@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/engine"
 )
 
@@ -21,7 +22,7 @@ import (
 type (
 	Options struct {
 		Engine          *engine.Engine
-		reserve         func(string) error
+		reserve         engine.Discover
 		Since           time.Time
 		Home            string
 		Offline, Backup bool
@@ -38,7 +39,8 @@ var (
 
 type (
 	job struct {
-		mask            func(context.Context, string) (string, error)
+		mask            func(context.Context, string, detect.TextField) (string, error)
+		root            detect.TextField
 		offline, backup bool
 	}
 	target struct {
@@ -73,7 +75,7 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 	}
 	// Resolve the entire selection before publishing any rewrite. All
 	// passes use the same files, size limits and database selectors.
-	renderer, err := o.Engine.Prepare(ctx, func(discover func(string) error) error {
+	renderer, err := o.Engine.Prepare(ctx, func(discover engine.Discover) error {
 		scan := o
 		scan.reserve = discover
 		found, scanErr := scan.walk(ctx, sessions, histories)
@@ -127,11 +129,19 @@ func (o Options) walk(ctx context.Context, sessions []target, histories []string
 // A disk replay must not claim a notice intended for a subsequent interactive turn.
 func (o Options) replay() job {
 	j := job{offline: o.Offline, backup: o.Backup}
-	j.mask = func(ctx context.Context, s string) (string, error) {
+	protocol := o.Engine.Originals(nil).Fragments()
+	j.mask = func(ctx context.Context, s string, field detect.TextField) (string, error) {
 		if o.reserve != nil {
-			return s, o.reserve(s)
+			return s, o.reserve(s, field)
 		}
-		v, err := o.Engine.MaskOutside(ctx, "", engine.ModelBound, s, nil)
+		owner := o.Engine
+		if !field.AllowsReplay() {
+			owner = protocol
+		}
+		v, err := owner.MaskOutside(ctx, "", engine.ModelBound, s, nil)
+		if err == nil && field == detect.Arguments {
+			v, err = owner.ReplayContext(ctx, "", engine.Field{Text: v.Text, Kind: field})
+		}
 		return v.Text, err
 	}
 	return j

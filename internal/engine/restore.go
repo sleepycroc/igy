@@ -49,13 +49,17 @@ func (r resolver) Candidates(ctx context.Context, kind token.Type, provider stri
 	return candidates, nil
 }
 
+func (e *Engine) checker(dst exitcheck.Destination) exitcheck.Checker {
+	return exitcheck.Checker{Resolver: resolver{e.v}, Policy: e.policy, Inspect: e.inspector(dst)}
+}
+
 // Restore checks an entire execution boundary. A non-nil Block or error
 // forbids execution. These notices always repeat, regardless of session.
 func (e *Engine) Restore(ctx context.Context, _ Session, dst exitcheck.Destination, text string) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	checker := exitcheck.Checker{Resolver: resolver{e.v}, Policy: e.policy, Inspect: e.inspector(dst)}
+	checker := e.checker(dst)
 	checked, blocks := checker.CheckAll(ctx, dst, text)
 	if len(blocks) != 0 {
 		result := Result{Block: &blocks[0], Notices: make([]string, len(blocks))}

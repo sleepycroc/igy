@@ -22,6 +22,7 @@ type message struct {
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
 	scoped   []detect.Registered
+	replay   map[string]string
 	encoded  map[vault.Span]string
 	numbers  []vault.Span
 	detect   detector
@@ -46,9 +47,9 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	if source != UserInput && source != ToolOutput && source != ModelBound {
 		return nil, ErrSource
 	}
-	render, err := e.Prepare(ctx, func(discover func(string) error) error {
+	render, err := e.Prepare(ctx, func(discover Discover) error {
 		for _, text := range texts {
-			if err := discover(text); err != nil {
+			if err := discover(text, detect.FreeText); err != nil {
 				return err
 			}
 		}
@@ -65,50 +66,6 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 		}
 	}
 	return results, nil
-}
-
-// Prepare visits the entire unit for original registrations before adding
-// context. The visitor must be replayable; files can stream each pass
-// without retaining the transcript. The returned renderer knows which
-// contextual values were first registered by this selection alone.
-func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) (*Engine, error) {
-	discover := func(scan *Engine) error {
-		return visit(func(text string) error {
-			_, err := scan.MaskOutside(ctx, "", ModelBound, text, nil)
-			return err
-		})
-	}
-	for range 3 {
-		v := e.v.Staged()
-		scan := e.With(v)
-		scope := detect.NewContextScope()
-		scan.contextual = scope.Values
-		pending := false
-		err := discover(scan.Originals(func() { pending = true }))
-		if err == nil && pending {
-			// Revisit the full selection: a later candidate may collide
-			// with an earlier field. Do not retain whole scrub histories.
-			err = visit(func(text string) error {
-				scope.Check(text)
-				return nil
-			})
-		}
-		if err == nil && pending {
-			err = discover(scan)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if err = v.Commit(ctx); !errors.Is(err, vault.ErrConflict) {
-			if err != nil {
-				return nil, err
-			}
-			render := e.Originals(nil)
-			render.fresh = scan.fresh
-			return render, nil
-		}
-	}
-	return nil, vault.ErrConflict
 }
 
 // MaskOutside masks one field of a unit. No detector for new values ever sees the bytes
@@ -198,6 +155,10 @@ func (e *Engine) loadCatalog(ctx context.Context) (message, error) {
 			msg.ignored[r.Value] = true
 		}
 		if m.Contextual {
+			if msg.replay == nil {
+				msg.replay = make(map[string]string)
+			}
+			msg.replay[r.Value] = m.Token
 			msg.scoped = append(msg.scoped, detect.Registered{Type: detect.Kind(effective), Normalized: r.Value})
 			continue
 		}

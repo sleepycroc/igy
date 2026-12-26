@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sleepycroc/igy/internal/config"
+	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/keystore"
 	"github.com/sleepycroc/igy/internal/token"
@@ -140,14 +141,14 @@ func TestLiveAppendBeforeAndAfterPwriteUsesSameInode(t *testing.T) {
 	go func() { <-appendNow; _, e := f.WriteString("true}\n"); appended <- e }()
 	j := o.replay()
 	mask := j.mask
-	j.mask = func(ctx context.Context, s string) (string, error) {
+	j.mask = func(ctx context.Context, s string, field detect.TextField) (string, error) {
 		if s == key {
 			close(appendNow)
 			if e := <-appended; e != nil {
 				return "", e
 			}
 		}
-		return mask(ctx, s)
+		return mask(ctx, s, field)
 	}
 	var r Report
 	require.NoError(t, j.jsonl(t.Context(), target{path: path, label: "test transcript"}, &r))

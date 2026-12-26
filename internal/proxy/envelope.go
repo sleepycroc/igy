@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
 )
@@ -50,9 +51,13 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 			return errWire
 		}
 	}
-	visit := func(s string) (string, error) { return h.text(ctx, s, result) }
-	name := func(s string) (string, error) { return h.name(ctx, s, result) }
-	if _, err := walk(m, visit, name); err != nil {
+	w := fieldWalker{
+		value: func(s string, field detect.TextField) (string, error) {
+			return h.textMask(ctx, result).field(h.numbers, s, field)
+		},
+		name: func(s string) (string, error) { return h.name(ctx, s, result) },
+	}
+	if _, err := w.walk(m, detect.Protocol); err != nil {
 		return err
 	}
 	for _, f := range fields {
@@ -64,6 +69,19 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 	return nil
 }
 
+func (mask textMask) field(n *numberIndex, text string, field detect.TextField) (string, error) {
+	mask.kind = field
+	switch field {
+	case detect.FreeText, detect.Command, detect.Arguments:
+		// Keep explicit first-use discovery in serialized commands.
+		// ReplayContext restricts subsequent copies to command values.
+	case detect.Protocol, detect.Schema:
+		mask.replay = nil
+		mask.observe = nil
+	}
+	return mask.documentStrings(n, text)
+}
+
 // Scan each representation: a registration may match the serialized text
 // itself, or become visible only after unescaping. Walk the original object
 // so rewriting a member name cannot silently collapse it onto another key.
@@ -71,12 +89,13 @@ type textMask struct {
 	observe func(string)
 	scan    func(string) (string, error)
 	// replay sees only a complete user field, never its decoded children.
-	replay func(string) (string, error)
+	replay func(engine.Field) (string, error)
 	// detects reports, without side effects, whether masking would change
 	// any of the texts.
 	detects func([]string) (bool, error)
 	// saved reports whether a number literal is saved (read-only).
 	saved  func(string) bool
+	kind   detect.TextField
 	result bool
 }
 

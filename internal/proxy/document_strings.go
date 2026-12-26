@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
 )
 
@@ -47,7 +48,7 @@ func (mask textMask) complete(text string, err error) (string, error) {
 	if err != nil || mask.replay == nil {
 		return text, err
 	}
-	return mask.replay(text)
+	return mask.replay(engine.Field{Text: text, Kind: mask.kind})
 }
 
 // textPath masks a document as main does, refusing a result that lost the

@@ -54,10 +54,8 @@ func stricter(original, evidence token.Type) token.Type {
 // Exact aliases are raw byte windows only. Keep them out of the encoded
 // spelling search and the restore inspector, which checks original bytes.
 func (e *Engine) findings(ctx context.Context, msg message) ([]detect.Finding, error) {
-	if msg.source == "" {
-		// Execution policy still inspects the actual stored credential.
-		msg.opts.Registered = append(msg.opts.Registered, msg.scoped...)
-	}
+	// Restore inspection sees the actual owner, not unrelated contextual
+	// substrings of its plaintext. Credential handles retain their own policy.
 	found, err := msg.candidates()
 	if err != nil || msg.source == "" {
 		return found, err
@@ -71,7 +69,7 @@ func (e *Engine) findings(ctx context.Context, msg message) ([]detect.Finding, e
 		})
 	})
 	if err == nil && !e.fragments {
-		found = detect.AddContext(msg.text, found, e.contextReplay(msg))
+		found = detect.AddContext(msg.text, found, e.contextReplay(ctx, msg))
 	}
 	return found, err
 }

@@ -19,24 +19,33 @@ func (e *Engine) Fragments() *Engine {
 	return &scan
 }
 
+// Field retains the kind of a native string through the main masking pass.
+type Field struct {
+	Text string
+	Kind detect.TextField
+}
+
 // ReplayContext applies only scoped registrations to a complete field
 // after the proxy's normal masking walk. Never inspect a handle's label.
-func (e *Engine) ReplayContext(ctx context.Context, session Session, text string) (Result, error) {
+func (e *Engine) ReplayContext(ctx context.Context, session Session, field Field) (Result, error) {
 	msg, err := e.catalog(ctx)
 	if err != nil {
 		return Result{}, err
 	}
-	msg.text, msg.session, msg.source = text, session, ModelBound
-	hits := e.contextReplay(msg)
-	if len(hits) == 0 {
-		return Result{Text: text}, nil
+	msg.text, msg.session, msg.source = field.Text, session, ModelBound
+	var hits []detect.Finding
+	switch field.Kind {
+	case detect.FreeText, detect.Command:
+		hits = e.contextReplay(ctx, msg)
+	case detect.Arguments:
+		hits = e.argumentHits(ctx, msg)
+	case detect.Protocol, detect.Schema:
 	}
-	handles := token.Scan(text)
+	if len(hits) == 0 {
+		return Result{Text: field.Text}, nil
+	}
 	var spans []match
 	for _, hit := range hits {
-		if overlapsHandle(handles, hit) {
-			continue
-		}
 		m, classifyErr := e.classify(ctx, msg, hit)
 		if classifyErr != nil {
 			return Result{}, classifyErr
@@ -49,32 +58,28 @@ func (e *Engine) ReplayContext(ctx context.Context, session Session, text string
 // Only match original bytes here. The ordinary registration path also
 // searches aliases, decoded views and normalized forms, all inappropriate
 // for a value inferred from a credential position.
-func (e *Engine) contextReplay(msg message) []detect.Finding {
+func (e *Engine) contextReplay(ctx context.Context, msg message) []detect.Finding {
 	if len(msg.scoped) == 0 {
 		return nil
 	}
 	text := msg.text
-	hits := detect.Candidates(text, detect.Options{RegisteredOnly: true, Registered: msg.scoped})
+	hits := detect.Detect(text, detect.Options{RegisteredOnly: true, Registered: msg.scoped})
 	if len(hits) == 0 {
 		return nil
 	}
 	var regions []vault.Span
-	if strings.ContainsAny(text, `[{"`) {
-		detect.ContextRegions(text, func(start, end int) {
-			regions = append(regions, vault.Span{Start: start, End: end})
-		})
-		if len(regions) == 0 {
-			return nil
-		}
-	}
+	detect.ContextRegions(text, func(start, end int) {
+		regions = append(regions, vault.Span{Start: start, End: end})
+	})
+	handles := token.Scan(text)
 	var escapes map[int]exitcheck.EscapeUnit
 	if strings.Contains(text, `\`) {
 		escapes = exitcheck.JSONEscapeUnits(text)
 	}
 	var sites []detect.ContextValue
-	return slices.DeleteFunc(hits, func(hit detect.Finding) bool {
+	hits = slices.DeleteFunc(hits, func(hit detect.Finding) bool {
 		start, end := hit.Start, hit.End
-		if !withinRegion(regions, hit) || overlapsProtected(text, hit) {
+		if overlapsHandle(handles, hit) || overlapsProtected(text, hit) {
 			return true
 		}
 		_, left := escapes[start]
@@ -82,12 +87,13 @@ func (e *Engine) contextReplay(msg message) []detect.Finding {
 		if left || right {
 			return true
 		}
-		if !detect.InsideWord(text, start, end) {
+		boundary := !detect.InsideWord(text, start, end)
+		if boundary && withinRegion(regions, hit) {
 			return false
 		}
-		// First-use sites can abut Korean endings. Never extend that
-		// exception to a bare copy or to a later request.
-		if !e.fresh[text[start:end]] {
+		// Structured data needs an explicit credential site. Only first-use
+		// sites may also abut a Korean ending.
+		if !boundary && !e.fresh[text[start:end]] {
 			return true
 		}
 		if sites == nil {
@@ -97,12 +103,10 @@ func (e *Engine) contextReplay(msg message) []detect.Finding {
 			return v.Start == start && v.End == end
 		})
 	})
+	return e.commandSafe(ctx, msg, hits)
 }
 
 func withinRegion(regions []vault.Span, hit detect.Finding) bool {
-	if len(regions) == 0 {
-		return true
-	}
 	i, _ := slices.BinarySearchFunc(regions, hit.End, func(r vault.Span, end int) int {
 		return r.End - end
 	})

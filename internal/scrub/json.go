@@ -5,19 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
 )
 
-var (
-	quoted    = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-	errRecord = errors.New("invalid JSON record")
-)
+var errRecord = errors.New("invalid JSON record")
 
 // A validated JSON string followed by a colon is a member name. Never
 // serialize the enclosing object: duplicate keys, spacing and numbers matter.
@@ -37,7 +34,8 @@ func (j job) splice(ctx context.Context, raw []byte, fill bool) ([]byte, error) 
 	}
 	var out []byte
 	start := 0
-	for _, p := range quoted.FindAllIndex(raw, -1) {
+	fields := j.root.StringFields(raw)
+	for _, p := range detect.JSONStrings.FindAllIndex(raw, -1) {
 		if bytes.HasPrefix(bytes.TrimLeft(raw[p[1]:], " \t\r\n"), []byte(":")) {
 			continue
 		}
@@ -46,7 +44,7 @@ func (j job) splice(ctx context.Context, raw []byte, fill bool) ([]byte, error) 
 		if err := json.Unmarshal(lit, &value); err != nil {
 			return nil, errRecord
 		}
-		masked, err := j.mask(ctx, value)
+		masked, err := j.mask(ctx, value, fields[p[1]])
 		if err != nil {
 			return nil, err
 		}

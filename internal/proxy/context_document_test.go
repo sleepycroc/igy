@@ -25,6 +25,7 @@ type documentCase struct {
 	text, password string
 	depth          int
 	key            bool
+	assignmentOnly bool
 }
 
 func TestDecodedPasswordDocuments(t *testing.T) {
@@ -173,7 +174,12 @@ func (c documentCase) check(t *testing.T, f proxy.DocumentFixture, got string) {
 			q := fmt.Sprintf("%q", spelling)
 			spelling = q[1 : len(q)-1]
 		}
-		want = strings.ReplaceAll(want, spelling, entry.Token)
+		if c.assignmentOnly && entry.Type == token.KEY {
+			require.Contains(t, want, "API_KEY="+spelling)
+			want = strings.Replace(want, "API_KEY="+spelling, "API_KEY="+entry.Token, 1)
+		} else {
+			want = strings.ReplaceAll(want, spelling, entry.Token)
+		}
 	}
 	require.Equal(t, want, got)
 	layer := got
@@ -211,5 +217,9 @@ func (c documentCase) scrub(t *testing.T, f proxy.DocumentFixture) {
 	require.NoError(t, err)
 	var record struct{ Text string }
 	require.NoError(t, json.Unmarshal(data, &record))
+	// Scrub learns the sibling assignment contextually. Its bare copy
+	// inside another serialized record must remain byte-for-byte intact.
+	// The proxy's decoded walker instead finds the KEY with main's detector.
+	c.assignmentOnly = c.depth > 1
 	c.check(t, f, record.Text)
 }

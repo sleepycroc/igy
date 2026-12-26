@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/sleepycroc/igy/internal/detect"
 )
 
 func (o Options) storeChanges(ctx context.Context, tx *sql.Tx, s target,
@@ -152,8 +154,10 @@ func (o Options) maskStateText(ctx context.Context, f stateField, s string) (str
 	metadata := f.table == "projects" && f.name == "metadata"
 	attachment := f.table == "thread_attachments" && f.name == "payload"
 	if (schema || metadata || attachment) && json.Valid([]byte(s)) {
-		v, err := o.replay().record(ctx, []byte(s))
+		j := o.replay()
+		j.root = detect.Schema
+		v, err := j.record(ctx, []byte(s))
 		return string(v), err
 	}
-	return o.replay().mask(ctx, s)
+	return o.replay().mask(ctx, s, detect.Protocol.Member(f.name))
 }

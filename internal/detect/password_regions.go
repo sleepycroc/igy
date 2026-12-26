@@ -1,38 +1,49 @@
 package detect
 
 import (
+	"encoding/json"
 	"strings"
-
-	"github.com/sleepycroc/igy/internal/exitcheck"
 )
 
-// ContextRegions visits plain text and raw JSON string contents in source
-// order. Decode nested containers only to map their value boundaries;
-// matching still runs exclusively against the original source bytes.
+// ContextRegions yields free text between JSON records, never a record's
+// keys or values. A quoted scalar can be a whole JSON Lines record too.
 func ContextRegions(text string, visit func(start, end int)) {
 	scope := NewContextScope()
 	scope.mode = replayRegions
-	scope.records(text, func(field string, start int, name string) {
-		if ProtocolIdentifier(name) {
-			return
-		}
-		if strings.Contains(field, `\`) && strings.ContainsAny(field, `[{`) {
-			for decoded, source := range exitcheck.DecodedViews(field) {
-				ContextRegions(decoded, func(i, j int) {
-					visit(start+source(i), start+source(j))
-				})
-				return
+	scope.records(text, func(field string, start int, _ string) {
+		offset, plain := 0, 0
+		for line := range strings.SplitSeq(field, "\n") {
+			if json.Valid([]byte(line)) {
+				if plain < offset {
+					visit(start+plain, start+offset)
+				}
+				plain = offset + len(line) + 1
 			}
+			offset += len(line) + 1
 		}
-		visit(start, start+len(field))
+		if plain < len(field) {
+			visit(start+plain, start+len(field))
+		}
 	})
 }
 
 // ProtocolIdentifier fields carry names and references, not free text.
 func ProtocolIdentifier(name string) bool {
 	switch name {
-	case "name", "role", "model", "type", "id", "tool_call_id", "call_id":
+	case "name", "role", "model", "type", "id", "tool_call_id", "call_id", "tool_use_id", "tool_name":
 		return true
 	}
 	return false
+}
+
+// A credential-looking example inside a declaration or identifier is
+// still protocol data. Keep it visible even during explicit site discovery.
+func credentialFields(raw []byte, base int, visit fieldVisitor) fieldVisitor {
+	fields := Protocol.StringFields(raw)
+	return func(value string, start int, name string) {
+		end := start - base + len(value) + 1
+		if fields[end] != Schema && !ProtocolIdentifier(name) {
+			visit(value, start, name)
+		}
+	}
 }

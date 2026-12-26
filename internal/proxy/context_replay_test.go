@@ -150,7 +150,8 @@ func TestContextReplayMatrix(t *testing.T) {
 			}
 			if !strings.ContainsAny(v, `"\`) {
 				c.input = append(c.input, fmt.Sprintf(`{"v":%q,"n":2}`, v))
-				c.want = append(c.want, fmt.Sprintf(`{"v":%q,"n":2}`, h))
+				// A complete JSON record is not a free-text occurrence.
+				c.want = append(c.want, fmt.Sprintf(`{"v":%q,"n":2}`, v))
 			}
 			c.check(t, proxy.DocumentFixture{Engine: e, Vault: store})
 			result, restoreErr := e.Restore(ctx, "", exitcheck.Command{}, replayInput(t, tc.protected))

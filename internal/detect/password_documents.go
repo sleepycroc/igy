@@ -132,7 +132,7 @@ type documentField struct {
 func (s ContextScope) field(f documentField, visit fieldVisitor) {
 	switch s.mode {
 	case replayRegions:
-		visit(f.raw, f.start, f.name)
+		return
 	case checkCarrier:
 		s.checkWholeValue(f.name, f.value)
 		s.checkField(f.name, f.raw, f.value)
@@ -191,6 +191,9 @@ func (s ContextScope) records(text string, visit fieldVisitor) bool {
 }
 
 func (s ContextScope) document(raw json.RawMessage, base int, visit fieldVisitor) {
+	if s.mode == discoverValues && visit != nil {
+		visit = credentialFields(raw, base, visit)
+	}
 	text := string(raw)
 	dec := jsontext.NewDecoder(strings.NewReader(text), jsontext.AllowDuplicateNames(true))
 	name := ""
