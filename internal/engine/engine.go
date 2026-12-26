@@ -62,7 +62,7 @@ type Result struct {
 type Engine struct {
 	v          *vault.Vault
 	detect     detector
-	contextual detector
+	contextual func(string, detect.Options) []detect.ContextValue
 	cache      *catalogSnapshot
 	policy     exitcheck.Policy
 }
@@ -106,7 +106,7 @@ func New(cfg config.Config, v *vault.Vault) (*Engine, error) {
 		return nil, ErrVault
 	}
 	policy := exitcheck.Policy{AllowedPaths: slices.Clone(cfg.Policy.AllowedPaths)}
-	return &Engine{v: v, detect: detect.Candidates, contextual: detect.ContextCandidates, policy: policy}, nil
+	return &Engine{v: v, detect: detect.Candidates, contextual: detect.ContextValues, policy: policy}, nil
 }
 
 // With returns an engine that works through v, a staged vault for one
@@ -123,13 +123,39 @@ func (e *Engine) With(v *vault.Vault) *Engine {
 // there was no contextual work anywhere in the unit.
 func (e *Engine) Originals(pending func()) *Engine {
 	scoped := *e
-	scoped.contextual = func(text string, opts detect.Options) []detect.Finding {
-		if len(e.contextual(text, opts)) > 0 {
+	scoped.contextual = func(text string, opts detect.Options) []detect.ContextValue {
+		if pending != nil && len(e.contextual(text, opts)) > 0 {
 			pending()
 		}
 		return nil
 	}
 	return &scoped
+}
+
+// ContextPass queues decoded candidates during the original request
+// walk. Resolve ownership on the same decoded bytes the string walker
+// used, not on a serialized spelling that may itself be registered.
+func (e *Engine) ContextPass() (func(string), func(context.Context) error) {
+	var pending []detect.ContextValue
+	observe := func(text string) {
+		pending = append(pending, detect.ContextValues(text, detect.Options{})...)
+	}
+	return observe, func(ctx context.Context) error {
+		scan := e.WithDetector(func(text string, opts detect.Options) []detect.Finding {
+			opts.RegisteredOnly = true
+			return detect.Candidates(text, opts)
+		})
+		for _, item := range pending {
+			scan.contextual = func(string, detect.Options) []detect.ContextValue {
+				item.Start, item.End = 0, len(item.Value)
+				return []detect.ContextValue{item}
+			}
+			if _, err := scan.MaskOutside(ctx, "", ModelBound, item.Value, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // WithDetector returns an engine that finds values with d instead of

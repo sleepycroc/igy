@@ -6,8 +6,9 @@ import (
 )
 
 var (
-	comment = regexp.MustCompile(`[ \t]#`)
-	policy  = regexp.MustCompile(`(?i)^(?:must|should|needs? to|has to)[ \t]+`)
+	comment    = regexp.MustCompile(`[ \t]#`)
+	policy     = regexp.MustCompile(`(?i)^(?:must|should|needs? to|has to)[ \t]+`)
+	innerQuote = regexp.MustCompile(`^"[\pL\pN]`)
 )
 
 func unquotedPassword(raw string, context valueContext) string {
@@ -53,8 +54,18 @@ func unquotedPassword(raw string, context valueContext) string {
 }
 
 func beforeDelimiter(raw, delimiters string) string {
-	if end := strings.IndexAny(raw, delimiters); end >= 0 {
-		return raw[:end]
+	for at := 0; at < len(raw); {
+		next := strings.IndexAny(raw[at:], delimiters)
+		if next < 0 {
+			break
+		}
+		end := at + next
+		// In a decoded word an interior quote is data, not the end of
+		// the JSON string it came from.
+		if end == 0 || !innerQuote.MatchString(raw[end:]) {
+			return raw[:end]
+		}
+		at = end + 1
 	}
 	return raw
 }

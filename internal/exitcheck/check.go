@@ -149,12 +149,26 @@ func (c Checker) CheckAll(ctx context.Context, dst Destination, text string) (Re
 	if len(spans) == 0 {
 		return Result{Text: text}, nil
 	}
+	return substitute(text, spans, values)
+}
 
+// Substitute only after every occurrence has passed inspection. The
+// original decoded bytes, not their JSON spelling, are checked above.
+func substitute(text string, spans []token.Span, values []Value) (Result, []Block) {
 	parts := make([]string, 0, 2*len(spans)+1)
 	restored := make([]token.Token, len(spans))
-	offset = 0
+	stringsInJSON := TextViews(text)
+	offset := 0
 	for i, span := range spans {
-		parts = append(parts, text[offset:span.Start], string(values[i]))
+		value := string(values[i])
+		if span.Token.Type() == token.PW {
+			quoted, err := quotedAt(stringsInJSON, span.Start, value)
+			if err != nil {
+				return Result{}, []Block{*unavailable()}
+			}
+			value = quoted
+		}
+		parts = append(parts, text[offset:span.Start], value)
 		restored[i] = span.Token
 		offset = span.End
 	}

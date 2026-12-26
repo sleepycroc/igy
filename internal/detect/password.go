@@ -4,14 +4,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/sleepycroc/igy/internal/exitcheck"
 )
 
 var (
-	quoted       = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\x60[^\x60\r\n]*\x60)`)
-	escapedQuote = regexp.MustCompile(`^\\+"`)
-	nonValue     = regexp.MustCompile(`^(?:\$\{|\\\r?\n)`)
+	quoted   = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n]|"[\pL\pN])*"|'(?:\\.|[^'\\\r\n])*'|\x60[^\x60\r\n]*\x60)`)
+	nonValue = regexp.MustCompile(`^(?:\$\{|\\\r?\n)`)
+	content  = regexp.MustCompile(`[\pL\pN]`)
 )
 
 type valueContext int
@@ -30,13 +28,21 @@ const (
 	literalValue
 )
 
-// ContextCandidates finds additional credentials only. The engine calls it
-// with the same number-free pieces as the original detectors. Import and
-// explicit add continue to use Detect and never run this pass.
+// ContextCandidates returns only the source spans of contextual credentials.
+// Import and explicit add continue to use Detect and never run this pass.
 func ContextCandidates(text string, opts Options) []Finding {
-	if opts.RegisteredOnly {
+	values := ContextValues(text, opts)
+	if len(values) == 0 {
 		return nil
 	}
+	hits := make([]Finding, len(values))
+	for i, candidate := range values {
+		hits[i] = candidate.Finding
+	}
+	return hits
+}
+
+func plainContext(text string, opts Options) []Finding {
 	s := scan{text: text, opts: opts}
 	s.passwordMembers()
 	s.passwordArguments()
@@ -62,25 +68,9 @@ func ContextCandidates(text string, opts Options) []Finding {
 	// Apply this to all contextual paths, including serialized assignments
 	// that bypass passwordValue. Never filter the original detector pass.
 	s.matches = slices.DeleteFunc(s.matches, func(hit candidate) bool {
-		return escapeOnly(text[hit.Start:hit.End])
+		return !content.MatchString(text[hit.Start:hit.End])
 	})
 	return s.resolve()
-}
-
-func escapeOnly(value string) bool {
-	const delimiters = "\\\"'` \t\r\n\b\f"
-	if strings.Trim(value, delimiters) == "" {
-		return true
-	}
-	// A percent triplet is literal data in a JSON password.
-	if strings.Contains(value, `\`) && !strings.Contains(value, "%") {
-		for view := range exitcheck.DecodedViews(value) {
-			if strings.Trim(view, delimiters) == "" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // AddContext preserves every existing candidate, including overlapping
@@ -144,9 +134,6 @@ func (s *scan) passwordValue(raw string, offset int, site passwordSite) {
 	case site.quote != 0:
 		// The assignment scanner already isolated the quoted content.
 		value, start = raw, offset
-	case site.syntax != literalValue && escapedQuote.MatchString(value):
-		s.escapedPassword(value, start, site)
-		return
 	case site.syntax != literalValue && value != "" && strings.ContainsAny(value[:1], "\"'`"):
 		literal := quoted.FindString(value)
 		if literal == "" {
@@ -157,35 +144,7 @@ func (s *scan) passwordValue(raw string, offset int, site passwordSite) {
 	default:
 		value = unquotedPassword(value, site.syntax)
 	}
-	if site.syntax == memberValue && site.quote != 0 && s.memberCredentials(value, start) {
-		return
-	}
 	if eligible := site.eligiblePassword(value, raw[start-offset+len(value):]); eligible != "" {
 		s.add(Password, span{start, start + len(eligible)}, generic)
-	}
-}
-
-// Decode only through the layer that exposes the opening quote. Test the
-// same literal as the decoded command, but replace only its source bytes.
-func (s *scan) escapedPassword(value string, start int, site passwordSite) {
-	// For a single JSON layer, avoid decoding the rest of the line for
-	// every quoted option in a serialized list.
-	if literal := logLiteral.FindString(value); literal != "" {
-		value = literal
-	}
-	for view, raw := range exitcheck.DecodedViews(value) {
-		if strings.HasPrefix(view, `\`) {
-			continue
-		}
-		literal := quoted.FindString(view)
-		if literal == "" {
-			return
-		}
-		site.quote = literal[0]
-		end := len(literal) - 1
-		if site.eligiblePassword(literal[1:end], view[end:]) != "" {
-			s.add(Password, span{start + raw(1), start + raw(end)}, generic)
-		}
-		return
 	}
 }

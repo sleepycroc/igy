@@ -22,6 +22,7 @@ var (
 type sourceText struct {
 	text    string
 	offsets []int
+	base    int
 }
 
 // EscapeUnit is the source byte range of one JSON escape sequence.
@@ -68,7 +69,7 @@ func DecodedViews(text string) iter.Seq2[string, func(int) int] {
 
 func (s sourceText) raw(i int) int {
 	if s.offsets == nil {
-		return i
+		return s.base + i
 	}
 	return s.offsets[i]
 }

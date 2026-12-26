@@ -19,35 +19,12 @@ var (
 	yamlString    = regexp.MustCompile(`^'(?:''|[^'\r\n])*'`)
 )
 
-// IsPasswordMember checks a JSON member prefix without reading its value.
-// The proxy supplies the original escaped spelling, just like the hook.
-func IsPasswordMember(prefix string) bool {
-	m := member.FindStringSubmatch(prefix)
-	return m != nil && passwordKey(m[1])
-}
-
 func passwordKey(key string) bool {
 	if key[0] == '"' && strings.Contains(key, `\`) {
 		var decoded string
 		return json.Unmarshal([]byte(key), &decoded) == nil && memberName.MatchString(decoded)
 	}
 	return memberName.MatchString(strings.Trim(key, `"'`))
-}
-
-// On the text path a whole document is scanned before its strings. The
-// quotes hide line-start assignments from the original scanner, unlike
-// format or registered matches already present in the outer document.
-func (s *scan) memberCredentials(value string, start int) bool {
-	if !assignment.MatchString(value) {
-		return false
-	}
-	inner := collect(value, s.opts)
-	for _, hit := range inner.matches {
-		hit.Start += start
-		hit.End += start
-		s.matches = append(s.matches, hit)
-	}
-	return len(inner.matches) > 0
 }
 
 func (s *scan) passwordMembers() {

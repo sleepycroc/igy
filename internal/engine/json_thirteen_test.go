@@ -52,10 +52,19 @@ func TestThirteenJSON(t *testing.T) {
 			full, err := f.e.Mask(ctx, "", engine.ModelBound, field)
 			require.NoError(t, err)
 			if !strings.Contains(tc.want, "~") {
-				// A near miss has no registered span to protect.
-				learned, lookupErr := f.v.Lookup(ctx, token.PW, tc.spelling)
+				// A near miss has no registered span to protect. Learn the
+				// decoded value once, not the JSON source spelling.
+				var decoded string
+				require.NoError(t, json.Unmarshal([]byte(`"`+tc.spelling+`"`), &decoded))
+				learned, lookupErr := f.v.Lookup(ctx, token.PW, decoded)
 				require.NoError(t, lookupErr)
 				require.Equal(t, `{"password":"`+learned+after, full.Text)
+				entries, listErr := f.v.List(ctx)
+				require.NoError(t, listErr)
+				require.Len(t, entries, 2)
+				replayed, replayErr := f.e.Mask(ctx, "", engine.ModelBound, decoded)
+				require.NoError(t, replayErr)
+				require.Equal(t, learned, replayed.Text)
 				return
 			}
 			require.Equal(t, strings.Replace(want, "password_hint", "password", 1), full.Text)

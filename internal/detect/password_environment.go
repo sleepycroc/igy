@@ -10,10 +10,9 @@ import (
 var (
 	passwordName   = regexp.MustCompile(`(?i)^` + fieldName + `(?:_\w+)?$`)
 	passwordSuffix = regexp.MustCompile(`(?i)` + exitcheck.PasswordPart + `$`)
-	binding        = regexp.MustCompile(`(?:^|[ \t\x60;|&]|\\[nrt]|:[ \t]*")` +
+	binding        = regexp.MustCompile(`(?:^|[ \t\x60;|&]|:[ \t]*")` +
 		`(?:#|(?:--env=|-e=?)?(["']?)([A-Za-z_]\w*)[ \t]*=)`)
-	shellBoundary = regexp.MustCompile(`[ \t\x60;|&<>"]|\\[nrt"]`)
-	logLiteral    = regexp.MustCompile(`^\\"(?:\\\\\\.|\\\\|\\[^"\\]|[^"\\\r\n])*\\"`)
+	shellBoundary = regexp.MustCompile(`[ \t\x60;|&<>"]`)
 )
 
 func passwordVariable(name string) bool {
@@ -81,9 +80,6 @@ func bindingValue(line string, m []int, standalone bool) boundValue {
 	}
 	if literal := quoted.FindString(raw); literal != "" {
 		return boundValue{span{start + 1, start + len(literal) - 1}, literal[0]}
-	}
-	if literal := logLiteral.FindString(raw); literal != "" {
-		return boundValue{span{start + 2, start + len(literal) - 2}, '"'}
 	}
 	// Preserve spaces in standalone PW/PWD values. A compact name such
 	// as PGPASSWORD instead introduces a shell word before the program.

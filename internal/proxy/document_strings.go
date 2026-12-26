@@ -22,6 +22,9 @@ var errTextPath = errors.New("document holds a structural saved value")
 // has its strings masked and is remembered with its source for pass 2; any
 // other text takes the text path unchanged.
 func (mask textMask) documentStrings(n *numberIndex, s string) (string, error) {
+	if mask.observe != nil {
+		mask.observe(s)
+	}
 	if !numericDocument(s) {
 		return mask.text(s)
 	}

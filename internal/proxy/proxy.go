@@ -64,7 +64,7 @@ type exchange struct {
 	engine      *engine.Engine
 	saved       *matcher
 	numbers     *numberIndex
-	deferMember func()
+	observe     func(string)
 	path        string
 	session     engine.Session
 	visible     []string
@@ -156,28 +156,27 @@ func (x *exchange) maskRequest(ctx context.Context, v *vault.Vault, header http.
 	*exchange, []byte, error,
 ) {
 	scan := x.handler.engine.With(v)
-	pending := false
-	deferContext := func() { pending = true }
-	first := &exchange{
-		handler: x.handler, vault: v, engine: scan.Originals(deferContext), path: x.path, deferMember: deferContext,
-	}
+	original := scan.Originals(nil)
+	first := &exchange{handler: x.handler, vault: v, engine: original, path: x.path}
+	// Only the outer field has all the sibling scalars and complete JSON
+	// boundaries. Never feed the walker's raw fragments back to context.
+	observe, reserve := scan.ContextPass()
+	first.observe = observe
 	masked, err := first.request(ctx, header, data)
-	if err != nil || !pending && v.StagedRevision() == 0 {
+	first.observe = nil
+	if err != nil {
 		return first, masked, err
 	}
-	render := func() (*exchange, []byte, error) {
-		v.ResetStagedNotices()
-		next := &exchange{handler: x.handler, vault: v, engine: scan, path: x.path}
-		body, renderErr := next.request(ctx, header, data)
-		return next, body, renderErr
+	if err = reserve(ctx); err != nil {
+		return nil, nil, err
 	}
-	revision := v.StagedRevision()
-	next, masked, err := render()
-	if err != nil || !pending || v.StagedRevision() == revision {
-		return next, masked, err
+	if v.StagedRevision() == 0 {
+		return first, masked, nil
 	}
-	// Context added a registration that may affect an earlier field.
-	return render()
+	v.ResetStagedNotices()
+	next := &exchange{handler: x.handler, vault: v, engine: original, path: x.path}
+	masked, err = next.request(ctx, header, data)
+	return next, masked, err
 }
 
 func (x *exchange) known() bool {
