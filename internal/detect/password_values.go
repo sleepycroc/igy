@@ -5,32 +5,45 @@ import (
 	"strings"
 )
 
-var comment = regexp.MustCompile(`(?:^|[ \t])#`)
+var (
+	comment   = regexp.MustCompile(`(?:^|[ \t])#`)
+	yamlBlock = regexp.MustCompile(`^[ \t]*[|>][-+]?[ \t]*(?:#[^\r\n]*)?\r?\n[ \t]+`)
+	policy    = regexp.MustCompile(`(?i)^(?:must|should|needs? to|has to)[ \t]+`)
+)
 
 func unquotedPassword(raw string, context valueContext) string {
 	if raw == "" || nonValue.MatchString(raw) {
 		return ""
 	}
 	switch context {
-	case assignmentValue, yamlValue:
+	case assignmentValue:
+		// The binding parser already removed any dotenv comment. A '#'
+		// immediately after a shell assignment's '=' belongs to the word.
+		return strings.TrimRight(raw, " \t")
+	case yamlValue:
 		value := beforeDelimiter(raw, "\r\n")
 		if m := comment.FindStringIndex(value); m != nil {
 			value = value[:m[0]]
 		}
 		value = strings.TrimRight(value, " \t")
-		if context == yamlValue {
-			return scalarPassword(value)
+		if policy.MatchString(value) {
+			return ""
 		}
-		return value
+		return scalarPassword(value)
 	case memberValue:
 		return scalarPassword(strings.TrimRight(beforeDelimiter(raw, ",}];\r\n"), " \t"))
 	case headerValue:
-		return beforeDelimiter(raw, " \t\r\n,;\"'")
+		return beforeDelimiter(raw, " \t\r\n,;\"'`")
 	case optionValue, commandValue:
+		if raw[0] == '#' {
+			return ""
+		}
+		return optionPassword(raw)
+	case attachedValue:
 		return optionPassword(raw)
 	case chatValue, koreanValue, englishValue:
 		return beforeDelimiter(raw, " \t\r\n,}];\"'`")
-	case urlValue:
+	case literalValue:
 		return raw
 	}
 	return ""
@@ -48,16 +61,13 @@ func scalarPassword(value string) string {
 	case "", "null", "true", "false":
 		return ""
 	}
-	if strings.ContainsAny(value[:1], "|>[{#") || strings.ContainsAny(value, " \t") {
+	if strings.ContainsAny(value[:1], "|>[{#") {
 		return ""
 	}
 	return value
 }
 
 func optionPassword(raw string) string {
-	if raw[0] == '#' || raw[0] == '<' {
-		return ""
-	}
 	value := beforeDelimiter(raw, " \t\r\n;|&<>\"'`")
 	depth := 0
 scan:

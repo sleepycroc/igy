@@ -10,10 +10,9 @@ import (
 const fieldName = `(?:\w+_)?` + exitcheck.PasswordPart
 
 var (
-	member   = regexp.MustCompile(`(?im)(?:^[ \t]*(?:-[ \t]+)?|[{,]\s*)["']?(` + fieldName + `)["']?[ \t]*:`)
-	quoted   = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')`)
+	member   = regexp.MustCompile(`(?im)(?:^[ \t]*(?:-[ \t]+)?|[{,]\s*)["']?(` + fieldName + `)["']?\s*:`)
+	quoted   = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\x60[^\x60\r\n]*\x60)`)
 	nonValue = regexp.MustCompile(`^(?:\$\{|\\\r?\n)`)
-	urlSlot  = regexp.MustCompile(`[a-zA-Z][\w+.-]*` + exitcheck.UserinfoSlot)
 )
 
 type valueContext int
@@ -22,13 +21,14 @@ const (
 	assignmentValue valueContext = iota
 	optionValue
 	commandValue
+	attachedValue
 	headerValue
 	yamlValue
 	memberValue
 	chatValue
 	englishValue
 	koreanValue
-	urlValue
+	literalValue
 )
 
 // IsPasswordMember reports whether a JSON member prefix (quoted name
@@ -39,6 +39,8 @@ func IsPasswordMember(prefix string) bool {
 
 func (s *scan) passwords() {
 	s.passwordMembers()
+	s.passwordArguments()
+	s.passwordElements()
 	offset := 0
 	for line := range strings.SplitSeq(s.text, "\n") {
 		// Keep the line break so a shell continuation is not a literal password.
@@ -54,15 +56,18 @@ func (s *scan) passwordMembers() {
 			continue
 		}
 		start, context := m[1], memberValue
-		if m[2] > 0 && s.text[m[2]-1] == '"' {
+		if !strings.ContainsAny(s.text[m[0]:m[2]], "{,") {
+			context = yamlValue
+			if block := yamlBlock.FindString(s.text[start:]); block != "" {
+				start += len(block)
+			}
+		} else if s.text[m[2]-1] == '"' {
 			start = len(s.text) - len(strings.TrimLeft(s.text[start:], " \t\r\n"))
 			// JSON numbers, literals and containers aren't password strings,
 			// even when this document is embedded in a line of prose.
 			if start == len(s.text) || s.text[start] != '"' {
 				continue
 			}
-		} else if !strings.ContainsAny(s.text[m[0]:m[2]], "{,") {
-			context = yamlValue
 		}
 		s.passwordValue(s.text[start:], start, passwordSite{syntax: context})
 	}
@@ -81,7 +86,7 @@ func (s *scan) passwordValue(raw string, offset int, site passwordSite) {
 	case site.quote != 0:
 		// The assignment scanner already isolated the quoted content.
 		value, start = raw, offset
-	case site.syntax != urlValue && (strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`)):
+	case site.syntax != literalValue && value != "" && strings.ContainsAny(value[:1], "\"'`"):
 		literal := quoted.FindString(value)
 		if literal == "" {
 			return
@@ -94,34 +99,4 @@ func (s *scan) passwordValue(raw string, offset int, site passwordSite) {
 	if eligible := site.eligiblePassword(value, raw[start-offset+len(value):]); eligible != "" {
 		s.add(Password, span{start, start + len(eligible)}, generic)
 	}
-}
-
-// A password followed by @ and a dotted host looks like an email. Exclude
-// that synthetic address before merging candidates, never registered values.
-func (s *scan) urlPasswords() {
-	slots := urlSlot.FindAllStringIndex(s.text, -1)
-	authorities := slots[:0]
-	for _, m := range slots {
-		_, authority, _ := strings.Cut(s.text[m[0]:m[1]], "://")
-		start := m[1] - len(authority)
-		if end := strings.IndexAny(authority, "/?#"); end >= 0 {
-			authority = authority[:end]
-		}
-		at := strings.LastIndexByte(authority, '@')
-		if at < 0 {
-			continue
-		}
-		_, value, ok := strings.Cut(authority[:at], ":")
-		hostStart := start + at + 1
-		hostEnd := strings.IndexAny(s.text[hostStart:], "/?#: \t\r\n\"'")
-		if hostEnd < 0 {
-			hostEnd = len(s.text) - hostStart
-		}
-		if !ok || hostEnd == 0 {
-			continue
-		}
-		s.passwordValue(value, start+at-len(value), passwordSite{syntax: urlValue})
-		authorities = append(authorities, []int{start, hostStart + hostEnd})
-	}
-	s.exclude(authorities, func(m candidate) bool { return m.Type == Email })
 }

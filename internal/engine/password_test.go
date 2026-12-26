@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,8 +10,54 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
+func TestPasswordIndependentReplay(t *testing.T) {
+	for _, tc := range []struct {
+		text, password, other string
+		kind                  token.Type
+	}{
+		{`export DB_PASSWORD=Frost88 API_KEY=Thyme7798Q`, "Frost88", "Thyme7798Q", token.KEY},
+		{`export API_KEY=Lake99 DB_PASSWORD=Stone99`, "Stone99", "Lake99", token.KEY},
+		{`{"stdout":"[INFO] PASSWORD=\"Star90\"\nDB_PASSWORD=\"Pear91\""}`, "Star90", "Pear91", token.PW},
+		{`postgres://user:Gold82@host1/x,postgres://user:Gray83@host2/y`, "Gold82", "Gray83", token.PW},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			f := setup(t)
+			ctx := t.Context()
+			first, err := f.e.Mask(ctx, "", engine.UserInput, tc.text)
+			require.NoError(t, err)
+			pw, err := f.v.Lookup(ctx, token.PW, tc.password)
+			require.NoError(t, err)
+			other, err := f.v.Lookup(ctx, tc.kind, tc.other)
+			require.NoError(t, err)
+			require.NotEqual(t, pw, other)
+			require.Equal(t, strings.NewReplacer(tc.password, pw, tc.other, other).Replace(tc.text), first.Text)
+			replay, err := f.e.Mask(ctx, "", engine.UserInput, tc.other+" "+tc.password)
+			require.NoError(t, err)
+			require.Equal(t, other+" "+pw, replay.Text)
+			entries, err := f.v.List(ctx)
+			require.NoError(t, err)
+			require.Len(t, entries, 2)
+		})
+	}
+}
+
 func TestPasswordPositionAndReplay(t *testing.T) {
 	for _, tc := range []struct{ before, value, after string }{
+		{"export DB_PASSWORD=", "Topo111", "; echo ok"},
+		{"DB_PASSWORD=", "Birch81", " psql"},
+		{"DB_PASSWORD=", "Maple82", " docker compose up"},
+		{"mysql --password=", "#Rose77", " -u root"},
+		{"mysql --password=", "Rose78", " -h example -u root"},
+		{"mysql --password='", "Rose`75", "' -u root"},
+		{"pw `", "Hazel81", "`"},
+		{"비번은 `", "Peach80", "`야"},
+		{`"password": `, "Lilac71", ""},
+		{"{\"password\"\n: \"", "Lilac73", `"}`},
+		{`{"password":"`, "[95317]", `"}`},
+		{`{"stdout":"[INFO] DB_PASSWORD=`, "Gull88", `","code":0}`},
+		{"curl -u admin:", "Fir24", " https://api.internal/x"},
+		{"<password>", "Fir30", "</password>"},
+		{"https://api.internal/login?user=bob&password=", "Fir31", "&x=1"},
 		{"docker run -e DB_PASSWORD=", "Fjord77", " app"},
 		{"export PGPASSWORD=", "lantern9", ""},
 		{"PGPASSWORD=", "lantern8", " psql -h db"},
@@ -77,6 +124,7 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 
 func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	for _, text := range []string{
+		"export DB_PASSWORD=changeme; echo ok", "env DB_PASSWORD=****; echo ok", "curl -u admin",
 		"docker run -e DB_PASSWORD=${DB_PASSWORD} app", "PGPASSWORD=$PASSWORD psql -h db",
 		"env MYSQLPASSWD=changeme mysql", "pw는 8 글자 이상", "pw은 변경", "pw는 changeme야",
 		"`mysql --password chestnut` is an example command.", "For example: mysql --password hunter2",

@@ -150,6 +150,12 @@ func (tc occurrence) checkNotices(t *testing.T, f *fixture, m engine.Result) {
 	t.Helper()
 	var extra string
 	switch tc.name {
+	case "ordinaryStop":
+		key, err := f.v.Lookup(t.Context(), token.KEY, "ok")
+		require.NoError(t, err)
+		require.Contains(t, m.Text, "TOKEN="+key+" client -- --password ")
+		require.Len(t, m.Notices, 2)
+		return
 	case "beforeFlag", "beforeLine", "afterLine", "flowLines":
 		extra = "saved"
 	case "roleSibling":

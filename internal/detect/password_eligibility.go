@@ -41,9 +41,12 @@ func (site passwordSite) eligiblePassword(value, after string) string {
 	if excludedPassword(clean) || site.example {
 		return ""
 	}
-	shell := site.syntax == optionValue || site.syntax == commandValue || site.syntax == assignmentValue
-	if shell && templateValue(clean, site.quote, false) {
-		return ""
+	switch site.syntax {
+	case optionValue, commandValue, attachedValue, assignmentValue:
+		if templateValue(clean, site.quote, false) {
+			return ""
+		}
+	case headerValue, yamlValue, memberValue, literalValue, chatValue, koreanValue, englishValue:
 	}
 	if site.strong() {
 		return value
@@ -69,7 +72,7 @@ func (site passwordSite) strong() bool {
 		return true
 	}
 	switch site.syntax {
-	case assignmentValue, commandValue, headerValue, yamlValue, memberValue, urlValue:
+	case assignmentValue, commandValue, attachedValue, headerValue, yamlValue, memberValue, literalValue:
 		return true
 	case chatValue, koreanValue, englishValue, optionValue:
 		return false

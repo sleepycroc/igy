@@ -101,12 +101,10 @@ func (s *scan) keys() {
 	for line := range strings.SplitSeq(s.text, "\n") {
 		value := strings.TrimSuffix(line, "\r")
 		if strings.Contains(value, "=") {
-			s.passwordAssignments(value, offset)
+			s.assignments(value, offset)
 		}
 		if m := assignment.FindStringSubmatchIndex(value); m != nil {
-			name := value[m[2]:m[3]]
 			value = value[m[1]:]
-			s.environment(name, value, offset+m[1])
 		}
 		for _, m := range keyPattern.FindAllStringIndex(value, -1) {
 			key := value[m[0]:m[1]]
@@ -122,24 +120,7 @@ func (s *scan) keys() {
 	}
 }
 
-func (s *scan) environment(name, raw string, offset int) {
-	if !secretName.MatchString(name) || passwordVariable(name) {
-		return
-	}
-	value := strings.TrimLeftFunc(raw, unicode.IsSpace)
-	start := offset + len(raw) - len(value)
-	var quote byte
-	if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`) {
-		quote = value[0]
-		start++
-		value, _, _ = strings.Cut(value[1:], value[:1])
-	} else {
-		// Whitespace separating an unquoted value from a comment belongs
-		// to the assignment, not to the detected password's spelling.
-		if before, _, comment := strings.Cut(value, "#"); comment {
-			value = strings.TrimRight(before, " \t")
-		}
-	}
+func (s *scan) environment(value string, start int, quote byte) {
 	trimmed := strings.TrimLeftFunc(value, unicode.IsSpace)
 	start += len(value) - len(trimmed)
 	value = strings.TrimRightFunc(trimmed, unicode.IsSpace)

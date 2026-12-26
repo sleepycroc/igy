@@ -18,7 +18,7 @@ func TestPasswordReviewCorpus(t *testing.T) {
 	for _, marked := range []string{
 		key,
 		`[INFO] PASSWORD="|firstFake208zz|"`,
-		`{"stdout":"[INFO] PASSWORD=\"|firstFake214zz|\"\nAPI_KEY=\"secondFake214xy\""}`,
+		`{"stdout":"[INFO] PASSWORD=\"|firstFake214zz|\"\nAPI_KEY=\"|KEY:secondFake214xy|\""}`,
 		`{"stdout":"[DEBUG] PASSWORD=\"|漢字xyzABC238a|\""}`,
 		`docker run -e DB_PASSWORD=|Fjord77| app`, `export PGPASSWORD=|lantern9|`,
 		`PGPASSWORD=|lantern8| psql -h db`, `PGPASSWORD=|lantern9| psql -h db`, `pw는 |orchid9|야`,
@@ -28,7 +28,8 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`docker run -e 'DB_PASSWORD=|red bird|' app`, `docker run -e DB_PASSWORD="|red bird|" app`,
 		`env MODE="a # b" PGPASSWORD=|mango9| psql`, `env DB_PASSWORD="|a # b|" DBPASS=|berry9| app`,
 		`export PGPASSWORD=|mango9| DB_PASSWORD=|berry9|`, `export DB_PASSWORD=|mango9| PGPASSWORD=|berry9|`,
-		`if password=="hunter2":`, `export DB_PASSWORD=|long plain phrase| # note`,
+		`if password=="hunter2":`, `export DB_PASSWORD=|long| plain phrase # note`,
+		`export DB_PASSWORD="|long plain phrase|" # note`,
 		"DB_PASSWORD=|blue|\tclient --quiet", `PGPASSWORD=${PGPASSWORD} psql`, `env DB_PASSWORD=xxx app`,
 		`export MYSQLPASSWD=|blue#berry| # note`, `env DB_PASSWORD=$PASSWORD app`, `export PGPASSWORD=${DB_PASSWORD}`,
 		`docker run --env DBPASS=**** image`, `DB_PASSWORD_FILE=/tmp/secret`, `--password-file=/tmp/secret`,
@@ -153,7 +154,7 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`{"password":"ghp_xxx","n":1}`, `Example: --password ghp_xxx`, `--password ghp_xxx`,
 		"Use `mysql --password ghp_xxx` as an example.", `mysql --password ghp_xxx`, `ghp_xxx`,
 	} {
-		text := strings.ReplaceAll(marked, "|", "")
+		text := strings.NewReplacer("|KEY:", "", "|", "").Replace(marked)
 		t.Run(text, func(t *testing.T) {
 			found := detect.Candidates(text, detect.Options{})
 			if text == key {
@@ -162,22 +163,27 @@ func TestPasswordReviewCorpus(t *testing.T) {
 				require.Equal(t, [2]int{0, len(key)}, [2]int{found[0].Start, found[0].End})
 				return
 			}
-			var want, got [][2]int
+			var want, got []reviewHit
 			pos := 0
 			for i, part := range strings.Split(marked, "|") {
 				if i%2 == 1 {
-					want = append(want, [2]int{pos, pos + len(part)})
-					checkBarePassword(t, part)
+					kind := detect.Password
+					if value, isKey := strings.CutPrefix(part, "KEY:"); isKey {
+						part, kind = value, detect.Key
+					} else {
+						checkBarePassword(t, part)
+					}
+					want = append(want, reviewHit{kind, pos, pos + len(part), false})
 				}
 				pos += len(part)
 			}
 			for _, f := range found {
 				switch f.Type {
-				case detect.Password:
-					got = append(got, [2]int{f.Start, f.End})
+				case detect.Password, detect.Key:
+					got = append(got, reviewHit{f.Type, f.Start, f.End, f.Registered})
 				case detect.Email, detect.Card:
 					require.Contains(t, []string{"rose@example.org", "4111111111111111"}, text[f.Start:f.End])
-				case detect.Key, detect.Phone, detect.RRN, detect.Name:
+				case detect.Phone, detect.RRN, detect.Name:
 					t.Fatalf("unexpected %s at %d:%d", f.Type, f.Start, f.End)
 				}
 			}

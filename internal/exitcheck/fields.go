@@ -18,7 +18,10 @@ var indicator = regexp.MustCompile(`(?i)[\w-]*(?:` + PasswordPart + `|secret|tok
 // of a URL (o'brien) or wrap an option.
 const UserinfoSlot = `://[^\s"']*(?:["'][^\s"',}\]][^\s"']*)*@`
 
-var passwordSlot = regexp.MustCompile(UserinfoSlot + `|(?:^|[\s"',;|&\[(])(?:--user|-[a-zA-Z0-9]*u)`)
+// UserOption matches the long and short user flags, including short flag clusters.
+const UserOption = `(?:--user|-[a-zA-Z0-9]*u)`
+
+var passwordSlot = regexp.MustCompile(UserinfoSlot + `|(?:^|[\s"',;|&\[(])` + UserOption)
 
 type fieldHint struct {
 	kind    token.Type

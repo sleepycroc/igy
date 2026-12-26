@@ -18,7 +18,9 @@ var (
 	// Require both a definition verb and a type, never just two words.
 	flagHelp = regexp.MustCompile(`(?i)^[ \t]*--[\w-]+[ \t]+(?:accepts|expects|takes|requires)[ \t]+` +
 		`(?:strings?|integers?|numbers?|paths?|values?|arguments?|parameters?)[.!?]?\s*$`)
-	// Require prose boundaries: hosts and email addresses can contain "example".
+	// Example labels belong to the prose, not code or an option argument
+	// such as "-h example". Keep the surrounding sentence for trailing labels.
+	argument   = regexp.MustCompile(`\x60[^\x60]*\x60|(?:^|[ \t])--?[\w-]+(?:=|[ \t]+)(?:"[^"]*"|'[^']*'|[^ \t\r\n]+)`)
 	exampleCue = regexp.MustCompile(`(?i)(?:^|[\s"'\x60(:,;\[])(?:` +
 		`(?:examples?|sample|for[ \t]+instance|such[ \t]+as)(?:$|[\s"'\x60,;:!?)\]]|\.(?:\s|$))|` +
 		abbreviation + `|예시|예를[ \t]+들어|예:)`)
@@ -27,6 +29,12 @@ var (
 )
 
 const abbreviation = `\be\.g\.`
+
+func labeledExample(sentence string) bool {
+	prose := strings.TrimSpace(argument.ReplaceAllString(sentence, " "))
+	cue := exampleCue.FindStringIndex(prose)
+	return cue != nil && (cue[0] == 0 || sentenceLike(sentence) || strings.HasSuffix(prose[:cue[1]], ":"))
+}
 
 func exampleSentences(line string) []span {
 	if flagHelp.MatchString(line) {
@@ -41,12 +49,12 @@ func exampleSentences(line string) []span {
 		if m[2] < 0 {
 			continue
 		}
-		if exampleCue.MatchString(line[start:m[1]]) {
+		if labeledExample(line[start:m[1]]) {
 			examples = append(examples, span{start, m[1]})
 		}
 		start = m[1]
 	}
-	if exampleCue.MatchString(line[start:]) {
+	if labeledExample(line[start:]) {
 		examples = append(examples, span{start, len(line)})
 	}
 	return examples
@@ -72,7 +80,9 @@ func (s *scan) passwordLine(line string, offset int) {
 			}
 			site := passwordSite{syntax: markerSyntax(line, m, command)}
 			site.example = site.syntax != headerValue && len(examples) > 0 && examples[0].Start < m[1]
-			s.passwordValue(line[m[1]:end], offset+m[1], site)
+			// Segments decide strength only. A quoted value may contain
+			// backticks, or the next code span may itself be the value.
+			s.passwordValue(line[m[1]:], offset+m[1], site)
 		}
 		start, code = end+1, !code
 	}
@@ -81,7 +91,10 @@ func (s *scan) passwordLine(line string, offset int) {
 func markerSyntax(line string, m []int, command bool) valueContext {
 	switch {
 	case m[2] >= 0:
-		if command || line[m[1]-1] == '=' {
+		if line[m[1]-1] == '=' {
+			return attachedValue
+		}
+		if command {
 			return commandValue
 		}
 		return optionValue
@@ -97,7 +110,10 @@ func markerSyntax(line string, m []int, command bool) valueContext {
 }
 
 func commandSegment(segment string) bool {
+	return !sentenceLike(segment) || len(optionToken.FindAllStringIndex(segment, 2)) == 2
+}
+
+func sentenceLike(segment string) bool {
 	text := strings.TrimRight(strings.TrimSpace(segment), `"'`)
-	sentence := initialWord.MatchString(text) || text != "" && strings.ContainsAny(text[len(text)-1:], ".!?")
-	return !sentence || len(optionToken.FindAllStringIndex(text, 2)) == 2
+	return initialWord.MatchString(text) || text != "" && strings.ContainsAny(text[len(text)-1:], ".!?")
 }
