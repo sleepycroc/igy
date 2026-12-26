@@ -8,7 +8,7 @@ import (
 	"github.com/sleepycroc/igy/internal/exitcheck"
 )
 
-const fieldName = `(?:[\w-]+[_-])?` + exitcheck.PasswordPart
+const fieldName = `(?:\w+_)?` + exitcheck.PasswordPart
 
 var (
 	passwordName = regexp.MustCompile(`(?i)^` + fieldName + `(?:_\w+)?$`)
@@ -107,7 +107,11 @@ func unquotedPassword(raw string, context valueContext) string {
 }
 
 func singleScalar(value, rest string) bool {
-	if value == "" || strings.ContainsAny(value[:1], "|>[{") || value == "null" {
+	switch value {
+	case "", "null", "true", "false":
+		return false
+	}
+	if strings.ContainsAny(value[:1], "|>[{") {
 		return false
 	}
 	tail := strings.TrimLeft(rest, " \t")

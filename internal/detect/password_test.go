@@ -63,6 +63,8 @@ func TestPasswordExclusions(t *testing.T) {
 		"--password --verbose", "-p 5432", "--password", "--password=''", "PASSWORD=",
 		"--password -v", "--password # no value", "password:\nnext: unrelated",
 		"db://app:abc@/missing-host", "password: {}", "password: []",
+		`{"password":true}`, `{"password":false}`, `{"password":null}`,
+		`{"FAKE-opaque-password":"v"}`,
 		"Use the `--password` flag to sign in.", `--password "$PW"`,
 		"mysql://user@host", "https://example.com/@user", "https://host/path:a@b",
 		"password: must be 8+ chars", "password: # unset", "password: |",
