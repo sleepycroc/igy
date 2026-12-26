@@ -40,3 +40,37 @@ func TestPasswordMemberBesideNumber(t *testing.T) {
 		}
 	}
 }
+
+func TestPasswordMemberPreservesInnerCredential(t *testing.T) {
+	for _, tc := range []struct{ doc, value, handle string }{
+		{`{"password":"API_KEY=Frost88","n":9}`, "Frost88", "⟦KEY:unknown_#0⟧"},
+		{`{"password":"API_KEY=Frost88"}`, "Frost88", "⟦KEY:unknown_#0⟧"},
+		{`{"password":"DB_PASSWORD=Iris93","n":9}`, "Iris93", "⟦PW:#0⟧"},
+		{`{"password":"DB_PASSWORD=Iris93"}`, "Iris93", "⟦PW:#0⟧"},
+		{`{"password":"SECRET_BYPASS=Willow76","n":9}`, "Willow76", "⟦KEY:unknown_#0⟧"},
+		{`{"password":"SECRET_BYPASS=Willow76"}`, "Willow76", "⟦KEY:unknown_#0⟧"},
+		{`{"password":"API_KEY=Frost88 rose","n":9}`, "Frost88 rose", "⟦KEY:unknown_#0⟧"},
+		{`{"password":"API_KEY=Frost88 rose"}`, "Frost88 rose", "⟦KEY:unknown_#0⟧"},
+		{"client --password Raven73\nAPI_KEY=Raven73", "Raven73", "⟦KEY:unknown_#0⟧"},
+		{"Authorization: Bearer Aspen89\nAPI_KEY=Aspen89", "Aspen89", "⟦KEY:unknown_#0⟧"},
+		{"{\"password\":\"Daisy76\"}\nSECRET_BYPASS=Daisy76", "Daisy76", "⟦KEY:unknown_#0⟧"},
+		{"client --password Kelp95\nTOKEN=Kelp95", "Kelp95", "⟦KEY:unknown_#0⟧"},
+		{"API_KEY=Raven73\nclient --password Raven73", "Raven73", "⟦KEY:unknown_#0⟧"},
+	} {
+		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
+			t.Run(string(mode)+"/"+tc.doc, func(t *testing.T) {
+				group := wireGroup{Mode: mode, checkVault: true}
+				for _, text := range []string{tc.doc, "bare " + tc.value} {
+					group.Rows = append(group.Rows, wireCase{Path: chat, Input: fmt.Sprintf(
+						`{"model":"fake","messages":[{"role":"user","content":%q}]}`, text)})
+				}
+				got := group.capture(t, wireConfig(t))
+				for i, want := range []string{strings.ReplaceAll(tc.doc, tc.value, tc.handle), "bare " + tc.handle} {
+					require.NotEmpty(t, got[i])
+					content, _ := splitNotices(userContents(t, got[i])[0])
+					require.Equal(t, want, content)
+				}
+			})
+		}
+	}
+}

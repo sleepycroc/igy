@@ -34,6 +34,22 @@ func passwordKey(key string) bool {
 	return memberName.MatchString(strings.Trim(key, `"'`))
 }
 
+// On the text path a whole document is scanned before its strings. The
+// quotes hide line-start assignments from the original scanner, unlike
+// format or registered matches already present in the outer document.
+func (s *scan) memberCredentials(value string, start int) bool {
+	if !assignment.MatchString(value) {
+		return false
+	}
+	inner := collect(value, s.opts)
+	for _, hit := range inner.matches {
+		hit.Start += start
+		hit.End += start
+		s.matches = append(s.matches, hit)
+	}
+	return len(inner.matches) > 0
+}
+
 func (s *scan) passwordMembers() {
 	for _, m := range member.FindAllStringSubmatchIndex(s.text, -1) {
 		key := s.text[m[2]:m[3]]

@@ -83,8 +83,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	original := len(found)
 	var handles []token.Span
 	if msg.source != "" {
-		msg.detect = detect.ContextCandidates
-		found = detect.AddContext(msg.text, found, msg.discover(msg.opts))
+		found = e.addContext(msg, found)
 		handles = slices.DeleteFunc(token.Scan(msg.text), func(span token.Span) bool {
 			return span.Err != nil || !msg.metadata.live(span.Token)
 		})
@@ -122,6 +121,14 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		all = append(all, match{Finding: detect.Finding{Start: d.Start, End: d.End}, denials: 1})
 	}
 	return merge(all), nil
+}
+
+func (e *Engine) addContext(msg message, original []detect.Finding) []detect.Finding {
+	if e.contextual == nil {
+		return original
+	}
+	msg.detect = e.contextual
+	return detect.AddContext(msg.text, original, msg.discover(msg.opts))
 }
 
 // Candidates are in discovery order, not source order. Only live vault

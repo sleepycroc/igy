@@ -60,10 +60,11 @@ type Result struct {
 // (vault.Options.Now). Only a single-use staged engine caches a catalog;
 // the shared engine never retains plaintext between requests.
 type Engine struct {
-	v      *vault.Vault
-	detect detector
-	cache  *catalogSnapshot
-	policy exitcheck.Policy
+	v          *vault.Vault
+	detect     detector
+	contextual detector
+	cache      *catalogSnapshot
+	policy     exitcheck.Policy
 }
 
 type catalogSnapshot struct {
@@ -105,7 +106,7 @@ func New(cfg config.Config, v *vault.Vault) (*Engine, error) {
 		return nil, ErrVault
 	}
 	policy := exitcheck.Policy{AllowedPaths: slices.Clone(cfg.Policy.AllowedPaths)}
-	return &Engine{v: v, detect: detect.Candidates, policy: policy}, nil
+	return &Engine{v: v, detect: detect.Candidates, contextual: detect.ContextCandidates, policy: policy}, nil
 }
 
 // With returns an engine that works through v, a staged vault for one

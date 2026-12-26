@@ -55,6 +55,12 @@ func passwordPair(doc string, prev, value scalar) bool {
 // Scan only this member, never a sibling number. Use the decoded spelling
 // so the same string in native metadata is protected on the second pass.
 func (mask textMask) passwordMember(prefix string, v scalar, decoded string) ([]edit, error) {
+	// The original string path sees the decoded content as its own input.
+	// An outer PW must not take ownership before that path handles an
+	// assignment such as API_KEY=... or another existing credential.
+	if len(detect.Candidates(decoded, detect.Options{})) != 0 {
+		return mask.stringToken(v, decoded)
+	}
 	literal, err := quote(decoded)
 	if err != nil {
 		return nil, err

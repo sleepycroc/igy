@@ -69,15 +69,27 @@ func AddContext(text string, existing, extra []Finding) []Finding {
 		return extra
 	}
 	occupied := make([]bool, len(text))
+	owners := make(map[string]Finding, len(existing))
 	for _, hit := range existing {
 		for i := hit.Start; i < hit.End; i++ {
 			occupied[i] = true
 		}
+		value := text[hit.Start:hit.End]
+		if first, ok := owners[value]; !ok || hit.Start < first.Start {
+			owners[value] = hit
+		}
 	}
 	for _, hit := range extra {
-		if !slices.Contains(occupied[hit.Start:hit.End], true) {
-			existing = append(existing, hit)
+		if slices.Contains(occupied[hit.Start:hit.End], true) {
+			continue
 		}
+		// MaskOwner keeps the first registration. An earlier contextual
+		// occurrence must therefore use the original finding's identity.
+		if owner, ok := owners[text[hit.Start:hit.End]]; ok {
+			owner.Start, owner.End = hit.Start, hit.End
+			hit = owner
+		}
+		existing = append(existing, hit)
 	}
 	return existing
 }
@@ -104,6 +116,9 @@ func (s *scan) passwordValue(raw string, offset int, site passwordSite) {
 		start++
 	default:
 		value = unquotedPassword(value, site.syntax)
+	}
+	if site.syntax == memberValue && site.quote != 0 && s.memberCredentials(value, start) {
+		return
 	}
 	if eligible := site.eligiblePassword(value, raw[start-offset+len(value):]); eligible != "" {
 		s.add(Password, span{start, start + len(eligible)}, generic)
