@@ -58,8 +58,9 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 		return nil, err
 	}
 	results := make([]Result, len(texts))
+	render := e.Originals(nil)
 	for i, text := range texts {
-		results[i], err = e.MaskOutside(ctx, session, source, text, nil)
+		results[i], err = render.MaskOutside(ctx, session, source, text, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -80,6 +81,9 @@ func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) e
 	for range 3 {
 		v := e.v.Staged()
 		scan := e.With(v)
+		// Collect scalar exclusions across the entire selection before
+		// the second visit can register even its first contextual match.
+		scan.contextual = detect.NewContextScope().Values
 		pending := false
 		err := discover(scan.Originals(func() { pending = true }))
 		if err == nil && pending {

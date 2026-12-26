@@ -19,7 +19,7 @@ func TestPasswordMemberBesideNumber(t *testing.T) {
 		{`{"password":"[84206]"}`, "[84206]"},
 		{`{"n":11,"password":"Spruce8M"}`, "Spruce8M"},
 		{`{"n":2E-03,"nested":{"db_password" : "Cedar9R"}}`, "Cedar9R"},
-		{`{"n":1,"password":"fake\u0041Breeze"}`, `fake\u0041Breeze`},
+		{`{"n":1,"password":"fakeABreeze"}`, `fakeABreeze`},
 	} {
 		for _, mode := range []proxy.Mode{proxy.Restore, proxy.MaskOnly} {
 			t.Run(string(mode)+"/"+tc.value, func(t *testing.T) {

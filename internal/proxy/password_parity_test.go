@@ -2,7 +2,6 @@ package proxy_test
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -55,100 +54,31 @@ func inlinePasswordWire(t *testing.T, row int, want string) string {
 	}
 }
 
-// #33 changes a small set of the fixed-seed conversations. Require exact
-// wire bytes for those rows, not a general allowance for new handles. In
-// particular, the neutral twin's card must revert to the original number.
-var (
-	escapedBreeze   = regexp.MustCompile(`fake\\+u0041Breeze`)
-	escapedFortyTwo = regexp.MustCompile(`\\+u0034\\+u0032`)
-)
-
+// Only top-level byte-identical values may differ from the original
+// conversation. Nested, escaped and numeric cases use main's verdict.
 func (d depthGroup) passwordVerdict(row [2]int, got string) (string, error) {
 	const first, second = "⟦PW:#1⟧", "⟦PW:#2⟧"
 	j := row[1]
 	want, notices := d.Base[j], pwNotices(first)
 	switch row {
-	case [2]int{7, 10}, [2]int{7, 11}, [2]int{24, 1}:
+	case [2]int{24, 1}:
 		want = strings.ReplaceAll(want, "a,b", first)
-		if row[0] == 24 {
-			// The saved fakeBreeze (#0) follows the fresh password.
-			const old = "⟦PW:#0⟧"
-			want = strings.Replace(want, pwNotices(old), "", 1)
-			notices = pwNotices(first, old)
-		}
-	case [2]int{22, 6}, [2]int{29, 8}:
-		// A numeric sibling used to separate these passwords from their
-		// names. Keep every number literal and the prior #0 notice intact.
-		want = strings.ReplaceAll(d.BaseTwin[j], cardTwin, unsavedCard)
-		if row[0] == 22 {
-			want = strings.ReplaceAll(want, "a,b", second)
-		} else {
-			want = strings.NewReplacer(`fake\\u0041Breeze`, second, "fakeABreeze", second).Replace(want)
-		}
-		notices = pwNotices(second)
-	case [2]int{96, 6}, [2]int{143, 0}:
-		// Only the decoded value is learned, with one notice and one
-		// identity across the serialized document and native metadata.
-		want = strings.ReplaceAll(d.BaseTwin[j], cardTwin, unsavedCard)
-		want = escapedBreeze.ReplaceAllString(want, first)
-	case [2]int{96, 12}, [2]int{143, 14}:
-		// The escaped spelling reappears as a member name.
-		want = escapedBreeze.ReplaceAllString(want, first)
-		if row[0] == 143 {
-			// The name "[42]" also replays the password from row 5.
-			want = strings.ReplaceAll(want, "[42]", "⟦PW:#3⟧")
-			notices += pwNotices("⟦PW:#3⟧")
-		}
-	case [2]int{90, 7}:
-		want = strings.ReplaceAll(d.BaseTwin[j], cardTwin, unsavedCard)
-		want = strings.ReplaceAll(want, "fake,Breeze", second)
-		notices = pwNotices(second)
-	case [2]int{120, 4}:
-		want = strings.NewReplacer(`fake\\/Breeze`, first, "fake/Breeze", first).Replace(want)
-	case [2]int{123, 8}:
-		want = strings.ReplaceAll(want, "fake,Breeze", second)
-		notices = pwNotices(second)
+		const old = "⟦PW:#0⟧"
+		want = strings.Replace(want, pwNotices(old), "", 1)
+		notices = pwNotices(first, old)
 	case [2]int{128, 13}:
 		want = strings.ReplaceAll(want, "fake,Breeze", first)
-	default:
-		return d.numericPasswordVerdict(row, got)
-	}
-	return d.checkPasswordWire(j, d.withPasswordNotices(want, notices), got)
-}
-
-func (d depthGroup) numericPasswordVerdict(row [2]int, got string) (string, error) {
-	const first, second = "⟦PW:#1⟧", "⟦PW:#2⟧"
-	j := row[1]
-	want, notices := d.Base[j], pwNotices(first)
-	switch row {
-	case [2]int{69, 10}, [2]int{69, 11}:
-		// A decoded "42" beside 43 is safe to mask, even four layers in.
-		want = strings.ReplaceAll(d.BaseTwin[j], cardTwin, unsavedCard)
-		want = escapedFortyTwo.ReplaceAllString(want, first)
-	case [2]int{69, 12}:
-		// The previous decoded value reappears in a serialized name.
-		want = strings.ReplaceAll(d.BaseTwin[j], cardTwin, unsavedCard)
-		want = strings.ReplaceAll(want, "42", first)
 	case [2]int{143, 5}:
-		// The decoded Breeze registration precedes the email. The
-		// password string "[42]" is new and its notice comes first.
-		const pw = "⟦PW:#3⟧"
-		masked, info, _ := strings.Cut(pwNotices(pw), `\n[igy] token info:`)
+		// The email is still #1. The bracketed password is not numeric.
+		masked, info, _ := strings.Cut(pwNotices(second), `\n[igy] token info:`)
 		want = strings.NewReplacer(
-			"⟦EMAIL:#1⟧", "⟦EMAIL:#2⟧", "[42]", pw,
+			"[42]", second,
 			`\n[igy] masked:`, masked+`\n[igy] masked:`,
 			`\n[igy] token info:`, `\n[igy] token info:`+info+`\n[igy] token info:`,
 		).Replace(want)
 		return d.checkPasswordWire(j, want, got)
-	case [2]int{84, 12}:
-		// The nested password is the string "[42]", not a number token.
-		// Restore the twin's original numbers and mask only that string.
-		want = strings.ReplaceAll(d.BaseTwin[j], cardTwin, unsavedCard)
-		want = strings.ReplaceAll(want, "[42]", first)
-	case [2]int{22, 13}:
-		// Preserve the "42" string and 42 number. The earlier "a,b"
-		// registration and the seed's original notice still apply.
-		want = strings.ReplaceAll(want, "a,b", second)
+	case [2]int{143, 14}:
+		want = strings.ReplaceAll(want, "[42]", second)
 		notices = pwNotices(second)
 	default:
 		return d.verdict(j, got)
@@ -188,5 +118,6 @@ func TestNumericPasswordCollision(t *testing.T) {
 	require.Contains(t, got[0], `\\\"password\\\":\\\"42\\\"`)
 	require.NotContains(t, got[0], `⟦PW:#1⟧`)
 	require.Contains(t, got[1], `\"n\":43`)
-	require.Contains(t, got[1], `\\\"password\\\":\\\"⟦PW:#1⟧\\\"`)
+	require.Contains(t, got[1], `\\\"password\\\":\\\"42\\\"`)
+	require.NotContains(t, got[1], `⟦PW:#1⟧`)
 }

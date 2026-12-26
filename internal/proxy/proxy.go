@@ -160,7 +160,7 @@ func (x *exchange) maskRequest(ctx context.Context, v *vault.Vault, header http.
 	first := &exchange{handler: x.handler, vault: v, engine: original, path: x.path}
 	// Only the outer field has all the sibling scalars and complete JSON
 	// boundaries. Never feed the walker's raw fragments back to context.
-	observe, reserve := scan.ContextPass()
+	observe, reserve := scan.ContextPass(data)
 	first.observe = observe
 	masked, err := first.request(ctx, header, data)
 	first.observe = nil

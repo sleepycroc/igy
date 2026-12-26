@@ -135,10 +135,12 @@ func (e *Engine) Originals(pending func()) *Engine {
 // ContextPass queues decoded candidates during the original request
 // walk. Resolve ownership on the same decoded bytes the string walker
 // used, not on a serialized spelling that may itself be registered.
-func (e *Engine) ContextPass() (func(string), func(context.Context) error) {
+func (e *Engine) ContextPass(body []byte) (func(string), func(context.Context) error) {
+	scope := detect.NewContextScope()
+	scope.Observe(string(body))
 	var pending []detect.ContextValue
 	observe := func(text string) {
-		pending = append(pending, detect.ContextValues(text, detect.Options{})...)
+		pending = append(pending, scope.Values(text, detect.Options{})...)
 	}
 	return observe, func(ctx context.Context) error {
 		scan := e.WithDetector(func(text string, opts detect.Options) []detect.Finding {
@@ -146,6 +148,9 @@ func (e *Engine) ContextPass() (func(string), func(context.Context) error) {
 			return detect.Candidates(text, opts)
 		})
 		for _, item := range pending {
+			if !scope.Allows(item) {
+				continue
+			}
 			scan.contextual = func(string, detect.Options) []detect.ContextValue {
 				item.Start, item.End = 0, len(item.Value)
 				return []detect.ContextValue{item}

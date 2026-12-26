@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
-
-	"github.com/sleepycroc/igy/internal/exitcheck"
 )
 
-const fieldName = `(?:\w+_)?` + exitcheck.PasswordPart
+const (
+	longOption   = `pass(?:word|wd)?`
+	passwordPart = `(?:` + longOption + `|pwd?)`
+	fieldName    = `(?:\w+_)?` + passwordPart
+)
 
 var (
 	member = regexp.MustCompile(`(?im)(?:^[ \t]*(?:-[ \t]+)?|[{,]\s*)` +

@@ -84,7 +84,11 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 	if err != nil {
 		return r, safeFailure(err)
 	}
-	result, err := o.walk(ctx, sessions, histories)
+	// Only render what the selection-wide discovery allowed. A field
+	// alone cannot see scalar collisions in another record.
+	render := o
+	render.Engine = o.Engine.Originals(nil)
+	result, err := render.walk(ctx, sessions, histories)
 	// A transient failure during discovery can leave an earlier field
 	// unprotected even if the store becomes readable during rendering.
 	for _, failure := range r.Unscrubbed {

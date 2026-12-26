@@ -53,6 +53,12 @@ func TestRequestOriginalOwnership(t *testing.T) {
 		values   string
 		messages []string
 	}{
+		{"", []string{`{"n":1,"password":"fake\u0041Breeze"}`, "fakeABreeze"}},
+		{"Siskin726", []string{`{"password":"true","k":"API_KEY=Siskin726"}`, `{"n":true}`}},
+		{"Siskin726", []string{`{"password":"42","k":"API_KEY=Siskin726"}`, `{"n":42}`}},
+		{"Siskin726", []string{`{"n":false}`, `{"msg":"--password als","k":"API_KEY=Siskin726"}`}},
+		{"Siskin726", []string{`{"password":"ull","k":"API_KEY=Siskin726"}`, `{"n":null}`}},
+		{"Siskin726", []string{`{"password":"e3","k":"API_KEY=Siskin726"}`, `{"n":1e3}`}},
 		{"Siskin726", []string{`{"msg":"--password \"Siskin726\"","password":"API_KEY=Siskin726"}`}},
 		{"Siskin726", []string{`{"msg":"--password \"Siskin726\"","password":"API_KEY=Siskin726","n":9}`}},
 		{"Siskin726", []string{`{"msg":"--password \"Siskin726\"","n":9,"password":"API_KEY=Siskin726"}`}},

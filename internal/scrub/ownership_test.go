@@ -19,6 +19,14 @@ func TestOriginalOwnershipAcrossRecords(t *testing.T) {
 		key     string
 		records []string
 	}{
+		{"", []string{`{"arg":"{\"arg\":\"API_KEY=Siskin726\"}"}`, "--password Siskin726"}},
+		{"", []string{"--password Siskin726", `{"arg":"{\"arg\":\"API_KEY=Siskin726\"}"}`}},
+		{"", []string{`{"msg":"--password \u0053iskin726","password":"API_KEY=Siskin726"}`}},
+		{"Siskin726", []string{`{"password":"true","k":"API_KEY=Siskin726"}`, `{"n":true}`}},
+		{"Siskin726", []string{`{"n":false}`, `{"msg":"--password als","k":"API_KEY=Siskin726"}`}},
+		{"Siskin726", []string{`{"password":"ull","k":"API_KEY=Siskin726"}`, `{"n":null}`}},
+		{"", []string{`{"password":"42"}`, `{"n":420}`}},
+		{"", []string{`{"password":"e3"}`, `{"n":1e3}`}},
 		{"Raven73", []string{option, assignment}},
 		{"Raven73", []string{assignment, option}},
 		{"Raven73", []string{option + "\n" + assignment}},

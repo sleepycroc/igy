@@ -11,23 +11,24 @@ import (
 // Generic fillers use operation-wide evidence. Explicit templates and
 // masked provider prefixes also block on their own.
 const (
-	// LongOption matches the long password names used in options.
-	LongOption = `pass(?:word|wd)?`
-	// PasswordPart also includes the short names used in fields.
-	PasswordPart = `(?:` + LongOption + `|pwd?)`
-	field        = `(?:[a-z0-9]+[_-])*(?:api[_-]?key|password|passwd|pw|token|secret|access[_-]?key)(?:[_-]\w+)?`
-	// Template and Filler are case-insensitive pattern fragments, not whole-value checks.
-	Template = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
+	passwordPart = `(?:password|passwd|pw)`
+	field        = `(?:[a-z0-9]+[_-])*(?:api[_-]?key|` + passwordPart + `|token|secret|access[_-]?key)(?:[_-]\w+)?`
+	template     = `(?:\byour[_-]` + field + `\b|<` + field + `>|` +
 		`\b(?:sk-|ghp_|sk_live_|sk_test_)[a-z0-9_.-]*x{3,}\b)`
-	// Filler only blocks when credential evidence is present.
-	Filler = `(?:x{3,}|changeme|placeholder|replace[_-]?me)\b`
+	filler = `(?:x{3,}|changeme|placeholder|replace[_-]?me)\b`
+)
+
+// Template and Filler expose the existing placeholder vocabulary to detection.
+const (
+	Template = template
+	Filler   = filler
 )
 
 var (
 	standalone   = regexp.MustCompile(`(?i)^\s*(x{3,})\s*$`)
 	reference    = regexp.MustCompile(`\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`)
-	credential   = regexp.MustCompile(`(?i)(` + Template + `)|` + Filler)
-	password     = regexp.MustCompile(PasswordPart)
+	credential   = regexp.MustCompile(`(?i)(` + template + `)|` + filler)
+	password     = regexp.MustCompile(`pass|pw`)
 	providerName = regexp.MustCompile(`(?:^|[^a-z0-9])(openai|anthropic|github|stripe|google|aws|slack|gitlab|npm)[_-]`)
 )
 

@@ -37,8 +37,9 @@ func TestDecodedPasswordDocuments(t *testing.T) {
 			}
 		})
 	}
-	passwords := []string{"chestnut", "Kestrel73", siblingKey, "1709", "초록달빛", "A%43D55", `A\B33`, `A\\B33`, `A"B33`}
+	passwords := []string{"chestnut", "Kestrel73", siblingKey, "초록달빛", "A%43D55", `A\B33`, `A\\B33`, `A"B33`}
 	visible := []string{
+		"1709", "3.14", "-7", "true", "false", "null",
 		"", `\`, `\\`, `"`, `,`, `;`, `:`, "x", "xxx", "****", "changeme",
 		"<your-password>", "$PASSWORD", "${DB_PASSWORD}", "$VAR", "${VAR}",
 	}
@@ -53,6 +54,17 @@ func TestDecodedPasswordDocuments(t *testing.T) {
 		run(documentCase{text: fmt.Sprintf(`{"msg":"--password %s","n":%s}`, scalar, scalar), depth: 1})
 	}
 	run(documentCase{text: `{"password":"{\"msg\":\"hello\"}","n":4}`})
+	for _, value := range []string{"****", "xxx", "changeme", "$PASSWORD", "Kestrel73"} {
+		run(documentCase{text: fmt.Sprintf(`{"arg":"tool: {\"arg\":\"--password %s\\nend\"}"}`, value)})
+	}
+	for _, doc := range []string{
+		`{"msg":"--password A\u004233","password":"API_KEY=Siskin726"}`,
+		`{"password":"A\/B33","k":"API_KEY=Siskin726"}`,
+		`{"password":"42","n":420,"k":"API_KEY=Siskin726"}`,
+		`{"password":"tru","n":true,"k":"API_KEY=Siskin726"}`,
+	} {
+		run(documentCase{text: doc, key: true})
+	}
 }
 
 func wrapCommands(value, password string, run func(documentCase)) {
@@ -69,6 +81,9 @@ func wrapCommands(value, password string, run func(documentCase)) {
 				if fields != "" {
 					c.text = fmt.Sprintf(`{"msg":%q%s}`, text, fields)
 					c.depth++
+				}
+				if c.depth > 1 || c.depth == 1 && strings.ContainsAny(value, `\"`) {
+					c.password = ""
 				}
 				run(c)
 			}

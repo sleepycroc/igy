@@ -123,32 +123,21 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	return merge(all), nil
 }
 
-// Bind decoded spellings only after the original findings have claimed
-// their ranges. A discarded context must not change an original's value.
+// Contextual ranges are byte-identical to the source. Only original
+// detections may use the encoded alias table.
 func (e *Engine) addContext(msg message, original []detect.Finding, handles []token.Span) []detect.Finding {
 	values := e.contextual(msg.text, msg.opts)
 	if len(values) == 0 {
 		return original
 	}
 	extra := make([]detect.Finding, 0, len(values))
-	decoded := make(map[vault.Span]string)
 	for _, v := range values {
 		if overlapsHandle(handles, v.Finding) {
 			continue
 		}
 		extra = append(extra, v.Finding)
-		if msg.text[v.Start:v.End] != v.Value {
-			decoded[vault.Span{Start: v.Start, End: v.End}] = v.Value
-		}
 	}
-	found := detect.AddContext(msg.text, original, extra)
-	for _, hit := range found[len(original):] {
-		span := vault.Span{Start: hit.Start, End: hit.End}
-		if value, ok := decoded[span]; ok {
-			msg.encoded[span] = value
-		}
-	}
-	return found
+	return detect.AddContext(msg.text, original, extra)
 }
 
 // A rewritten document can already contain the result of an inner scan.

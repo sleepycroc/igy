@@ -3,13 +3,11 @@ package detect
 import (
 	"regexp"
 	"strings"
-
-	"github.com/sleepycroc/igy/internal/exitcheck"
 )
 
 var (
 	marker = regexp.MustCompile(`(?i)(?:^|[\s"'\x60(;|])(?:` +
-		`(--[\w-]*` + exitcheck.LongOption + `(?:=|[ \t]+))|` +
+		`(--[\w-]*` + longOption + `(?:=|[ \t]+))|` +
 		`((?:proxy-)?authorization:[ \t]*(?:bearer|basic)[ \t]+)|` +
 		`((?:비번|비밀번호|패스워드|pw)(?:은|는|:))|(password[ \t]+is[ \t]+)|pw[ \t]+)`)
 	optionToken = regexp.MustCompile(`(?:^|[\s"'(;|])--?\w`)

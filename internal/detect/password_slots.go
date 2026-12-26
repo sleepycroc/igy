@@ -4,15 +4,13 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-
-	"github.com/sleepycroc/igy/internal/exitcheck"
 )
 
 var (
-	userArg = regexp.MustCompile(`(?:^|[\s"'\x60(;|&])(?:` + exitcheck.UserOption + `(?:=|[ \t]+)|-u)`)
+	userArg = regexp.MustCompile(`(?:^|[\s"'\x60(;|&])(?:(?:--user|-[a-zA-Z0-9]*u)(?:=|[ \t]+)|-u)`)
 	element = regexp.MustCompile(`(?i)<(` + fieldName + `)(?:\s+[^<>]*)?>([^<]*)</(\w+)\s*>`)
 	scheme  = regexp.MustCompile(`[a-zA-Z][\w+.-]*://`)
-	userURL = regexp.MustCompile(`^` + exitcheck.UserinfoSlot)
+	userURL = regexp.MustCompile(`^://[^\s"']*(?:["'][^\s"',}\]][^\s"']*)*@`)
 	query   = regexp.MustCompile(`(?:^|[\s"'\x60(,])[^?#\s"'\x60]*\?([^#\s"'\x60]+)`)
 )
 

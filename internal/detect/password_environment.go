@@ -3,13 +3,11 @@ package detect
 import (
 	"regexp"
 	"strings"
-
-	"github.com/sleepycroc/igy/internal/exitcheck"
 )
 
 var (
 	passwordName   = regexp.MustCompile(`(?i)^` + fieldName + `(?:_\w+)?$`)
-	passwordSuffix = regexp.MustCompile(`(?i)` + exitcheck.PasswordPart + `$`)
+	passwordSuffix = regexp.MustCompile(`(?i)` + passwordPart + `$`)
 	binding        = regexp.MustCompile(`(?:^|[ \t\x60;|&]|:[ \t]*")` +
 		`(?:#|(?:--env=|-e=?)?(["']?)([A-Za-z_]\w*)[ \t]*=)`)
 	shellBoundary = regexp.MustCompile(`[ \t\x60;|&<>"]`)

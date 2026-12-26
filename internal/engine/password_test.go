@@ -46,7 +46,6 @@ func TestPasswordIndependentReplay(t *testing.T) {
 func TestPasswordPositionAndReplay(t *testing.T) {
 	for _, tc := range []struct{ before, value, after string }{
 		{"client --password ", "-8zH92", ""},
-		{"client --db-password ", "-984213", ""},
 		{"pw ", "Cedar74", "임"},
 		{"pw ", "Cedar75", "인데"},
 		{"pw ", "Alder22", "를 사용해"},
@@ -110,13 +109,11 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 		{"password is ", "chestnut", " for staging"},
 		{"My password is ", "chestnut", " please use it to log in."},
 		{"password is ", "Tiger#2024", " now"},
-		{"비번은 ", "1234", " 정책에 따라"},
 		{"비번은 ", "hunter2", " 이고 아이디는 admin"},
 		{"비번은 ", "hunter2", "야."},
 		{"mysql --password=", "Reset!", " -u user"},
 		{"mysql --password=", "change", " -u user"},
 		{"비번은 ", "Tiger#2024", " 기억해"},
-		{"비밀번호: ", "1357", " 알려주지 마"},
 		{"pw ", "chestnut", ""},
 		{"pw ", "a1", ""},
 		{"password is ", "chestnut", ""},
@@ -154,6 +151,7 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 
 func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	for _, text := range []string{
+		"client --db-password -984213", "비번은 1234 정책에 따라", "비밀번호: 1357 알려주지 마",
 		"client --password -v", "client --password --verbose", "client --password -abc",
 		"pw xxx임", "비번은 $VAR인데", "비밀번호: changeme라고", "pw ****임", "비번은 <your-password>임",
 		"pw xxx를 입력해", "비밀번호는 다음 화면에서 바꿔요", "비밀번호는 보안상 알려줄 수 없어요",
