@@ -28,10 +28,9 @@ type KeyStatus struct {
 }
 
 var (
-	assignment  = regexp.MustCompile(`^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=`)
-	secretName  = regexp.MustCompile(`(?i)(^|_)(?:api_?key|key|token|secret|password|passwd)(?:_|$)`)
-	placeholder = regexp.MustCompile(`(?i)^(?:your[_-].*|x+|<[^>]*>|change_?me|example|placeholder|replace_?me|\*+)$`)
-	reference   = regexp.MustCompile(`\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
+	assignment = regexp.MustCompile(`^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=`)
+	secretName = regexp.MustCompile(`(?i)(^|_)(?:api_?key|key|token|secret)(?:_|$)`)
+	reference  = regexp.MustCompile(`\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
 )
 
 // IsPlaceholderOrReference checks a decoded dotenv value and its source
@@ -88,6 +87,7 @@ func templateValue(value string, quote byte, windows bool) bool {
 }
 
 func (s *scan) keys() {
+	s.passwords()
 	for _, m := range privateKey.FindAllStringSubmatchIndex(s.text, -1) {
 		if s.text[m[2]:m[3]] == s.text[m[4]:m[5]] {
 			s.add(Key, span{m[0], m[1]}, specific)
@@ -102,6 +102,9 @@ func (s *scan) keys() {
 			s.environment(name, value, offset+m[1])
 		}
 		for _, m := range keyPattern.FindAllStringIndex(value, -1) {
+			if placeholder.MatchString(value[m[0]:m[1]]) {
+				continue
+			}
 			base := offset + len(strings.TrimSuffix(line, "\r")) - len(value)
 			s.add(Key, span{base + m[0], base + m[1]}, specific)
 		}
@@ -110,6 +113,10 @@ func (s *scan) keys() {
 }
 
 func (s *scan) environment(name, raw string, offset int) {
+	if passwordName.MatchString(name) {
+		s.passwordValue(raw, offset, assignmentValue)
+		return
+	}
 	if !secretName.MatchString(name) {
 		return
 	}
@@ -127,21 +134,16 @@ func (s *scan) environment(name, raw string, offset int) {
 			value = strings.TrimRight(before, " \t")
 		}
 	}
-	kind := Key
-	if strings.Contains(strings.ToLower(name), "passw") {
-		kind = Password
-	} else {
-		trimmed := strings.TrimLeftFunc(value, unicode.IsSpace)
-		start += len(value) - len(trimmed)
-		value = strings.TrimRightFunc(trimmed, unicode.IsSpace)
-	}
+	trimmed := strings.TrimLeftFunc(value, unicode.IsSpace)
+	start += len(value) - len(trimmed)
+	value = strings.TrimRightFunc(trimmed, unicode.IsSpace)
 	clean := strings.TrimSpace(value)
 	if clean == "" || placeholder.MatchString(clean) {
 		return
 	}
 	ext := strings.ToLower(filepath.Ext(s.opts.Filename))
 	if !templateValue(clean, quote, ext == ".cmd" || ext == ".bat") {
-		s.add(kind, span{start, start + len(value)}, generic)
+		s.add(Key, span{start, start + len(value)}, generic)
 	}
 }
 

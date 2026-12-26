@@ -10,13 +10,15 @@ import (
 // Decision 49: no word boundaries, syntax requirements, or argument
 // exemptions. "cred" includes credential; "pw" retains PW_TEST and pwd.
 // Surrounding name characters are only for provider and type suggestions.
-var indicator = regexp.MustCompile(`(?i)[\w-]*(?:pass|pw|secret|token|key|auth|bearer|` +
+var indicator = regexp.MustCompile(`(?i)[\w-]*(?:` + PasswordPart + `|secret|token|key|auth|bearer|` +
 	`cred|cookie|session|private|cert|sig)[\w-]*`)
 
-// Embedded quotes can be part of a URL (o'brien) or wrap an option.
-// Neither role needs a visible colon or a particular argument spelling.
-var passwordSlot = regexp.MustCompile(`://[^\s"']*(?:["'][^\s"',}\]][^\s"']*)*@|` +
-	`(?:^|[\s"',;|&\[(])(?:--user|-[a-zA-Z0-9]*u)`)
+// UserinfoSlot is deliberately broad; discovery also requires a scheme and
+// a password separator inside the authority. Embedded quotes can be part
+// of a URL (o'brien) or wrap an option.
+const UserinfoSlot = `://[^\s"']*(?:["'][^\s"',}\]][^\s"']*)*@`
+
+var passwordSlot = regexp.MustCompile(UserinfoSlot + `|(?:^|[\s"',;|&\[(])(?:--user|-[a-zA-Z0-9]*u)`)
 
 type fieldHint struct {
 	kind    token.Type

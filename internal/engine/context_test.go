@@ -10,6 +10,26 @@ import (
 	"github.com/sleepycroc/igy/internal/token"
 )
 
+func TestPasswordContextPersistsForBareReplay(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	first, err := f.e.Mask(ctx, "s", engine.UserInput, "--password hunter2")
+	require.NoError(t, err)
+	h, err := f.v.Lookup(ctx, token.PW, "hunter2")
+	require.NoError(t, err)
+	id, err := token.Parse(h)
+	require.NoError(t, err)
+	require.Equal(t, token.PW, id.Type())
+	require.Equal(t, "--password "+h, first.Text)
+
+	second, err := f.e.Mask(ctx, "s", engine.UserInput, "hunter2")
+	require.NoError(t, err)
+	require.Equal(t, h, second.Text)
+	replay, err := f.e.Mask(ctx, "s", engine.UserInput, first.Text)
+	require.NoError(t, err)
+	require.Equal(t, first.Text, replay.Text)
+}
+
 func TestReview4Context(t *testing.T) {
 	const value = "agent@example.invalid"
 	for _, field := range []struct {

@@ -162,6 +162,7 @@ For automatic masking, an exact stored value wins, then an exact alias, then a c
 
 - **Vault (`$IGY_HOME/vault.db`)**: SQLite in WAL mode. A random data key is wrapped by the master key (OS keyring, argon2id passphrase, or `IGY_MASTER_KEY`) and the recovery key. Real values are AES-256-GCM encrypted and indexed by keyed HMAC. Metadata columns (token, type, provider, evidence, label, timestamps, tombstone) are stored in clear text — never put a secret in `--label`.
 - **Detection**: deterministic code only (no LLM). Uses a vendored curated subset of gitleaks rules (pinned revision, MIT notice) for API keys, format/checksum detectors for email, phone, Korean RRN (date and gender digit; check digit not required), and card numbers (Luhn), plus exact Aho-Corasick matching for user-registered values.
+- **Passwords**: igy can learn a password from a flag, authorization header, config field, URL, or chat phrase such as `비번은 hunter2`. A bare password needs a prior match or registration.
 
 ## Development
 

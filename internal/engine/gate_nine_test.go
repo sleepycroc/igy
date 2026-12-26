@@ -117,13 +117,8 @@ func checkOccurrences(t *testing.T, cases []occurrence) {
 			// and the filler do not. The raw operation alone is flagged.
 			if tc.secret || tc.name == "ordinaryPort" {
 				require.NotContains(t, m.Text, address)
-				expected := 1
-				if strings.HasPrefix(raw, `TOKEN="x y"`) {
-					require.NotContains(t, m.Text, "x y")
-					expected = 2
-				}
 				require.NotContains(t, m.Text, "TOKEN=ok ")
-				require.Len(t, m.Notices, expected)
+				tc.checkNotices(t, f, m)
 			} else {
 				require.Equal(t, raw, m.Text)
 				require.Empty(t, m.Notices)
@@ -149,4 +144,28 @@ func checkOccurrences(t *testing.T, cases []occurrence) {
 			}
 		})
 	}
+}
+
+func (tc occurrence) checkNotices(t *testing.T, f *fixture, m engine.Result) {
+	t.Helper()
+	var extra string
+	switch tc.name {
+	case "beforeFlag", "beforeLine", "afterLine", "flowLines":
+		extra = "saved"
+	case "roleSibling":
+		extra = "demo"
+	default:
+		if strings.HasPrefix(tc.before, `TOKEN="x y"`) {
+			require.NotContains(t, m.Text, "x y")
+			require.Len(t, m.Notices, 2)
+			return
+		}
+		require.Len(t, m.Notices, 1)
+		return
+	}
+	password, err := f.v.Lookup(t.Context(), token.PW, extra)
+	require.NoError(t, err)
+	require.Contains(t, m.Text, password)
+	require.NotContains(t, m.Text, extra)
+	require.Len(t, m.Notices, 2)
 }

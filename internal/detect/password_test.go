@@ -1,0 +1,89 @@
+package detect_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sleepycroc/igy/internal/detect"
+)
+
+func TestPasswordContext(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ before, value, after string }{
+		{"client --password ", "hunter2", " --verbose"},
+		{"--password=", "q", ""},
+		{"--passwd '", "two words", "'"},
+		{"--pass ", "opaque", "; echo ok"},
+		{`--db-password="`, "a#b", `"`},
+		{"Authorization: Bearer ", "opaque", ""},
+		{"Proxy-Authorization: Basic ", "YTpi==", "\r\n"},
+		{`curl -H "Authorization: Bearer `, "abc.def", `" https://host`},
+		{`{"password": "`, `ab\"cd\\ef`, `", "id": 1}`},
+		{`{"pw":"`, "opaque", `"}`},
+		{"{\"password\":\n  \"", "alpha", "\"}"},
+		{`{pwd: '`, "abc", `'}`},
+		{`{"db_password":"`, "abc", `"}`},
+		{"DB_PASSWORD: ", "opaque", " # comment"},
+		{"users:\n  - passwd: ", "q", "\n"},
+		{"DB_PASSWORD=", "opaque", ""},
+		{"export DB_PASSWD_PROD='", " a # b ", "' # note"},
+		{"PW=", "abcd", " next"},
+		{"postgres://app:", "S3cr3t!", "@db:5432/x"},
+		{"https://user:", "hunter2", "@db.example.org/path"},
+		{"https://user:", "alpha", "@db/path/@user"},
+		{"비번은 ", "hunter2", "야."},
+		{"비번: ", "hunter2", "로 로그인해"},
+		{"비밀번호는 ", "hUntEr", "입니다!"},
+		{"비밀번호: ", "ab!cd", " 써봐"},
+		{"패스워드는 ", "abcd_ef", ","},
+		{"pw ", "abcd1", ")"},
+		{"pw: ", "hunter2", "?"},
+		{"password is ", "hunter2", "."},
+	} {
+		text := tc.before + tc.value + tc.after
+		t.Run(text, func(t *testing.T) {
+			require.Equal(t, []detect.Finding{{
+				Type: detect.Password, Start: len(tc.before), End: len(tc.before + tc.value),
+			}}, detect.Candidates(text, detect.Options{}))
+		})
+	}
+}
+
+func TestPasswordExclusions(t *testing.T) {
+	t.Parallel()
+	check := func(text string) {
+		t.Run(text, func(t *testing.T) {
+			require.Empty(t, detect.Candidates(text, detect.Options{}))
+		})
+	}
+	for _, text := range []string{
+		"--password-file path", "--password-stdin input", "--passwordless mode",
+		"--password --verbose", "-p 5432", "--password", "--password=''", "PASSWORD=",
+		"--password -v", "--password # no value", "password:\nnext: unrelated",
+		"db://app:abc@/missing-host", "password: {}", "password: []",
+		"Use the `--password` flag to sign in.", `--password "$PW"`,
+		"mysql://user@host", "https://example.com/@user", "https://host/path:a@b",
+		"password: must be 8+ chars", "password: # unset", "password: |",
+		"비밀번호는 8자 이상이어야 해요", "비밀번호를 잊어버렸어요", "pw 변경 방법", "pw: 변경",
+		"password is wrong", "password reset link", "이걸로 로그인해: hunter2",
+		"pw a1", "비번은 한글뿐이다", "[[pw: hunter2]]", "compass: north",
+	} {
+		check(text)
+	}
+	for _, value := range []string{
+		"<your-password>", "xxx", "****", "ChangeMe", "change_me", "YOUR_PASSWORD",
+		"placeholder", "replace_me", "replace-me", "password", "passwd", "secret",
+		"Example", "sample", "dummy", "foo", "bar", "test", "mypassword", "YourPassword",
+		"...", "•••", "⟦PW:abcd1⟧", "sk-...xxxx", "ghp_xxx", "${DB_PASSWORD}", "$PASSWORD", "%PASSWORD%",
+	} {
+		for _, form := range []string{
+			"--password VALUE", "--password=VALUE", "Authorization: Bearer VALUE",
+			`{"password":"VALUE"}`, "DB_PASSWORD: VALUE", "DB_PASSWORD=VALUE",
+			"postgres://app:VALUE@db", "비번은 VALUE",
+		} {
+			check(strings.Replace(form, "VALUE", value, 1))
+		}
+	}
+}
