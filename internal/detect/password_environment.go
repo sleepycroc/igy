@@ -10,13 +10,16 @@ import (
 var (
 	passwordName   = regexp.MustCompile(`(?i)^` + fieldName + `(?:_\w+)?$`)
 	passwordSuffix = regexp.MustCompile(`(?i)` + exitcheck.PasswordPart + `$`)
-	binding        = regexp.MustCompile(`(?:^|[ \t\x60;|]|\\[nrt]|:[ \t]*")` +
+	binding        = regexp.MustCompile(`(?:^|[ \t\x60;|&]|\\[nrt]|:[ \t]*")` +
 		`(?:#|(?:--env=|-e=?)?(["']?)([A-Za-z_]\w*)[ \t]*=)`)
 	shellBoundary = regexp.MustCompile(`[ \t\x60;|&<>"]|\\[nrt"]`)
-	shellOperator = regexp.MustCompile(`(?:[;|&<>][ \t]|[ \t][;|&<>]|&&|\|\|)`)
+	// Operators inside dotenv data are literal unless the right side
+	// starts another binding, starts with space, or has command arguments.
+	shellOperator = regexp.MustCompile(`(?:&&|\|\||[;|&])(?:[ \t]|[A-Za-z_]\w*=|[^ \t;|&]+[ \t]+\S)`)
 	// A bare client or container command can follow a binding without
 	// flags. Never consult PATH: discovery must be deterministic.
-	clientCommand = regexp.MustCompile(`^(?:psql|mysql|mariadb|redis-cli|docker|podman|kubectl)(?:[ \t]|$)`)
+	clientCommand = regexp.MustCompile(`^(?:psql|mysql|mariadb|redis-cli|docker|podman|kubectl|client|` +
+		`node|npm|npx|yarn|pnpm|python3?|pip|ruby|bundle|go|java|cargo|make|bash|sh|zsh|deno|bun|php)(?:[ \t]|$)`)
 	// Serialized log strings escape the surrounding quotes once. Do not
 	// consume the escaped newline, next binding or enclosing JSON syntax.
 	logLiteral = regexp.MustCompile(`^\\"(?:\\\\\\.|\\\\|\\[^"\\]|[^"\\\r\n])*\\"`)
@@ -38,6 +41,10 @@ func (s *scan) assignments(line string, offset int) {
 		}
 		if m[4] < 0 {
 			break // comment
+		}
+		// Query parameters belong to the URL scanner, not the shell.
+		if line[m[0]] == '&' && strings.Contains(line[strings.LastIndexAny(line[:m[0]], " \t")+1:m[0]], "?") {
+			continue
 		}
 		// Consume quoted words even for non-credentials: MODE="a # b"
 		// must not hide the next assignment behind a spurious comment.
@@ -71,44 +78,53 @@ func bindingValue(line string, m []int) boundValue {
 		return boundValue{span{start, m[2] + len(literal) - 1}, literal[0]}
 	}
 	prefix := strings.TrimSpace(line[:m[4]])
-	if prefix == "" {
+	dotenv := prefix == "" || prefix == "export"
+	if dotenv {
 		start = len(line) - len(strings.TrimLeft(line[start:], " \t"))
 	} else if m[5] != start-1 || strings.HasPrefix(line[start:], "=") {
 		return boundValue{} // comparisons, not shell assignments
 	}
 	raw := line[start:]
+	if start > m[1] && strings.HasPrefix(raw, "#") {
+		return boundValue{}
+	}
 	if literal := quoted.FindString(raw); literal != "" {
 		return boundValue{span{start + 1, start + len(literal) - 1}, literal[0]}
 	}
 	// A standalone dotenv value can literally contain backslash-quote.
 	// Only an embedded assignment has an outer serialization layer.
-	if literal := logLiteral.FindString(raw); prefix != "" && literal != "" {
+	if literal := logLiteral.FindString(raw); !dotenv && literal != "" {
 		return boundValue{span{start + 2, start + len(literal) - 2}, '"'}
 	}
-	name := line[m[4]:m[5]]
-	compact := passwordSuffix.MatchString(name) && !passwordName.MatchString(name)
-	if prefix == "" && !compact && !commandFollows(raw) {
-		if i := comment.FindStringIndex(raw); i != nil {
-			raw = raw[:i[0]]
-		}
+	if dotenv {
+		raw = dotenvText(line[m[4]:m[5]], raw)
 	} else if i := shellBoundary.FindStringIndex(raw); i != nil {
 		raw = raw[:i[0]]
 	}
 	return boundValue{span: span{start, start + len(raw)}}
 }
 
-func commandFollows(raw string) bool {
-	if i := comment.FindStringIndex(raw); i != nil {
-		raw = raw[:i[0]]
+func dotenvText(name, raw string) string {
+	// Keep the existing KEY comment convention. A password can contain
+	// a literal hash, including one immediately after the equals sign.
+	value := raw
+	if passwordVariable(name) {
+		if i := comment.FindStringIndex(raw); i != nil {
+			value = raw[:i[0]]
+		}
+	} else {
+		value, _, _ = strings.Cut(raw, "#")
 	}
-	if shellOperator.MatchString(raw) {
-		return true
+	value = strings.TrimRight(value, " \t")
+	if op := shellOperator.FindStringIndex(value); op != nil {
+		value = value[:op[0]]
 	}
-	end := strings.IndexAny(raw, " \t")
-	if end < 0 {
-		return false
+	if end := strings.IndexAny(value, " \t"); end >= 0 {
+		tail := strings.TrimLeft(value[end:], " \t")
+		if clientCommand.MatchString(tail) || strings.HasPrefix(tail, "/") ||
+			strings.HasPrefix(tail, "./") || assignment.MatchString(tail) {
+			value = value[:end]
+		}
 	}
-	tail := strings.TrimLeft(raw[end:], " \t")
-	return clientCommand.MatchString(tail) || strings.HasPrefix(tail, "/") || strings.HasPrefix(tail, "./") ||
-		optionToken.MatchString(tail) || binding.MatchString(tail)
+	return strings.TrimRight(beforeDelimiter(value, "<>"), " \t")
 }

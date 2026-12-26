@@ -28,7 +28,7 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`docker run -e 'DB_PASSWORD=|red bird|' app`, `docker run -e DB_PASSWORD="|red bird|" app`,
 		`env MODE="a # b" PGPASSWORD=|mango9| psql`, `env DB_PASSWORD="|a # b|" DBPASS=|berry9| app`,
 		`export PGPASSWORD=|mango9| DB_PASSWORD=|berry9|`, `export DB_PASSWORD=|mango9| PGPASSWORD=|berry9|`,
-		`if password=="hunter2":`, `export DB_PASSWORD=|long| plain phrase # note`,
+		`if password=="hunter2":`, `export DB_PASSWORD=|long plain phrase| # note`,
 		`export DB_PASSWORD="|long plain phrase|" # note`,
 		"DB_PASSWORD=|blue|\tclient --quiet", `PGPASSWORD=${PGPASSWORD} psql`, `env DB_PASSWORD=xxx app`,
 		`export MYSQLPASSWD=|blue#berry| # note`, `env DB_PASSWORD=$PASSWORD app`, `export PGPASSWORD=${DB_PASSWORD}`,

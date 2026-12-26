@@ -6,9 +6,8 @@ import (
 )
 
 var (
-	comment   = regexp.MustCompile(`(?:^|[ \t])#`)
-	yamlBlock = regexp.MustCompile(`^[ \t]*[|>][-+]?[ \t]*(?:#[^\r\n]*)?\r?\n[ \t]+`)
-	policy    = regexp.MustCompile(`(?i)^(?:must|should|needs? to|has to)[ \t]+`)
+	comment = regexp.MustCompile(`[ \t]#`)
+	policy  = regexp.MustCompile(`(?i)^(?:must|should|needs? to|has to)[ \t]+`)
 )
 
 func unquotedPassword(raw string, context valueContext) string {
@@ -31,7 +30,11 @@ func unquotedPassword(raw string, context valueContext) string {
 		}
 		return scalarPassword(value)
 	case memberValue:
-		return scalarPassword(strings.TrimRight(beforeDelimiter(raw, ",}];\r\n"), " \t"))
+		value := strings.TrimRight(beforeDelimiter(raw, ",}];\r\n"), " \t")
+		if numberLiteral.MatchString(value) {
+			return ""
+		}
+		return scalarPassword(value)
 	case headerValue:
 		return beforeDelimiter(raw, " \t\r\n,;\"'`")
 	case optionValue, commandValue:

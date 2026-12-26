@@ -17,6 +17,8 @@ func TestPasswordIndependentReplay(t *testing.T) {
 	}{
 		{`export DB_PASSWORD=Frost88 API_KEY=Thyme7798Q`, "Frost88", "Thyme7798Q", token.KEY},
 		{`export API_KEY=Lake99 DB_PASSWORD=Stone99`, "Stone99", "Lake99", token.KEY},
+		{`export API_KEY=Amber98&&DB_PASSWORD=Cloud86 ./job`, "Cloud86", "Amber98", token.KEY},
+		{`export DB_PASSWORD=Juniper97&&API_KEY=Jasmine98`, "Juniper97", "Jasmine98", token.KEY},
 		{`{"stdout":"[INFO] PASSWORD=\"Star90\"\nDB_PASSWORD=\"Pear91\""}`, "Star90", "Pear91", token.PW},
 		{`postgres://user:Gold82@host1/x,postgres://user:Gray83@host2/y`, "Gold82", "Gray83", token.PW},
 	} {
@@ -43,6 +45,25 @@ func TestPasswordIndependentReplay(t *testing.T) {
 
 func TestPasswordPositionAndReplay(t *testing.T) {
 	for _, tc := range []struct{ before, value, after string }{
+		{"export DB_PASSWORD = ", "Fig92", ""},
+		{"export DB_PASSWORD=", "long plain phrase", " # note"},
+		{"DB_PASSWORD=", "Ivy44||Yew55", ""},
+		{`PASSWORD="`, "-Tango93", `"`},
+		{"DB_PASSWORD=", "Fir42", ";echo ok"},
+		{"DB_PASSWORD=", "Thyme83", " node app.js"},
+		{"DB_PASSWORD=", "Petal92", " npm start"},
+		{"DB_PASSWORD=", "Maple99", " python3 manage.py migrate"},
+		{"?password=", "Mint91", ""},
+		{"/login?password=", "Mint92", ""},
+		{`curl -u admin:"`, "Sky Blue92", `" https://server`},
+		{`curl -u admin:'`, "Red Blue91", `' https://server`},
+		{"curl -uadmin:", "Oak922", " https://server"},
+		{"db:\n  password:\n    ", "Jade67", ""},
+		{"db:\n  password: |-\n    ", "First93\n    Second94", ""},
+		{`password: '`, `Moss''Leaf71`, `'`},
+		{`{"pass\u0077ord":"`, "Lavender77", `","n":3}`},
+		{`const credentials = {"password": '`, "Sage88", `'};`},
+		{`db: {"password": `, "Redwood94", `}`},
 		{"export DB_PASSWORD=", "Topo111", "; echo ok"},
 		{"DB_PASSWORD=", "Birch81", " psql"},
 		{"DB_PASSWORD=", "Maple82", " docker compose up"},
@@ -124,6 +145,7 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 
 func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	for _, text := range []string{
+		"DB_PASSWORD=xxx;echo ok", "DB_PASSWORD=changeme node app.js", "postgres://admin:changeme@db.site:123/app",
 		"export DB_PASSWORD=changeme; echo ok", "env DB_PASSWORD=****; echo ok", "curl -u admin",
 		"docker run -e DB_PASSWORD=${DB_PASSWORD} app", "PGPASSWORD=$PASSWORD psql -h db",
 		"env MYSQLPASSWD=changeme mysql", "pw는 8 글자 이상", "pw은 변경", "pw는 changeme야",

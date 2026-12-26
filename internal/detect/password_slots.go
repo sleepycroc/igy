@@ -9,10 +9,11 @@ import (
 )
 
 var (
-	userArg = regexp.MustCompile(`(?:^|[\s"'\x60(;|&])` + exitcheck.UserOption + `(?:=|[ \t]+)`)
+	userArg = regexp.MustCompile(`(?:^|[\s"'\x60(;|&])(?:` + exitcheck.UserOption + `(?:=|[ \t]+)|-u)`)
 	element = regexp.MustCompile(`(?i)<(` + fieldName + `)(?:\s+[^<>]*)?>([^<]*)</(\w+)\s*>`)
 	scheme  = regexp.MustCompile(`[a-zA-Z][\w+.-]*://`)
 	userURL = regexp.MustCompile(`^` + exitcheck.UserinfoSlot)
+	query   = regexp.MustCompile(`(?:^|[\s"'\x60(,])[^?#\s"'\x60]*\?([^#\s"'\x60]+)`)
 )
 
 func (s *scan) passwordArguments() {
@@ -24,12 +25,16 @@ func (s *scan) passwordArguments() {
 			site.quote = literal[0]
 			raw = literal[1 : len(literal)-1]
 			start++
-		} else {
-			raw = beforeDelimiter(raw, " \t\r\n;|&<>`")
+		} else if head := strings.IndexAny(raw, ": \t\r\n;|&<>`"); head < 0 || raw[head] != ':' {
+			continue
 		}
-		if _, value, ok := strings.Cut(raw, ":"); ok {
-			s.passwordValue(value, start+len(raw)-len(value), site)
+		// A quote may enclose the entire user:password pair or only
+		// the password. Do not split at whitespace inside the latter.
+		_, value, ok := strings.Cut(raw, ":")
+		if !ok || value == "" || site.quote == 0 && strings.ContainsAny(value[:1], " \t\r\n") {
+			continue
 		}
+		s.passwordValue(value, start+len(raw)-len(value), site)
 	}
 }
 
@@ -53,9 +58,6 @@ func (s *scan) urlPasswords() {
 		}
 		start := m[1]
 		body := beforeDelimiter(s.text[start:end], " \t\r\n\"`")
-		if strings.Contains(body, "?") {
-			s.queryPasswords(body, start)
-		}
 		authority := beforeDelimiter(body, "/?#")
 		at := strings.LastIndexByte(authority, '@')
 		if at < 0 || !userURL.MatchString(s.text[start-3:start+len(authority)]) {
@@ -73,22 +75,25 @@ func (s *scan) urlPasswords() {
 	s.exclude(authorities, func(m candidate) bool { return m.Type == Email })
 }
 
-func (s *scan) queryPasswords(body string, start int) {
-	base := beforeDelimiter(body, "#'")
-	_, query, ok := strings.Cut(base, "?")
-	if !ok {
-		return
+// Query syntax is independent of a scheme or authority. Only a question
+// mark before the fragment can introduce parameters.
+func (s *scan) queryPasswords() {
+	for _, m := range query.FindAllStringSubmatchIndex(s.text, -1) {
+		s.queryParameters(s.text[m[2]:m[3]], m[2])
 	}
-	pos := start + len(base) - len(query)
-	for part := range strings.SplitSeq(query, "&") {
+}
+
+func (s *scan) queryParameters(params string, pos int) {
+	for part := range strings.SplitSeq(params, "&") {
 		key, value, assigned := strings.Cut(part, "=")
 		name, err := url.PathUnescape(key)
 		if assigned && err == nil && passwordVariable(name) {
 			// Decode only for exclusions. Spans and replay use the original
 			// spelling, including percent-encoded delimiters as in userinfo.
 			decoded, decodeErr := url.PathUnescape(value)
-			if decodeErr != nil || !excludedPassword(decoded) {
-				s.passwordValue(value, pos+len(key)+1, passwordSite{syntax: literalValue})
+			site := passwordSite{syntax: literalValue}
+			if decodeErr != nil || !site.excluded(decoded) {
+				s.passwordValue(value, pos+len(key)+1, site)
 			}
 		}
 		pos += len(part) + 1

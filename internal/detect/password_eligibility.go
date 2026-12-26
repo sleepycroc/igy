@@ -29,16 +29,18 @@ var (
 	lengthUnit  = regexp.MustCompile(`(?i)^[ \t]+(?:characters?|chars?|digits?)\b`)
 )
 
-func excludedPassword(value string) bool {
-	return value == "" || strings.HasPrefix(value, "-") ||
-		placeholder.MatchString(value) || reference.FindString(value) == value
+func (site passwordSite) excluded(value string) bool {
+	if strings.HasPrefix(value, "-") && (site.syntax != assignmentValue || site.quote == 0) {
+		return true
+	}
+	return value == "" || placeholder.MatchString(value) || reference.FindString(value) == value
 }
 
 // Explicit quotes delimit a literal even in chat. Otherwise only weak
 // positions let surrounding language shorten or disqualify a value.
 func (site passwordSite) eligiblePassword(value, after string) string {
 	clean := strings.TrimSpace(value)
-	if excludedPassword(clean) || site.example {
+	if site.excluded(clean) || site.example {
 		return ""
 	}
 	switch site.syntax {
@@ -55,7 +57,7 @@ func (site passwordSite) eligiblePassword(value, after string) string {
 	if site.syntax == koreanValue {
 		word = particle.ReplaceAllString(word, "")
 	}
-	if word != value && excludedPassword(word) {
+	if word != value && site.excluded(word) {
 		return ""
 	}
 	if proseWords.MatchString(word) || hangul.MatchString(word) || koreanCount(word, after) {
