@@ -13,6 +13,8 @@ import (
 func TestPasswordMemberBesideNumber(t *testing.T) {
 	for _, tc := range []struct{ doc, value string }{
 		{`{"password":"Hazel7Q","n":1}`, "Hazel7Q"},
+		{`{"password":"[95317]","n":2}`, "[95317]"},
+		{`{"password":"[84206]"}`, "[84206]"},
 		{`{"n":11,"password":"Spruce8M"}`, "Spruce8M"},
 		{`{"n":2E-03,"nested":{"db_password" : "Cedar9R"}}`, "Cedar9R"},
 		{`{"n":1,"password":"fake\u0041Breeze"}`, `fake\u0041Breeze`},

@@ -100,6 +100,11 @@ func (d depthGroup) passwordVerdict(row [2]int, got string) (string, error) {
 		notices = pwNotices(second)
 	case [2]int{128, 13}:
 		want = strings.ReplaceAll(want, "fake,Breeze", first)
+	case [2]int{84, 12}:
+		// The nested password is the string "[42]", not a number token.
+		// Restore the twin's original numbers and mask only that string.
+		want = strings.ReplaceAll(d.BaseTwin[j], cardTwin, unsavedCard)
+		want = strings.ReplaceAll(want, "[42]", first)
 	case [2]int{22, 13}:
 		// The decoded password "42" collides with a number in a record
 		// followed by caller prose. Forwarding it would expose the value.

@@ -29,14 +29,14 @@ func (mask textMask) stringEdits(n *numberIndex, doc string) ([]edit, error) {
 		switch content, unquoteErr := jsontext.AppendUnquote(nil, v.raw); {
 		case unquoteErr != nil:
 			return nil, errWire
+		case i > 0 && passwordPair(doc, values[i-1], v):
+			// A password string is opaque even when its contents parse as
+			// a numeric document. Numeric siblings remain outside this scan.
+			more, err = mask.passwordMember(doc[values[i-1].start:v.start], v, string(content))
 		case numericDocument(string(content)):
 			more, err = mask.nestedDocument(n, v)
 		default:
-			if i > 0 && passwordPair(doc, values[i-1], v) {
-				more, err = mask.passwordMember(doc[values[i-1].start:v.start], v, string(content))
-			} else {
-				more, err = mask.stringToken(v, string(content))
-			}
+			more, err = mask.stringToken(v, string(content))
 		}
 		if err != nil {
 			return nil, err
