@@ -36,6 +36,16 @@ func (d depthGroup) passwordVerdict(row [2]int, got string) (string, error) {
 			want = strings.Replace(want, pwNotices(old), "", 1)
 			notices = pwNotices(first, old)
 		}
+	case [2]int{22, 6}, [2]int{29, 8}:
+		// A numeric sibling used to separate these passwords from their
+		// names. Keep every number literal and the prior #0 notice intact.
+		want = strings.ReplaceAll(d.BaseTwin[j], cardTwin, unsavedCard)
+		if row[0] == 22 {
+			want = strings.ReplaceAll(want, "a,b", second)
+		} else {
+			want = strings.NewReplacer(`fake\\u0041Breeze`, second, "fakeABreeze", second).Replace(want)
+		}
+		notices = pwNotices(second)
 	case [2]int{96, 6}, [2]int{143, 0}:
 		// Both the escaped and decoded strings are discovered. Only the
 		// decoded handle appears in the forwarded password member.
@@ -68,10 +78,17 @@ func (d depthGroup) passwordVerdict(row [2]int, got string) (string, error) {
 		field = `"input":[`
 	}
 	before, messages, ok := strings.Cut(want, field)
-	if !ok || got == "" || holdsNumber(decodeAny(got), savedNumbers(d.Values)) {
-		return "", fmt.Errorf("missing password response or exposed saved number: %s", got)
+	if !ok {
+		return "", fmt.Errorf("missing %s in reference: %s", field, want)
 	}
 	want = before + field + strings.Replace(messages, `","meta":`, notices+`","meta":`, 1)
+	return d.checkPasswordWire(j, want, got)
+}
+
+func (d depthGroup) checkPasswordWire(j int, want, got string) (string, error) {
+	if got == "" || holdsNumber(decodeAny(got), savedNumbers(d.Values)) {
+		return "", fmt.Errorf("missing password response or exposed saved number: %s", got)
+	}
 	if got != want {
 		return "", fmt.Errorf("password delta: want %s, got %s", want, got)
 	}

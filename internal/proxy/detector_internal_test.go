@@ -36,6 +36,17 @@ func TestFallbackDetectorNeverSeesNumbers(t *testing.T) {
 	}
 }
 
+func TestPasswordDiscoveryNeverSeesSiblingNumber(t *testing.T) {
+	const number = "1700000000123"
+	doc := `{"password":"Hazel7Q","n":` + number + `}`
+	got := spied(t, MaskOnly, chat, nil, userBody(t, chat, doc))
+	got.neverSaw(t, number)
+	require.Equal(t, http.StatusOK, got.code)
+	require.Contains(t, got.forwarded, number)
+	require.NotContains(t, got.forwarded, "Hazel7Q")
+	require.Equal(t, 1, got.entries)
+}
+
 // The cost contract is one scan of each plain field when discovery changes
 // no registrations.
 func TestStableRequestScansPlainContentOnce(t *testing.T) {

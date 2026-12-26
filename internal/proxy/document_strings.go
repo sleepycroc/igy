@@ -87,41 +87,6 @@ func wholeHandle(source, masked string, whole func(string) bool) bool {
 		whole(source[len(lead):len(source)-len(trail)])
 }
 
-// stringEdits masks every string and name of one document layer; nested
-// numeric documents get the same treatment at every depth.
-func (mask textMask) stringEdits(n *numberIndex, doc string) ([]edit, error) {
-	values, err := scalarsOf(doc)
-	if err != nil {
-		return nil, err
-	}
-	if err = mask.settled(n, doc); err != nil {
-		return nil, err
-	}
-	if err = n.spanning(doc, values); err != nil {
-		return nil, err
-	}
-	var edits []edit
-	for _, v := range values {
-		if v.kind != jsontext.KindString {
-			continue
-		}
-		var more []edit
-		switch content, unquoteErr := jsontext.AppendUnquote(nil, v.raw); {
-		case unquoteErr != nil:
-			return nil, errWire
-		case numericDocument(string(content)):
-			more, err = mask.nestedDocument(n, v)
-		default:
-			more, err = mask.stringToken(v, string(content))
-		}
-		if err != nil {
-			return nil, err
-		}
-		edits = append(edits, more...)
-	}
-	return edits, nil
-}
-
 // settled sends the document to the text path when a saved value touching
 // structure exists and the text path would mask anything in this layer: it
 // may match across quotes (a percent spelling, say) where string-by-string
