@@ -17,7 +17,14 @@ type Entry struct {
 	Type                      token.Type
 	Value                     string `json:"-"`
 	Provider, Evidence, Label string
+	// Contextual restricts replay until an independent registration
+	// claims the same original bytes. A lookup alone is not a claim.
+	Contextual bool
+	// Replay reuses an existing registration, not independent evidence.
+	Replay bool
 }
+
+func (in Entry) promotes() bool { return !in.Contextual && !in.Replay }
 
 // Status distinguishes a missing token from a permanent tombstone.
 type Status string
@@ -98,6 +105,8 @@ func (v *Vault) claim(ctx context.Context, in Entry, mode claimMode) (string, er
 		found, e := id.lookup(ctx, tx)
 		if create && errors.Is(e, ErrUnknown) {
 			found, e = v.insert(ctx, tx, pending{Entry: in, identity: id})
+		} else if e == nil && create && in.promotes() {
+			_, e = tx.ExecContext(ctx, promoteExact, found, id.exact.digest)
 		}
 		if e != nil {
 			return e
@@ -110,6 +119,9 @@ func (v *Vault) claim(ctx context.Context, in Entry, mode claimMode) (string, er
 	}
 	return handle, nil
 }
+
+const promoteExact = `UPDATE entries SET contextual=0
+	WHERE token=? AND exact=? AND contextual=1 AND deleted IS NULL`
 
 type pending struct {
 	Entry
@@ -175,10 +187,10 @@ func (v *Vault) seal(in pending) (sealedEntry, error) {
 func (e sealedEntry) store(ctx context.Context, tx *sql.Tx) (bool, error) {
 	var stored string
 	err := tx.QueryRowContext(ctx, `INSERT INTO entries
-		(token,kind,lookup,exact,sealed,provider,evidence,label,created)
-		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
+		(token,kind,lookup,exact,sealed,provider,evidence,label,created,contextual)
+		VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
 		e.handle, e.Type, e.typed.digest, e.exact.digest, e.sealed,
-		e.Provider, e.Evidence, e.Label, e.created).Scan(&stored)
+		e.Provider, e.Evidence, e.Label, e.created, e.Contextual).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

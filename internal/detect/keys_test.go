@@ -21,6 +21,7 @@ func TestDetectProviderFormats(t *testing.T) {
 		{"admin", "anthropic", "sk-ant-admin01-", fake(95)},
 		{"Google", "google", "AIza", fake(35)},
 		{"classic PAT", "github", "ghp_", fake(36)},
+		{"classic PAT ending xXx", "github", "ghp_", "Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7xXx"},
 		{"fine grained", "github", "github_pat_", fake(82)},
 		{"AWS", "aws", "AKIA", fake(16)},
 		{"Stripe", "stripe", "rk_live_", fake(24)},

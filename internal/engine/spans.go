@@ -13,13 +13,23 @@ import (
 
 type match struct {
 	detect.Finding
-	denials  int
-	ignored  bool
-	required bool
+	denials    int
+	ignored    bool
+	required   bool
+	contextual bool
 }
 
 func (m match) visible() bool {
 	return m.denials == 0 && m.ignored && !m.required
+}
+
+// Preserve the original field policy on existing matches. For a new
+// credential the parser already identified the type (e.g. Bearer PW).
+func (m *match) requireCredential(kind token.Type, original bool) {
+	m.required = true
+	if original {
+		m.Type = detect.Kind(stricter(token.Type(m.Type), kind))
+	}
 }
 
 func priority(kind detect.Kind) int {
@@ -44,15 +54,23 @@ func stricter(original, evidence token.Type) token.Type {
 // Exact aliases are raw byte windows only. Keep them out of the encoded
 // spelling search and the restore inspector, which checks original bytes.
 func (e *Engine) findings(ctx context.Context, msg message) ([]detect.Finding, error) {
+	// Restore inspection sees the actual owner, not unrelated contextual
+	// substrings of its plaintext. Credential handles retain their own policy.
 	found, err := msg.candidates()
 	if err != nil || msg.source == "" {
 		return found, err
 	}
 	err = e.v.ScanAliases(ctx, msg.text, func(span vault.Span, handle string) {
+		if msg.metadata[handle].Contextual {
+			return
+		}
 		found = append(found, detect.Finding{
 			Start: span.Start, End: span.End, Type: detect.Kind(msg.metadata[handle].Type), Registered: true,
 		})
 	})
+	if err == nil && !e.fragments {
+		found = detect.AddContext(msg.text, found, e.contextReplay(ctx, msg))
+	}
 	return found, err
 }
 
@@ -69,15 +87,19 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields := exitcheck.ScanLiveFields(msg.text, msg.metadata.live)
-	all := make([]match, 0, len(hits)+len(found))
+	// Resolve the original detector, encoded registrations and aliases
+	// first. Only new, non-overlapping credentials follow this boundary.
+	original := len(found)
 	var handles []token.Span
 	if msg.source != "" {
 		handles = slices.DeleteFunc(token.Scan(msg.text), func(span token.Span) bool {
 			return span.Err != nil || !msg.metadata.live(span.Token)
 		})
+		found = e.addContext(msg, found, handles)
 	}
-	for _, f := range found {
+	fields := exitcheck.ScanLiveFields(msg.text, msg.metadata.live)
+	all := make([]match, 0, len(hits)+len(found))
+	for i, f := range found {
 		if !f.Registered {
 			f.Start = fields.ContentStart(f.Start)
 			if f.Start >= f.End {
@@ -95,9 +117,9 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		if classifyErr != nil {
 			return nil, classifyErr
 		}
+		m.contextual = i >= original
 		if kind := fields.Kind(f.Start); kind != "" {
-			m.Type = detect.Kind(stricter(token.Type(m.Type), kind))
-			m.required = true
+			m.requireCredential(kind, i < original)
 		}
 		if m.denials != 0 {
 			denied[window] = true
@@ -109,6 +131,32 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		all = append(all, match{Finding: detect.Finding{Start: d.Start, End: d.End}, denials: 1})
 	}
 	return merge(all), nil
+}
+
+// Contextual ranges are byte-identical to the source. Only original
+// detections may use the encoded alias table.
+func (e *Engine) addContext(msg message, original []detect.Finding, handles []token.Span) []detect.Finding {
+	values := e.contextual(msg.text, msg.opts)
+	if len(values) == 0 {
+		return original
+	}
+	extra := make([]detect.Finding, 0, len(values))
+	for _, v := range values {
+		if overlapsHandle(handles, v.Finding) {
+			continue
+		}
+		extra = append(extra, v.Finding)
+	}
+	return detect.AddContext(msg.text, original, extra)
+}
+
+// A rewritten document can already contain the result of an inner scan.
+// Never save that result inside a new contextual credential.
+func overlapsHandle(handles []token.Span, f detect.Finding) bool {
+	i, _ := slices.BinarySearchFunc(handles, f.Start+1, func(h token.Span, start int) int {
+		return cmp.Compare(h.End, start)
+	})
+	return i < len(handles) && handles[i].Start < f.End
 }
 
 // Candidates are in discovery order, not source order. Only live vault

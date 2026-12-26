@@ -15,6 +15,7 @@ type Metadata struct {
 	Token                                           string
 	Type                                            token.Type
 	Provider, Evidence, Label                       string
+	Contextual                                      bool
 }
 
 func timestamp(n sql.NullInt64) time.Time {
@@ -27,7 +28,7 @@ func timestamp(n sql.NullInt64) time.Time {
 // List includes tombstones and orders entries by creation time then token.
 func (v *Vault) List(ctx context.Context) (entries []Metadata, err error) {
 	rows, err := v.db.QueryContext(ctx,
-		`SELECT token,kind,provider,evidence,label,created,user_input,ai_output,deleted
+		`SELECT token,kind,provider,evidence,label,created,user_input,ai_output,deleted,contextual
 		FROM entries ORDER BY created,token`)
 	if err != nil {
 		return nil, err
@@ -36,7 +37,8 @@ func (v *Vault) List(ctx context.Context) (entries []Metadata, err error) {
 	for rows.Next() {
 		var m Metadata
 		var created, input, output, deleted sql.NullInt64
-		err = rows.Scan(&m.Token, &m.Type, &m.Provider, &m.Evidence, &m.Label, &created, &input, &output, &deleted)
+		err = rows.Scan(&m.Token, &m.Type, &m.Provider, &m.Evidence, &m.Label, &created, &input, &output, &deleted,
+			&m.Contextual)
 		if err != nil {
 			return nil, err
 		}
@@ -46,6 +48,9 @@ func (v *Vault) List(ctx context.Context) (entries []Metadata, err error) {
 		}
 		m.Created, m.LastUserInput = timestamp(created), timestamp(input)
 		m.LastAIOutput, m.DeletedAt = timestamp(output), timestamp(deleted)
+		if v.stage != nil && v.stage.promoted[m.Token] != nil {
+			m.Contextual = false
+		}
 		entries = append(entries, m)
 	}
 	return append(entries, v.stage.metadata()...), rows.Err()

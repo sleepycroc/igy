@@ -126,7 +126,18 @@ func TestStringWireParity(t *testing.T) {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			t.Parallel()
 			for j, got := range group.capture(t, cfg) {
-				require.Equal(t, group.Rows[j].Want, got, group.Rows[j].Input)
+				want := group.Rows[j].Want
+				if i == 68 || i == 69 {
+					want = inlinePasswordWire(t, j, want)
+				}
+				if (i == 332 || i == 333) && j >= 42 && j <= 47 {
+					// #33: the same password in user and tool content across
+					// all three APIs is the seventh discovery in either mode.
+					const doc = `{\"password\":\"FakeQuiet9182\"}`
+					require.Contains(t, want, doc)
+					want = strings.Replace(want, doc, `{\"password\":\"⟦PW:#6⟧\"}`+pwNotices("⟦PW:#6⟧"), 1)
+				}
+				require.Equal(t, want, got, group.Rows[j].Input)
 			}
 		})
 	}

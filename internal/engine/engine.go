@@ -60,10 +60,13 @@ type Result struct {
 // (vault.Options.Now). Only a single-use staged engine caches a catalog;
 // the shared engine never retains plaintext between requests.
 type Engine struct {
-	v      *vault.Vault
-	detect detector
-	cache  *catalogSnapshot
-	policy exitcheck.Policy
+	v          *vault.Vault
+	detect     detector
+	contextual func(string, detect.Options) []detect.ContextValue
+	cache      *catalogSnapshot
+	fresh      map[string]bool
+	policy     exitcheck.Policy
+	fragments  bool
 }
 
 type catalogSnapshot struct {
@@ -105,7 +108,7 @@ func New(cfg config.Config, v *vault.Vault) (*Engine, error) {
 		return nil, ErrVault
 	}
 	policy := exitcheck.Policy{AllowedPaths: slices.Clone(cfg.Policy.AllowedPaths)}
-	return &Engine{v: v, detect: detect.Candidates, policy: policy}, nil
+	return &Engine{v: v, detect: detect.Candidates, contextual: detect.ContextValues, policy: policy}, nil
 }
 
 // With returns an engine that works through v, a staged vault for one
@@ -114,7 +117,55 @@ func (e *Engine) With(v *vault.Vault) *Engine {
 	scoped := *e
 	scoped.v = v
 	scoped.cache = nil
+	if v.StagedRevision() >= 0 {
+		scoped.fresh = make(map[string]bool)
+	}
 	return &scoped
+}
+
+// Originals borrows the same stage but leaves contextual discoveries for
+// a later pass. pending lets a caller reuse the original rendering when
+// there was no contextual work anywhere in the unit.
+func (e *Engine) Originals(pending func()) *Engine {
+	scoped := *e
+	scoped.contextual = func(text string, opts detect.Options) []detect.ContextValue {
+		if pending != nil && len(e.contextual(text, opts)) > 0 {
+			pending()
+		}
+		return nil
+	}
+	return &scoped
+}
+
+// ContextPass queues decoded candidates during the original request
+// walk. Resolve ownership on the same decoded bytes the string walker
+// used, not on a serialized spelling that may itself be registered.
+func (e *Engine) ContextPass(body []byte) (func(string), func(context.Context) error) {
+	scope := detect.NewContextScope()
+	var pending []detect.ContextValue
+	observe := func(text string) {
+		pending = append(pending, scope.Values(text, detect.Options{})...)
+	}
+	return observe, func(ctx context.Context) error {
+		scope.CheckCarrier(body)
+		scan := e.WithDetector(func(text string, opts detect.Options) []detect.Finding {
+			opts.RegisteredOnly = true
+			return detect.Candidates(text, opts)
+		})
+		for _, item := range pending {
+			if !scope.Allows(item) {
+				continue
+			}
+			scan.contextual = func(string, detect.Options) []detect.ContextValue {
+				item.Start, item.End = 0, len(item.Value)
+				return []detect.ContextValue{item}
+			}
+			if _, err := scan.MaskOutside(ctx, "", ModelBound, item.Value, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // WithDetector returns an engine that finds values with d instead of

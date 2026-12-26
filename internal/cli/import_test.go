@@ -12,6 +12,38 @@ import (
 	"github.com/sleepycroc/igy/internal/vault"
 )
 
+func TestImportKeepsDotenvValueAndType(t *testing.T) {
+	initialize(t)
+	path := filepath.Join(t.TempDir(), ".env")
+	v := opened(t)
+	for _, tc := range []struct {
+		line, value string
+		kind        token.Type
+	}{
+		{"export API_KEY = Mango94", "Mango94", token.KEY},
+		{"export DB_PASSWORD = Fig92", "Fig92", token.PW},
+		{"export API_KEY= Acorn98", "Acorn98", token.KEY},
+		{"export DB_PASSWORD=long plain phrase # note", "long plain phrase", token.PW},
+		{"API_KEY=Harbor&&Cliff57", "Harbor&&Cliff57", token.KEY},
+		{"DB_PASSWORD=Ivy44||Yew55", "Ivy44||Yew55", token.PW},
+		{`PASSWORD="-Tango93"`, "-Tango93", token.PW},
+		{"API_KEY=Opal88#note", "Opal88", token.KEY},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte(tc.line+"\n"), 0o600))
+			out := success(t, "", "import", path)
+			_, h, ok := strings.Cut(out, " -> ")
+			require.True(t, ok, out)
+			parsed, err := token.Parse(h)
+			require.NoError(t, err)
+			require.Equal(t, tc.kind, parsed.Type())
+			got, err := v.Resolve(t.Context(), h)
+			require.NoError(t, err)
+			require.Equal(t, vault.Result{Status: vault.Live, Value: tc.value}, got)
+		})
+	}
+}
+
 func TestImportPaddedKeyPreservesIdentityAndDeletion(t *testing.T) {
 	const key = "sk-proj-FAKEpadded"
 	for _, tc := range []struct {

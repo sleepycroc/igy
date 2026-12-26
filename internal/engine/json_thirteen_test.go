@@ -35,7 +35,8 @@ func TestThirteenJSON(t *testing.T) {
 			ctx := t.Context()
 			h, err := f.v.GetOrCreate(ctx, vault.Entry{Type: token.PW, Value: tc.value})
 			require.NoError(t, err)
-			const before, after = `{"password":"`, `","tag":"ok"}`
+			// A password field cannot widen an existing registered spelling.
+			const before, after = `{"password_hint":"`, `","tag":"ok"}`
 			wire := before + tc.spelling + after
 			want := before + strings.ReplaceAll(tc.want, "~", h) + after
 			if tc.name == "multiple" || tc.name == "nestedNear" {
@@ -46,6 +47,25 @@ func TestThirteenJSON(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, json.Valid([]byte(m.Text)), "invalid JSON: %q", m.Text)
 			require.Equal(t, want, m.Text)
+
+			field := strings.Replace(wire, "password_hint", "password", 1)
+			full, err := f.e.Mask(ctx, "", engine.ModelBound, field)
+			require.NoError(t, err)
+			if !strings.Contains(tc.want, "~") {
+				// An escaped near miss is neither a registered match nor
+				// eligible for new discovery. Preserve its exact spelling.
+				require.Equal(t, field, full.Text)
+				var decoded string
+				require.NoError(t, json.Unmarshal([]byte(`"`+tc.spelling+`"`), &decoded))
+				entries, listErr := f.v.List(ctx)
+				require.NoError(t, listErr)
+				require.Len(t, entries, 1)
+				replayed, replayErr := f.e.Mask(ctx, "", engine.ModelBound, decoded)
+				require.NoError(t, replayErr)
+				require.Equal(t, decoded, replayed.Text)
+				return
+			}
+			require.Equal(t, strings.Replace(want, "password_hint", "password", 1), full.Text)
 		})
 	}
 }

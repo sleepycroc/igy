@@ -80,7 +80,7 @@ func TestDocumentDepthParity(t *testing.T) {
 			head := group.wire(group.Inputs)
 			head.checkVault = true
 			for j, got := range head.capture(t, cfg) {
-				class, verdictErr := stored[i].verdict(j, got)
+				class, verdictErr := stored[i].passwordVerdict([2]int{i, j}, got)
 				require.NoError(t, verdictErr, group.Inputs[j])
 				mu.Lock()
 				classes[class]++

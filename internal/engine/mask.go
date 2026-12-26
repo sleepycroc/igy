@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/token"
@@ -22,6 +21,8 @@ type message struct {
 	metadata metadataIndex
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
+	scoped   []detect.Registered
+	replay   map[string]string
 	encoded  map[vault.Span]string
 	numbers  []vault.Span
 	detect   detector
@@ -46,9 +47,9 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	if source != UserInput && source != ToolOutput && source != ModelBound {
 		return nil, ErrSource
 	}
-	err := e.Prepare(ctx, func(discover func(string) error) error {
+	render, err := e.Prepare(ctx, func(discover Discover) error {
 		for _, text := range texts {
-			if err := discover(text); err != nil {
+			if err := discover(text, detect.FreeText); err != nil {
 				return err
 			}
 		}
@@ -59,33 +60,12 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	}
 	results := make([]Result, len(texts))
 	for i, text := range texts {
-		results[i], err = e.MaskOutside(ctx, session, source, text, nil)
+		results[i], err = render.MaskOutside(ctx, session, source, text, nil)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return results, nil
-}
-
-// Prepare commits discoveries before the normal saved-value matcher runs.
-// A file can stream its first pass without retaining the entire transcript.
-// No user timestamps or session notices are claimed during discovery.
-func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) error {
-	for range 3 {
-		v := e.v.Staged()
-		scan := e.With(v)
-		err := visit(func(text string) error {
-			_, maskErr := scan.MaskOutside(ctx, "", ModelBound, text, nil)
-			return maskErr
-		})
-		if err != nil {
-			return err
-		}
-		if err = v.Commit(ctx); !errors.Is(err, vault.ErrConflict) {
-			return err
-		}
-	}
-	return vault.ErrConflict
 }
 
 // MaskOutside masks one field of a unit. No detector for new values ever sees the bytes
@@ -109,27 +89,7 @@ func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source
 	if err != nil {
 		return Result{}, fmt.Errorf("filter findings: %w", err)
 	}
-	parts := make([]string, 0, 2*len(spans)+1)
-	var notices []string
-	offset := 0
-	for _, span := range spans {
-		if span.visible() {
-			continue
-		}
-		replacement, notice, replaceErr := e.replace(ctx, msg, span)
-		if replaceErr != nil {
-			return Result{}, fmt.Errorf("mask span: %w", replaceErr)
-		}
-		parts = append(parts, text[offset:span.Start], replacement)
-		offset = span.End
-		if notice != "" {
-			for range max(1, span.denials) {
-				notices = append(notices, notice)
-			}
-		}
-	}
-	parts = append(parts, text[offset:])
-	return Result{Text: strings.Join(parts, ""), Notices: notices}, nil
+	return e.render(ctx, msg, spans)
 }
 
 // Detects reports whether Mask would change any of texts, without
@@ -194,6 +154,14 @@ func (e *Engine) loadCatalog(ctx context.Context) (message, error) {
 		if ignored {
 			msg.ignored[r.Value] = true
 		}
+		if m.Contextual {
+			if msg.replay == nil {
+				msg.replay = make(map[string]string)
+			}
+			msg.replay[r.Value] = m.Token
+			msg.scoped = append(msg.scoped, detect.Registered{Type: detect.Kind(effective), Normalized: r.Value})
+			continue
+		}
 		norm, normErr := token.Normalize(m.Type, r.Value)
 		if normErr != nil {
 			return message{}, normErr
@@ -232,7 +200,10 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	}
 	value := msg.value(m.Finding)
 	kind := token.Type(m.Type)
-	entry := vault.Entry{Type: kind, Value: value, Provider: m.Provider, Evidence: string(m.ProviderEvidence)}
+	entry := vault.Entry{
+		Type: kind, Value: value, Provider: m.Provider, Evidence: string(m.ProviderEvidence),
+		Contextual: m.contextual, Replay: m.Registered,
+	}
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose
 	}
@@ -242,6 +213,9 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	}
 	if err != nil {
 		return "", "", err
+	}
+	if _, existed := msg.metadata[handle]; m.contextual && !existed && e.fresh != nil {
+		e.fresh[value] = true
 	}
 	if msg.source == UserInput {
 		if err = e.v.Touch(ctx, handle, vault.UserInput); err != nil {

@@ -61,13 +61,13 @@ func (s *stage) originalOwner(digest []byte, owner string) string {
 	return owner
 }
 
-// StagedRevision changes whenever the unit gains an entry or reservation.
+// StagedRevision changes on a new entry, reservation or replay policy.
 // An unstaged vault has no request-local lifetime and cannot be cached.
 func (v *Vault) StagedRevision() int {
 	if v.stage == nil {
 		return -1
 	}
-	return len(v.stage.entries) + len(v.stage.order)
+	return len(v.stage.entries) + len(v.stage.order) + len(v.stage.promoted)
 }
 
 // ScanAliases matches only exact reservations, not typed or numeric
@@ -105,6 +105,8 @@ func (v *Vault) stagedClaim(ctx context.Context, in pending, create bool) (strin
 	handle, err := v.stagedLookup(ctx, in.identity)
 	if create && errors.Is(err, ErrUnknown) {
 		handle, err = v.stageEntry(ctx, in)
+	} else if err == nil && create && in.promotes() {
+		err = v.stagePromotion(ctx, handle, in.exact.digest)
 	}
 	if err != nil {
 		return "", err
@@ -126,6 +128,42 @@ func (v *Vault) stagedClaim(ctx context.Context, in pending, create bool) (strin
 		}
 	}
 	return handle, nil
+}
+
+func (v *Vault) stagePromotion(ctx context.Context, handle string, exact []byte) error {
+	s := v.stage
+	if s.promoted[handle] != nil {
+		return nil
+	}
+	if e := s.entry(handle); e != nil {
+		if !e.Contextual || !bytes.Equal(e.exact.digest, exact) {
+			return nil
+		}
+		e.Contextual = false
+	} else {
+		found, err := v.exists(ctx, `SELECT EXISTS(SELECT 1 FROM entries
+			WHERE token=? AND exact=? AND contextual=1 AND deleted IS NULL)`, handle, exact)
+		if err != nil || !found {
+			return err
+		}
+	}
+	if s.promoted == nil {
+		s.promoted = make(map[string][]byte)
+	}
+	s.promoted[handle] = exact
+	return nil
+}
+
+func (s *stage) commitPromotions(ctx context.Context, tx *sql.Tx) error {
+	for handle, exact := range s.promoted {
+		if err := liveIn(ctx, tx, handle); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, promoteExact, handle, exact); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // stageAlias reserves a spelling the store and the stage do not hold yet.

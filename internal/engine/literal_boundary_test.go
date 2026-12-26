@@ -28,7 +28,8 @@ func TestFourteenLiteralBoundary(t *testing.T) {
 		{"hexDigits", "0", `fake\u0041Breeze`, `fake~Breeze`, false},
 		{"jsonStart", "nfake-secret", `{"password":"\nfake-secret","tag":"ok"}`, `{"password":"~","tag":"ok"}`, true},
 		{"jsonUnicode", "0026fake-secret", `{"password":"\u0026fake-secret"}`, `{"password":"~"}`, true},
-		{"jsonEnd", `sample-fake\`, `{"password":"sample-fake\"end"}`, `{"password":"~end"}`, true},
+		{"jsonEnd", `sample-fake\`, `{"password_hint":"sample-fake\"end"}`, `{"password_hint":"~end"}`, true},
+		{"jsonPasswordEnd", `sample-fake\`, `{"password":"sample-fake\"end"}`, `{"password":"~end"}`, true},
 		{"jsonWindows", "nfake-secret", `{"path":"C:\\Users\\nfake-secret"}`, `{"path":"C:\\Users\\~"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

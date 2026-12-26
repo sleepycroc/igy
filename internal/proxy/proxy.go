@@ -64,6 +64,7 @@ type exchange struct {
 	engine      *engine.Engine
 	saved       *matcher
 	numbers     *numberIndex
+	observe     func(string)
 	path        string
 	session     engine.Session
 	visible     []string
@@ -148,23 +149,34 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 
 const maskAttempts = 3
 
-// Discovery already produces a complete, private rendering. Revisit the
-// original bytes only when it added a registration that could change an
-// earlier field. Notices and touches alone cannot change any match.
+// Run the same request walker for every pass, including decoded strings
+// and tool arguments. An original in the last message owns its spelling
+// even in the first. Each rendering has fresh matchers and notice order.
 func (x *exchange) maskRequest(ctx context.Context, v *vault.Vault, header http.Header, data []byte) (
 	*exchange, []byte, error,
 ) {
-	scan := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
-	masked, err := scan.request(ctx, header, data)
-	if err != nil || v.StagedRevision() == 0 {
-		return scan, masked, err
+	scan := x.handler.engine.With(v)
+	original := scan.Originals(nil).Fragments()
+	first := &exchange{handler: x.handler, vault: v, engine: original, path: x.path}
+	// Only the outer field has all the sibling scalars and complete JSON
+	// boundaries. Never feed the walker's raw fragments back to context.
+	observe, reserve := scan.ContextPass(data)
+	first.observe = observe
+	masked, err := first.request(ctx, header, data)
+	first.observe = nil
+	if err != nil {
+		return first, masked, err
+	}
+	if err = reserve(ctx); err != nil {
+		return nil, nil, err
+	}
+	if v.StagedRevision() == 0 {
+		return first, masked, nil
 	}
 	v.ResetStagedNotices()
-	// The first escaped field may have built its matcher before discovery
-	// found an original. Rebuild it from the completed stage on demand.
-	render := &exchange{handler: x.handler, vault: v, engine: scan.engine, path: x.path}
-	masked, err = render.request(ctx, header, data)
-	return render, masked, err
+	next := &exchange{handler: x.handler, vault: v, engine: original, path: x.path}
+	masked, err = next.request(ctx, header, data)
+	return next, masked, err
 }
 
 func (x *exchange) known() bool {

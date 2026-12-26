@@ -67,7 +67,8 @@ END;
 CREATE TABLE ignored (digest BLOB PRIMARY KEY) STRICT;
 CREATE TABLE notices (
  session TEXT NOT NULL, token TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(session,token,kind)
-) STRICT;`}
+) STRICT;`, `
+ALTER TABLE entries ADD COLUMN contextual INTEGER NOT NULL DEFAULT 0 CHECK(contextual IN (0,1));`}
 
 // SQLite derives sidecar permissions from the database even for read-only
 // header inspection. Tighten it first, then cover files created on first

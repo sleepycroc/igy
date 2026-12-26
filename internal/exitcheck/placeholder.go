@@ -18,6 +18,12 @@ const (
 	filler = `(?:x{3,}|changeme|placeholder|replace[_-]?me)\b`
 )
 
+// Template and Filler expose the existing placeholder vocabulary to detection.
+const (
+	Template = template
+	Filler   = filler
+)
+
 var (
 	standalone   = regexp.MustCompile(`(?i)^\s*(x{3,})\s*$`)
 	reference    = regexp.MustCompile(`\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`)

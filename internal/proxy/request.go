@@ -8,11 +8,10 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
-	"slices"
 	"strings"
 
+	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
 	"github.com/sleepycroc/igy/internal/vault"
@@ -120,12 +119,20 @@ func (x *exchange) unknown(ctx context.Context, raw any) ([]byte, error) {
 		return m.Text, err
 	}
 	scan := textMask{
-		scan:    func(s string) (string, error) { return x.escaped(ctx, s, mask) },
+		observe: x.observe,
+		replay: func(field engine.Field) (string, error) {
+			m, err := x.engine.ReplayContext(ctx, "", field)
+			return m.Text, err
+		},
+		scan:    func(s string) (string, error) { return x.escaped(ctx, s, fieldMask{scan: mask}) },
 		detects: func(texts []string) (bool, error) { return x.engine.Detects(ctx, texts) },
 		saved:   x.numbers.isSaved,
 	}
-	value := func(s string) (string, error) { return scan.documentStrings(x.numbers, s) }
-	masked, err := walk(raw, value, scan.text)
+	w := fieldWalker{
+		value: func(s string, field detect.TextField) (string, error) { return scan.field(x.numbers, s, field) },
+		name:  scan.text,
+	}
+	masked, err := w.walk(raw, detect.Protocol)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +169,7 @@ func prefix(line, text string) string {
 // Session claims govern only the human channel. Replay the model channel
 // from the ordered history even after a previous request claimed the notice.
 func (h *history) text(ctx context.Context, s string, result bool) (string, error) {
-	return h.textMask(ctx, result).documentStrings(h.numbers, s)
+	return h.textMask(ctx, result).field(h.numbers, s, detect.FreeText)
 }
 
 // Member names take the text path as they are, never the number layer.
@@ -175,27 +182,52 @@ func (h *history) textMask(ctx context.Context, result bool) textMask {
 	// separate user-visible events. Never share this cache across results.
 	scanned := make(map[string]string)
 	shown := make(map[string]bool)
+	modelStart, humanStart := len(h.lines), len(h.visible)
 	mask := func(raw string, numbers []vault.Span) (string, error) {
 		key := fmt.Sprint(raw, numbers)
 		if safe, ok := scanned[key]; ok {
 			return safe, nil
 		}
-		safe, err := h.maskRaw(ctx, raw, numbers, shown)
+		safe, err := h.maskResult(ctx, shown, func(session engine.Session) (engine.Result, error) {
+			return h.engine.MaskOutside(ctx, session, engine.ModelBound, raw, numbers)
+		})
 		if err == nil {
 			scanned[key] = safe
 		}
 		return safe, err
 	}
+	field := fieldMask{scan: mask, afterSplice: func() {
+		modelStart, humanStart = len(h.lines), len(h.visible)
+	}}
 	return textMask{
+		observe: h.observe,
+		replay: func(input engine.Field) (string, error) {
+			m, err := h.engine.ReplayContext(ctx, "", input)
+			if err != nil || m.Text == input.Text {
+				return input.Text, err
+			}
+			safe, err := h.maskResult(ctx, shown, func(session engine.Session) (engine.Result, error) {
+				if session == "" {
+					return m, nil
+				}
+				return h.engine.ReplayContext(ctx, session, input)
+			})
+			if err == nil {
+				orderFieldNotices(safe, h.lines[modelStart:], h.visible[humanStart:])
+			}
+			return safe, err
+		},
 		result:  result,
-		scan:    func(raw string) (string, error) { return h.escaped(ctx, raw, mask) },
+		scan:    func(raw string) (string, error) { return h.escaped(ctx, raw, field) },
 		detects: func(texts []string) (bool, error) { return h.engine.Detects(ctx, texts) },
 		saved:   h.numbers.isSaved,
 	}
 }
 
-func (h *history) maskRaw(ctx context.Context, s string, numbers []vault.Span, shown map[string]bool) (string, error) {
-	m, err := h.engine.MaskOutside(ctx, "", engine.ModelBound, s, numbers)
+func (h *history) maskResult(ctx context.Context, shown map[string]bool,
+	mask func(engine.Session) (engine.Result, error),
+) (string, error) {
+	m, err := mask("")
 	if err != nil {
 		return "", err
 	}
@@ -214,7 +246,7 @@ func (h *history) maskRaw(ctx context.Context, s string, numbers []vault.Span, s
 		}
 	}
 	if h.session != "" && len(m.Notices) > 0 {
-		m, err = h.engine.MaskOutside(ctx, h.session, engine.ModelBound, s, numbers)
+		m, err = mask(h.session)
 		if err != nil {
 			return "", err
 		}
@@ -236,41 +268,4 @@ func (h *history) showNotices(lines []string, shown map[string]bool) {
 			shown[line] = true
 		}
 	}
-}
-
-// Member names can contain user data too. Never overwrite a different
-// member when two names would map to the same handle. Numbers are left
-// as they are; they are matched after all strings (numberPass).
-func walk(v any, visit, name func(string) (string, error)) (any, error) {
-	var err error
-	switch t := v.(type) {
-	case string:
-		return visit(t)
-	case []any:
-		for i, item := range t {
-			t[i], err = walk(item, visit, name)
-			if err != nil {
-				return nil, err
-			}
-		}
-	case object:
-		for _, k := range slices.Sorted(maps.Keys(t)) {
-			key, keyErr := name(k)
-			if keyErr != nil {
-				return nil, keyErr
-			}
-			value, valueErr := walk(t[k], visit, name)
-			if valueErr != nil {
-				return nil, valueErr
-			}
-			if key != k {
-				if _, exists := t[key]; exists {
-					return nil, errWire
-				}
-				delete(t, k)
-			}
-			t[key] = value
-		}
-	}
-	return v, nil
 }

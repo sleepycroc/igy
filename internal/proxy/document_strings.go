@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sleepycroc/igy/internal/engine"
 	"github.com/sleepycroc/igy/internal/token"
 )
 
@@ -22,19 +23,32 @@ var errTextPath = errors.New("document holds a structural saved value")
 // has its strings masked and is remembered with its source for pass 2; any
 // other text takes the text path unchanged.
 func (mask textMask) documentStrings(n *numberIndex, s string) (string, error) {
+	if mask.observe != nil {
+		mask.observe(s)
+	}
 	if !numericDocument(s) {
-		return mask.text(s)
+		return mask.complete(mask.text(s))
 	}
 	edits, err := mask.stringEdits(n, s)
 	if errors.Is(err, errTextPath) {
-		return mask.textPath(n, s)
+		return mask.complete(mask.textPath(n, s))
 	}
 	if err != nil {
 		return "", err
 	}
-	result := apply(s, edits)
+	result, err := mask.complete(apply(s, edits), nil)
+	if err != nil {
+		return "", err
+	}
 	n.pending[result] = append(n.pending[result], s)
 	return result, nil
+}
+
+func (mask textMask) complete(text string, err error) (string, error) {
+	if err != nil || mask.replay == nil {
+		return text, err
+	}
+	return mask.replay(engine.Field{Text: text, Kind: mask.kind})
 }
 
 // textPath masks a document as main does, refusing a result that lost the
@@ -85,41 +99,6 @@ func wholeHandle(source, masked string, whole func(string) bool) bool {
 	return handle(inner) && len(source) >= len(lead)+len(trail) &&
 		strings.HasPrefix(source, lead) && strings.HasSuffix(source, trail) &&
 		whole(source[len(lead):len(source)-len(trail)])
-}
-
-// stringEdits masks every string and name of one document layer; nested
-// numeric documents get the same treatment at every depth.
-func (mask textMask) stringEdits(n *numberIndex, doc string) ([]edit, error) {
-	values, err := scalarsOf(doc)
-	if err != nil {
-		return nil, err
-	}
-	if err = mask.settled(n, doc); err != nil {
-		return nil, err
-	}
-	if err = n.spanning(doc, values); err != nil {
-		return nil, err
-	}
-	var edits []edit
-	for _, v := range values {
-		if v.kind != jsontext.KindString {
-			continue
-		}
-		var more []edit
-		switch content, unquoteErr := jsontext.AppendUnquote(nil, v.raw); {
-		case unquoteErr != nil:
-			return nil, errWire
-		case numericDocument(string(content)):
-			more, err = mask.nestedDocument(n, v)
-		default:
-			more, err = mask.stringToken(v, string(content))
-		}
-		if err != nil {
-			return nil, err
-		}
-		edits = append(edits, more...)
-	}
-	return edits, nil
 }
 
 // settled sends the document to the text path when a saved value touching
