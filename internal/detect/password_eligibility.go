@@ -16,15 +16,13 @@ var (
 		`expired|missing|empty|blank|set|unset|changed|reset|weak|strong|short|long|too|also|still|now|same|` +
 		`different|hidden|protected|encrypted|mandatory|case-sensitive|ok|fine|documentation|docs|doc|flag|` +
 		`option|argument|parameter|value|field|setting|settings|help|manual|usage|below|above|following|` +
-		`change|policy|manager|strength|must|should|will|can|with|recovery|case|entirely|already)$`)
+		`change|policy|manager|strength|must|should|will|can|with|recovery|case|entirely|already|accepts)$`)
 	sentenceEnd = regexp.MustCompile(`[.,!?;:)]$`)
 	particle    = regexp.MustCompile(`(?:입니다|이야|야|으로|로)$`)
 	hangul      = regexp.MustCompile(`^\p{Hangul}+$`)
 	count       = regexp.MustCompile(`^[0-9]+(?:[~-][0-9]+)?`)
 	countUnit   = regexp.MustCompile(`^(?:자|글자|자리|문자|개|이상|이하|미만|초과)`)
 	docPrefix   = regexp.MustCompile(`(?i)^(?:the|a|an|this|that|your|our|its|see|use|with|via)$`)
-	lowerWord   = regexp.MustCompile(`^[a-z]+$`)
-	nextLower   = regexp.MustCompile(`^[ \t]+[a-z]+\b`)
 	commandTail = regexp.MustCompile(`^(?:--?\w|[|;><)]|&&)`)
 )
 
@@ -57,7 +55,7 @@ func (site passwordSite) eligiblePassword(value, after string) string {
 	if proseWords.MatchString(word) || hangul.MatchString(word) || koreanCount(word, after) {
 		return ""
 	}
-	if site.syntax == optionValue && site.documentedOption(word, after) {
+	if site.syntax == optionValue && site.documentedOption() {
 		return ""
 	}
 	return word
@@ -87,10 +85,10 @@ func (site passwordSite) strong(value, after string) bool {
 	return false
 }
 
-func (site passwordSite) documentedOption(word, after string) bool {
+func (site passwordSite) documentedOption() bool {
 	before := strings.TrimRight(site.beforeOption, " \t")
 	prev := before[strings.LastIndexAny(before, " \t\r\n")+1:]
-	return docPrefix.MatchString(prev) || lowerWord.MatchString(word) && nextLower.MatchString(after)
+	return docPrefix.MatchString(prev)
 }
 
 func koreanCount(word, after string) bool {

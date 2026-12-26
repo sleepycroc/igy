@@ -14,6 +14,8 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 		{"client --password ", "recovery", " --user admin"},
 		{"mysql --password ", "never", " -u admin"},
 		{"mysql --password ", "help", " -u admin"},
+		{"mysql --password ", "plumtree", " app"},
+		{"mysql -u root --password ", "orchard", " mydb"},
 		{"--password ", "Reset", ""},
 		{"password is ", "chestnut", " for staging"},
 		{"My password is ", "chestnut", " please use it to log in."},
