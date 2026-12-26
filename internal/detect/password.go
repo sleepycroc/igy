@@ -3,7 +3,6 @@ package detect
 import (
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/sleepycroc/igy/internal/exitcheck"
 )
@@ -17,8 +16,8 @@ var (
 		`mypassword|yourpassword|\.{3,}|•+)$`)
 	// Keep marker boundaries separate from values. Only object members and
 	// YAML lines qualify as fields; a colon in ordinary prose is not enough.
-	option = regexp.MustCompile(`(?i)(?:^|[\s"'(;|])(?:--[\w-]*` + exitcheck.LongOption +
-		`(?:=|[ \t]+)|(?:proxy-)?authorization:[ \t]*(?:bearer|basic)[ \t]+)`)
+	option = regexp.MustCompile(`(?i)\x60[^\x60\r\n]*\x60|(?:^|[\s"'(;|])(?:(--[\w-]*` + exitcheck.LongOption +
+		`(?:=|[ \t]+))|(?:proxy-)?authorization:[ \t]*(?:bearer|basic)[ \t]+)`)
 	member = regexp.MustCompile(`(?im)(?:^[ \t]*(?:-[ \t]+)?|[{,]\s*)["']?(` + fieldName + `)["']?[ \t]*:`)
 	chat   = regexp.MustCompile(`(?i)(?:^|[\s("'])(?:(?:비번|비밀번호|패스워드)(?:은|는|:)|` +
 		`pw(?:[ \t]+|:)|password[ \t]+is[ \t]+)`)
@@ -33,20 +32,35 @@ type valueContext int
 const (
 	assignmentValue valueContext = iota
 	optionValue
+	headerValue
+	yamlValue
 	memberValue
 	chatValue
 )
 
+// IsPasswordMember reports whether a JSON member prefix (quoted name
+// through the colon, without the value) introduces a password.
+func IsPasswordMember(prefix string) bool {
+	return member.MatchString(prefix)
+}
+
 func (s *scan) passwords() {
-	for _, m := range option.FindAllStringIndex(s.text, -1) {
-		s.passwordValue(s.text[m[1]:], m[1], optionValue)
+	for _, m := range option.FindAllStringSubmatchIndex(s.text, -1) {
+		if s.text[m[0]] == '`' {
+			continue
+		}
+		context := headerValue
+		if m[2] >= 0 {
+			context = optionValue
+		}
+		s.passwordValue(s.text[m[1]:], m[1], context)
 	}
 	for _, m := range member.FindAllStringSubmatchIndex(s.text, -1) {
 		// A bare "pw:" is chat; quoted and object keys are structured.
 		if strings.EqualFold(s.text[m[2]:m[3]], "pw") && strings.TrimSpace(s.text[m[0]:m[2]]) == "" {
 			continue
 		}
-		start := m[1]
+		start, context := m[1], memberValue
 		if m[2] > 0 && s.text[m[2]-1] == '"' {
 			start = len(s.text) - len(strings.TrimLeft(s.text[start:], " \t\r\n"))
 			// JSON numbers, literals and containers aren't password strings,
@@ -54,8 +68,10 @@ func (s *scan) passwords() {
 			if start == len(s.text) || s.text[start] != '"' {
 				continue
 			}
+		} else if !strings.ContainsAny(s.text[m[0]:m[2]], "{,") {
+			context = yamlValue
 		}
-		s.passwordValue(s.text[start:], start, memberValue)
+		s.passwordValue(s.text[start:], start, context)
 	}
 	for _, m := range chat.FindAllStringIndex(s.text, -1) {
 		s.passwordValue(s.text[m[1]:], m[1], chatValue)
@@ -76,69 +92,15 @@ func (s *scan) passwordValue(raw string, offset int, context valueContext) {
 	} else {
 		value = unquotedPassword(value, context)
 	}
-	if context == chatValue && !passwordShape(value) {
+	if (context == optionValue || context == assignmentValue) && templateValue(strings.TrimSpace(value), quote, false) {
 		return
 	}
-	s.addPassword(value, start, quote)
+	s.addPassword(value, start)
 }
 
-func unquotedPassword(raw string, context valueContext) string {
-	if nonValue.MatchString(raw) {
-		return ""
-	}
-	delimiters := " \t\r\n,}];\"'`"
-	switch context {
-	case assignmentValue, memberValue:
-		delimiters += "#"
-	case optionValue:
-		if raw != "" && strings.ContainsAny(raw[:1], "-#") {
-			return ""
-		}
-		delimiters += "&|"
-	case chatValue:
-	}
-	end := strings.IndexAny(raw, delimiters)
-	if end < 0 {
-		end = len(raw)
-	}
-	value := raw[:end]
-	if context == memberValue && !singleScalar(value, raw[end:]) {
-		return ""
-	}
-	if context == chatValue {
-		return ending.ReplaceAllString(value, "")
-	}
-	return value
-}
-
-func singleScalar(value, rest string) bool {
-	switch value {
-	case "", "null", "true", "false":
-		return false
-	}
-	if strings.ContainsAny(value[:1], "|>[{") {
-		return false
-	}
-	tail := strings.TrimLeft(rest, " \t")
-	return tail == "" || strings.ContainsAny(tail[:1], "\r\n#,}];")
-}
-
-func passwordShape(value string) bool {
-	var lower, upper, other bool
-	n := 0
-	for _, r := range value {
-		n++
-		lower = lower || unicode.IsLower(r)
-		upper = upper || unicode.IsUpper(r)
-		other = other || unicode.IsDigit(r) || unicode.IsSymbol(r) || unicode.IsPunct(r)
-	}
-	return n >= 4 && (other || lower && upper)
-}
-
-func (s *scan) addPassword(value string, start int, quote byte) {
+func (s *scan) addPassword(value string, start int) {
 	clean := strings.TrimSpace(value)
-	if clean == "" || placeholder.MatchString(clean) || templateValue(clean, quote, true) ||
-		strings.HasPrefix(clean, "%") && reference.FindString(clean) == clean {
+	if clean == "" || placeholder.MatchString(clean) || reference.FindString(clean) == clean {
 		return
 	}
 	s.add(Password, span{start, start + len(value)}, generic)
@@ -168,7 +130,7 @@ func (s *scan) urlPasswords() {
 		if !ok || hostEnd == 0 {
 			continue
 		}
-		s.addPassword(value, start+at-len(value), 0)
+		s.addPassword(value, start+at-len(value))
 		authorities = append(authorities, []int{start, hostStart + hostEnd})
 	}
 	s.exclude(authorities, func(m candidate) bool { return m.Type == Email })

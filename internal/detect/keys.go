@@ -30,7 +30,8 @@ type KeyStatus struct {
 var (
 	assignment = regexp.MustCompile(`^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=`)
 	secretName = regexp.MustCompile(`(?i)(^|_)(?:api_?key|key|token|secret)(?:_|$)`)
-	reference  = regexp.MustCompile(`\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
+	reference  = regexp.MustCompile(`\$\{\{[^\r\n]*?\}\}|\$\{[A-Za-z_]\w*[^}\r\n]*\}|\$[A-Za-z_]\w*|` +
+		`%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
 )
 
 // IsPlaceholderOrReference checks a decoded dotenv value and its source
@@ -102,9 +103,6 @@ func (s *scan) keys() {
 			s.environment(name, value, offset+m[1])
 		}
 		for _, m := range keyPattern.FindAllStringIndex(value, -1) {
-			if placeholder.MatchString(value[m[0]:m[1]]) {
-				continue
-			}
 			base := offset + len(strings.TrimSuffix(line, "\r")) - len(value)
 			s.add(Key, span{base + m[0], base + m[1]}, specific)
 		}

@@ -22,6 +22,28 @@ func (m match) visible() bool {
 	return m.denials == 0 && m.ignored && !m.required
 }
 
+// On replay a registered PW can duplicate a contextual finding. Keep the
+// explicit PW for both, not for unrelated saved values in the operation.
+func passwordSpans(found []detect.Finding) map[vault.Span]bool {
+	var spans map[vault.Span]bool
+	for _, f := range found {
+		if f.Type == detect.Password && !f.Registered {
+			if spans == nil {
+				spans = make(map[vault.Span]bool)
+			}
+			spans[vault.Span{Start: f.Start, End: f.End}] = true
+		}
+	}
+	return spans
+}
+
+func (m *match) requireCredential(kind token.Type, explicitPassword bool) {
+	m.required = true
+	if m.Type != detect.Password || !explicitPassword {
+		m.Type = detect.Kind(stricter(token.Type(m.Type), kind))
+	}
+}
+
 func priority(kind detect.Kind) int {
 	switch kind {
 	case detect.Key:
@@ -70,6 +92,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		return nil, err
 	}
 	fields := exitcheck.ScanLiveFields(msg.text, msg.metadata.live)
+	passwords := passwordSpans(found)
 	all := make([]match, 0, len(hits)+len(found))
 	var handles []token.Span
 	if msg.source != "" {
@@ -96,8 +119,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 			return nil, classifyErr
 		}
 		if kind := fields.Kind(f.Start); kind != "" {
-			m.Type = detect.Kind(stricter(token.Type(m.Type), kind))
-			m.required = true
+			m.requireCredential(kind, passwords[window])
 		}
 		if m.denials != 0 {
 			denied[window] = true
