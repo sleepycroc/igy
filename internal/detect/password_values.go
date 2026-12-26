@@ -7,11 +7,11 @@ import (
 
 var (
 	comment = regexp.MustCompile(`(?:^|[ \t])#`)
-	prose   = regexp.MustCompile(`(?i)^(?:is|was|wrong|incorrect|invalid|required|expired|reset|change|changed|` +
+	prose   = regexp.MustCompile(`^(?:is|was|wrong|incorrect|invalid|required|expired|reset|change|changed|` +
 		`policy|manager|field|protected|strength|too|must|should|will|can|the|a|an|to|for|of|and|or|` +
-		`flag|option|value|if|when|documentation)[.,!?:;]?$`)
-	koreanProse = regexp.MustCompile(`^[0-9]*\p{Hangul}+$`)
-	koreanUnit  = regexp.MustCompile(`^[0-9]+[ \t]+(?:자|글자|자리|문자)`)
+		`flag|option|value|if|when|documentation|with|help|recovery|not|no|never|also|still|now|missing)$`)
+	predicate   = regexp.MustCompile(`^(?:case-sensitive[.]?$|[a-z]+[ \t]+[a-z]+\b)`)
+	koreanProse = regexp.MustCompile(`^(?:\p{Hangul}+|[0-9]+(?:[~-][0-9]+)?(?:자|글자|자리|문자))$`)
 )
 
 func unquotedPassword(raw string, context valueContext) string {
@@ -33,31 +33,31 @@ func unquotedPassword(raw string, context valueContext) string {
 		return scalarPassword(strings.TrimRight(beforeDelimiter(raw, ",}];\r\n"), " \t"))
 	case headerValue:
 		return beforeDelimiter(raw, " \t\r\n,;\"'")
-	case optionValue:
-		return optionPassword(raw)
-	case chatValue:
-		return chatPassword(raw)
+	case optionValue, attachedValue:
+		value := optionPassword(raw)
+		if context == optionValue && prose.MatchString(value) {
+			return ""
+		}
+		return value
+	case chatValue, koreanValue, predicateValue:
+		return chatPassword(raw, context)
 	}
 	return ""
 }
 
-// Quoting opts into a literal. In unquoted chat, skip Hangul words,
-// character counts and policy descriptions, but keep an explicit particle
-// or an instruction to use the preceding value.
-func chatPassword(raw string) string {
+// Korean chat depends only on the first word. In "password is ..." two
+// lowercase English words are a description, not a credential and a verb.
+func chatPassword(raw string, context valueContext) string {
 	word := beforeDelimiter(raw, " \t\r\n,}];\"'`")
 	value := ending.ReplaceAllString(word, "")
-	if placeholder.MatchString(word) || prose.MatchString(value) || koreanProse.MatchString(value) ||
-		koreanUnit.MatchString(raw) {
+	if placeholder.MatchString(word) || koreanProse.MatchString(value) {
 		return ""
 	}
-	next := beforeDelimiter(strings.TrimLeft(raw[len(word):], " \t"), " \t\r\n.,!?")
-	if value == word && koreanProse.MatchString(next) {
-		switch next {
-		case "로그인해", "로그인하세요", "써봐", "써", "쓰세요", "사용해", "사용하세요", "입력해", "입력하세요", "입니다", "이야", "야":
-		default:
-			return ""
-		}
+	if context != koreanValue && prose.MatchString(value) {
+		return ""
+	}
+	if context == predicateValue && predicate.MatchString(raw) {
+		return ""
 	}
 	return value
 }
@@ -98,9 +98,6 @@ scan:
 			}
 			depth--
 		}
-	}
-	if prose.MatchString(value) {
-		return ""
 	}
 	return value
 }

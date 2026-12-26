@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/sleepycroc/igy/internal/exitcheck"
 )
 
 // Evidence records why an attribution was made, never the surrounding text.
@@ -28,9 +30,10 @@ type KeyStatus struct {
 }
 
 var (
-	assignment = regexp.MustCompile(`^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=`)
-	secretName = regexp.MustCompile(`(?i)(^|_)(?:api_?key|key|token|secret)(?:_|$)`)
-	reference  = regexp.MustCompile(`\$\{\{[^\r\n]*?\}\}|\$\{[A-Za-z_]\w*[^}\r\n]*\}|\$[A-Za-z_]\w*|` +
+	assignment  = regexp.MustCompile(`^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=`)
+	secretName  = regexp.MustCompile(`(?i)(^|_)(?:api_?key|key|token|secret)(?:_|$)`)
+	keyTemplate = regexp.MustCompile(`(?i)^` + exitcheck.Template + `$`)
+	reference   = regexp.MustCompile(`\$\{\{[^\r\n]*?\}\}|\$\{[A-Za-z_]\w*[^}\r\n]*\}|\$[A-Za-z_]\w*|` +
 		`%[A-Za-z_]\w*%|<[\w.-]+>|⟦[^⟦⟧\r\n]+⟧`)
 )
 
@@ -103,6 +106,12 @@ func (s *scan) keys() {
 			s.environment(name, value, offset+m[1])
 		}
 		for _, m := range keyPattern.FindAllStringIndex(value, -1) {
+			key := value[m[0]:m[1]]
+			if keyTemplate.MatchString(key) {
+				if _, status := keyFormat(key); !status.ExpectedLength {
+					continue
+				}
+			}
 			base := offset + len(strings.TrimSuffix(line, "\r")) - len(value)
 			s.add(Key, span{base + m[0], base + m[1]}, specific)
 		}

@@ -11,6 +11,10 @@ import (
 
 func TestPasswordPositionAndReplay(t *testing.T) {
 	for _, tc := range []struct{ before, value, after string }{
+		{"mysql --password=", "Reset!", " -u user"},
+		{"mysql --password=", "change", " -u user"},
+		{"비번은 ", "Tiger#2024", " 기억해"},
+		{"비밀번호: ", "1357", " 알려주지 마"},
 		{"pw ", "chestnut", ""},
 		{"pw ", "a1", ""},
 		{"password is ", "chestnut", ""},
@@ -48,6 +52,8 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 
 func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	for _, text := range []string{
+		"password is not valid.", "password is case sensitive.", "pw help page",
+		"Use `mysql --password ghp_xxx` as an example.", "ghp_xxx",
 		"Use --password to authenticate.", "Use --password for login.", "This is --password documentation.",
 		"Try `mysql --password chestnut` here.", `mysql --password "${{ secrets.X }}"`,
 		"--password ${PASSWORD:-unset}", "--password ${PASSWORD:=other}", "--password ${PASSWORD-unset}",
@@ -57,7 +63,7 @@ func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	} {
 		t.Run(text, func(t *testing.T) {
 			f := setup(t)
-			for _, input := range []string{text, "Send to John tomorrow."} {
+			for _, input := range []string{text, "Send to John tomorrow. Do not log this."} {
 				got, err := f.e.Mask(t.Context(), "", engine.UserInput, input)
 				require.NoError(t, err)
 				require.Equal(t, input, got.Text)

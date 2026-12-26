@@ -1,0 +1,123 @@
+package detect_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sleepycroc/igy/internal/detect"
+)
+
+// Hook and proxy inputs from both #33 reviews, deduplicated across
+// versions and modes. Bars mark exactly the password bytes to protect.
+// The proxy separately owns exclusion of numeric JSON tokens.
+func TestPasswordReviewCorpus(t *testing.T) {
+	t.Parallel()
+	for _, marked := range []string{
+		`--password |q|`, `mysql --password |plumtree| app`, `--password |apricot|`,
+		`mysql --password=|Banana| --quiet`, `--password |apple,pie9|`, `--password |abc1,snow2|`,
+		`mysql --password=|Reset!| -u user`, `mysql --password="|Reset!|" -u user`,
+		`mysql --password=|change| -u user`, `mysql --password=|an|`,
+		`--password |Reset!|`, `--password |reset!|`, `--passwd |Wrong|`, `--pass |Never4get|`,
+		`--password |documentation.|`, `--password |reset.|`, `--password |wrong?|`,
+		`--db-password=|Wrong-Horse|`, `--password=|to|`, `--password "|to|"`, `--password=|not|`,
+		`--password |chestnut|`, `Authorization: Bearer |chestnut|`, `Authorization: Bearer |tree|`,
+		`Authorization: Bearer |abc.def.ghi123|`, `Authorization: Bearer |opaque|`,
+		`curl -H 'Authorization: Basic |YTpi==|'`, `Proxy-Authorization: Bearer |change|`,
+		`DB_PASSWORD: "|jelly bean|" # note`, `DB_PASSWORD: |Blue| # comment`,
+		`DB_PASSWORD: |Blue#2026|`, `DB_PASSWORD: |Blue#2026| # quoted?`, `DB_PASSWORD: |chestnut|`,
+		`DB_PASSWORD=|Purple,Star9|`, `DB_PASSWORD=|Evening;Rain7|`, `DB_PASSWORD=|long plain phrase|`,
+		`DB_PASSWORD=|Top]Span9|`, `DB_PASSWORD=|White}Star|`, `DB_PASSWORD=|Reset!|`, `PW=|abcd123|`,
+		`DB_PASSWORD=|abc| # comment`, `DB_PASSWORD=|River9| # comment`, `DB_PASSWORD=|Leaf7| # comment $NAME`,
+		`password = |request.form["password"]|`,
+		`Example: https://user:|pass|@example.org/`, `postgres://user:|S3cr3t!|@host/@abc`,
+		`postgres://user:|foo$val99|@host`, `postgres://user:|p%40ss%2Fword9|@db`,
+		`postgres://user:|juniper|@host`, `scheme://user:|chestnut|@host`,
+		`{"one":"postgres://a:|Saffron7|@db","two":"postgres://b:|Pebble4|@host"}`,
+		`{"one":"postgres://a:|Saffron7|@db/x","two":"postgres://b:|Pebble4|@host/y"}`,
+		`{"password":"|p@$w0rd|"}`, `{"password":"|a$bc92|"}`, `{"password":"|pa$sword7!|"}`,
+		`{"password":"|spark$le9|"}`, `{"password":"|ab\"cd|"}`, `{"password":"|a\u0062cd|"}`,
+		`{"password":"|42|"}`, `{"password": "|mango|"}`, `{"password": "|chestnut|"}`,
+		`{"password":"|Hazel7Q|","n":1}`, `{"password":"|Cedar9R|"}`, `{"n":11,"password":"|Spruce8M|"}`,
+		`{"password":"|Walnut3F|","ready":true}`, `{"password":"|a,b|","n":1.5e3}`,
+		`{"n":2E-03,"password":"|Birch3S|","id":4111111111111111,"other":-0}`,
+		`{"password":"|p@$w0rd|","n":1}`, `{"password":"|Cedar9R|","n":2}`,
+		`{"password":"|[42]|","n":2}`, `{"n":1,"password":"|fake\u0041Breeze|"}`,
+		`{"n":1,"password":"|foo$val99|"}`, `{"password":"|1357|","n":1}`, `{"password":"|1234|","n":42}`,
+		`Authorization: Bearer |rose@example.org|`,
+		`비번은 |walnut|`, `비밀번호: |spruce|`, `pw |fern|`, `pw |a1|`, `pw |Kiwi123|`,
+		`비번은 "|two words|"`, `비밀번호: "|Red Bird 7|"`, `비밀번호: "|lower case|"`,
+		`pw |walnut|`, `pw "|walnut|"`, `비밀번호: "|봄바람|"`, `비밀번호: |abc1|`,
+		`비번은 |Tiger#2024|야`, `비밀번호: |Maple9!|`, `비밀번호: "|Maple9!|"`,
+		`비번은 |chestnut|`, `비밀번호: |chestnut|`, `pw |chestnut|`,
+		`비번은 |Tiger#2024| 기억해`, `비밀번호: |1357| 알려주지 마`, `비밀번호: |Tiger#2024| 잊지 마세요`,
+		`비번은 |Reset!| 써줘`, `비번은 |reset| 로 로그인해`, `비밀번호는 |Wrong-Horse| 입니다`,
+		`비번은 |1357|로 로그인해`, `비번은 |1234| 글자 이상`, `pw: |1234| 자리 이상`,
+		`비번은 |8| 글자 이상`, `비번은 |8비밀| 기억해`, `패스워드는 |Never4get|입니다.`,
+		`pw |Reset!|`, `pw |Wrong-Horse|`, `pw |Never4get|`, `pw "|wrong|"`,
+		`The password is |Never4get| for now.`, `My password is |Wrong-Horse| today.`,
+		`The password is |Reset!| for login.`, `The password is "|not|" today.`, `password is |chestnut|.`,
+		`--password x`, "--password x\nAuthorization: Bearer x\n{\"password\":\"x\"}\nDB_PASSWORD: x\nDB_PASSWORD=x\nscheme://user:x@host\n비번은 x\n비밀번호: x\npw x",
+		`if password == "":`, `--password ${{ secrets.X }}`, `--password "${{ secrets.X }}"`,
+		"`--password` sets a value", `Use --password to authenticate.`, `Example: --password <your-password>`,
+		`password: ${ENV}`, `https://host/path:a@b`, `user:pass@ in prose`, `sk-...xxx`,
+		`--password ${DB_PASSWORD}`, `--password $PASSWORD`, `--password xxx`, `--password ****`,
+		`--password changeme`, `password: must be 8+ chars`, `[[pw: hunter2]]`, `--password "${DB_PASSWORD}"`,
+		`DB_PASSWORD: ${DB_PASSWORD}`, `--password <your-password>`, `password: ${DB_PASSWORD}`,
+		`--password ${PASSWORD:-unset}`, `mysql --password "${{ secrets.X }}"`, `This is --password documentation.`,
+		`ab"cd`, `abcd`, `request.form`, `${{ secrets.X }}`, `x`, `for`, `with`, `recovery`, `8~16자`, `missing`, `help`,
+		"# Example\nUse --password for login.", `Use --password with caution.`, `hunter2`,
+		`비밀번호는 다음 화면에서 바꿔요`, `비밀번호를 잊어버렸어요`, `비밀번호는 8자 이상이어야 해요`,
+		`비번은 바나나사과`, `비밀번호: 봄바람`, `pw 변경 방법`, `비밀번호는 8~16자 사이로 설정하세요`,
+		`비밀번호는 8자 이상, 숫자 포함입니다.`, `비밀번호는 8글자`, `비번은 8자`,
+		`password is wrong`, `password reset link`, `password is not valid.`, `Do not log this.`,
+		`password is case sensitive.`, `upper case letters`, `pw recovery instructions`, `pw reset link`,
+		`pw help page`, `password is too short`, `password is missing`, `password is case-sensitive`,
+		`The password is not valid here.`, `This password is no longer valid.`, `password is never`,
+		`Your password is also required.`, `password is still`, `password is now`, `password is invalid`,
+		`The password is incorrect.`, `password is expired`, `password is too`, `password is required`,
+		`The password is entirely optional.`, `The password is already set.`, `Send to John tomorrow.`,
+		`DB_PASSWORD=****`, `pw changeme`, `pw <your-password>`, `DB_PASSWORD=$PASSWORD`, `pw ${DB_PASSWORD}`, `pw x`,
+		`{"password":42}`, `{"password":4111111111111111,"n":1700000000123}`,
+		`{"password":"<your-password>","n":1}`, `{"n":1,"password":"${DB_PASSWORD}"}`,
+		`{"password":"ghp_xxx","n":1}`, `Example: --password ghp_xxx`, `--password ghp_xxx`,
+		"Use `mysql --password ghp_xxx` as an example.", `mysql --password ghp_xxx`, `ghp_xxx`,
+	} {
+		text := strings.ReplaceAll(marked, "|", "")
+		t.Run(text, func(t *testing.T) {
+			var want, got [][2]int
+			pos := 0
+			for i, part := range strings.Split(marked, "|") {
+				if i%2 == 1 {
+					want = append(want, [2]int{pos, pos + len(part)})
+					checkBarePassword(t, part)
+				}
+				pos += len(part)
+			}
+			for _, f := range detect.Candidates(text, detect.Options{}) {
+				switch f.Type {
+				case detect.Password:
+					got = append(got, [2]int{f.Start, f.End})
+				case detect.Email, detect.Card:
+					require.Contains(t, []string{"rose@example.org", "4111111111111111"}, text[f.Start:f.End])
+				case detect.Key, detect.Phone, detect.RRN, detect.Name:
+					t.Fatalf("unexpected %s at %d:%d", f.Type, f.Start, f.End)
+				}
+			}
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+func checkBarePassword(t *testing.T, value string) {
+	t.Helper()
+	for _, f := range detect.Candidates(value, detect.Options{}) {
+		require.Equal(t, detect.Email, f.Type, value)
+		require.Equal(t, "rose@example.org", value)
+	}
+	opts := detect.Options{Registered: []detect.Registered{{Type: detect.Password, Normalized: value}}}
+	require.Equal(t, []detect.Finding{{
+		Type: detect.Password, End: len(value), Registered: true,
+	}}, detect.Detect(value, opts), value)
+}

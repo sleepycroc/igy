@@ -16,13 +16,14 @@ var (
 		`mypassword|yourpassword|\.{3,}|•+)$`)
 	// Keep marker boundaries separate from values. Only object members and
 	// YAML lines qualify as fields; a colon in ordinary prose is not enough.
-	option = regexp.MustCompile(`(?i)\x60[^\x60\r\n]*\x60|(?:^|[\s"'(;|])(?:(--[\w-]*` + exitcheck.LongOption +
+	option = regexp.MustCompile(`(?i)(\x60[^\x60\r\n]*\x60|\b(?:this|that|it) is --[\w-]+ (?:documentation|usage)\.)|` +
+		`(?:^|[\s"'(;|])(?:(--[\w-]*` + exitcheck.LongOption +
 		`(?:=|[ \t]+))|(?:proxy-)?authorization:[ \t]*(?:bearer|basic)[ \t]+)`)
 	member = regexp.MustCompile(`(?im)(?:^[ \t]*(?:-[ \t]+)?|[{,]\s*)["']?(` + fieldName + `)["']?[ \t]*:`)
-	chat   = regexp.MustCompile(`(?i)(?:^|[\s("'])(?:(?:비번|비밀번호|패스워드)(?:은|는|:)|` +
-		`pw(?:[ \t]+|:)|password[ \t]+is[ \t]+)`)
+	chat   = regexp.MustCompile(`(?i)(?:^|[\s("'])(?:((?:비번|비밀번호|패스워드)(?:은|는|:))|` +
+		`pw(?:[ \t]+|:)|(password[ \t]+is[ \t]+))`)
 	quoted   = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')`)
-	ending   = regexp.MustCompile(`(?:입니다|이야|야|으로|로)?[.,!?)]?$`)
+	ending   = regexp.MustCompile(`(?:입니다|이야|야|으로|로)[.,!?)]?$|[.,?)]$`)
 	nonValue = regexp.MustCompile(`^(?:\$\{|--|\\\r?\n)`)
 	urlSlot  = regexp.MustCompile(`[a-zA-Z][\w+.-]*` + exitcheck.UserinfoSlot)
 )
@@ -32,10 +33,13 @@ type valueContext int
 const (
 	assignmentValue valueContext = iota
 	optionValue
+	attachedValue
 	headerValue
 	yamlValue
 	memberValue
 	chatValue
+	koreanValue
+	predicateValue
 )
 
 // IsPasswordMember reports whether a JSON member prefix (quoted name
@@ -45,16 +49,37 @@ func IsPasswordMember(prefix string) bool {
 }
 
 func (s *scan) passwords() {
+	s.passwordOptions()
+	s.passwordMembers()
+	for _, m := range chat.FindAllStringSubmatchIndex(s.text, -1) {
+		context := chatValue
+		switch {
+		case m[2] >= 0:
+			context = koreanValue
+		case m[4] >= 0:
+			context = predicateValue
+		}
+		s.passwordValue(s.text[m[1]:], m[1], context)
+	}
+}
+
+func (s *scan) passwordOptions() {
 	for _, m := range option.FindAllStringSubmatchIndex(s.text, -1) {
-		if s.text[m[0]] == '`' {
+		if m[2] >= 0 {
 			continue
 		}
 		context := headerValue
-		if m[2] >= 0 {
+		switch {
+		case s.text[m[1]-1] == '=':
+			context = attachedValue
+		case m[4] >= 0:
 			context = optionValue
 		}
 		s.passwordValue(s.text[m[1]:], m[1], context)
 	}
+}
+
+func (s *scan) passwordMembers() {
 	for _, m := range member.FindAllStringSubmatchIndex(s.text, -1) {
 		// A bare "pw:" is chat; quoted and object keys are structured.
 		if strings.EqualFold(s.text[m[2]:m[3]], "pw") && strings.TrimSpace(s.text[m[0]:m[2]]) == "" {
@@ -73,9 +98,6 @@ func (s *scan) passwords() {
 		}
 		s.passwordValue(s.text[start:], start, context)
 	}
-	for _, m := range chat.FindAllStringIndex(s.text, -1) {
-		s.passwordValue(s.text[m[1]:], m[1], chatValue)
-	}
 }
 
 func (s *scan) passwordValue(raw string, offset int, context valueContext) {
@@ -92,7 +114,8 @@ func (s *scan) passwordValue(raw string, offset int, context valueContext) {
 	} else {
 		value = unquotedPassword(value, context)
 	}
-	if (context == optionValue || context == assignmentValue) && templateValue(strings.TrimSpace(value), quote, false) {
+	shell := context == optionValue || context == attachedValue || context == assignmentValue
+	if shell && templateValue(strings.TrimSpace(value), quote, false) {
 		return
 	}
 	s.addPassword(value, start)
