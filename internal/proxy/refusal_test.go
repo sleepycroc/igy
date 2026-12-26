@@ -78,14 +78,19 @@ func TestRefusedRequestLeavesVaultUnchanged(t *testing.T) {
 				f := setup(t)
 				_, err := f.v.GetOrCreate(t.Context(), vault.Entry{Type: token.CARD, Value: "4111 1111 1111 1111"})
 				require.NoError(t, err)
-				const content = "mail fresh@example.invalid"
-				before := vaultState(t, f.cfg.Paths.VaultDB)
-				f.refused(exchange{mode: mode, path: path, body: withControl(t, userMessages(t, content))})
-				require.Equal(t, before, vaultState(t, f.cfg.Paths.VaultDB))
-				sent, _ := f.post(exchange{mode: mode, path: path, body: userMessages(t, content), reply: `{}`})
-				got := userContents(t, sent)[0]
-				require.NotContains(t, got, "fresh@example.invalid")
-				require.Contains(t, got, "⟦EMAIL:")
+				for _, tc := range []struct{ content, value, prefix string }{
+					{"mail fresh@example.invalid", "fresh@example.invalid", "⟦EMAIL:"},
+					{"--password opaque42", "opaque42", "⟦PW:"},
+				} {
+					body := userMessages(t, tc.content)
+					before := vaultState(t, f.cfg.Paths.VaultDB)
+					f.refused(exchange{mode: mode, path: path, body: withControl(t, body)})
+					require.Equal(t, before, vaultState(t, f.cfg.Paths.VaultDB))
+					sent, _ := f.post(exchange{mode: mode, path: path, body: body, reply: `{}`})
+					got := userContents(t, sent)[0]
+					require.NotContains(t, got, tc.value)
+					require.Contains(t, got, tc.prefix)
+				}
 			})
 		}
 	}
@@ -119,6 +124,7 @@ func TestUnsavedNumbersNeverDetected(t *testing.T) {
 					`[4111111111111111,"new@example.invalid"]`,
 					`["absent,word",4111111111111111,"new@example.invalid"]`,
 					`{"at":1700000000000,"to":"new@example.invalid"}`,
+					`{"password":4111111111111111,"to":"new@example.invalid"}`,
 				} {
 					sent, _ := f.post(exchange{mode: mode, path: path, body: userMessages(t, content), reply: `{}`})
 					got := userContents(t, sent)[0]

@@ -49,6 +49,11 @@ func (s *scan) passwords() {
 		start := m[1]
 		if m[2] > 0 && s.text[m[2]-1] == '"' {
 			start = len(s.text) - len(strings.TrimLeft(s.text[start:], " \t\r\n"))
+			// JSON numbers, literals and containers aren't password strings,
+			// even when this document is embedded in a line of prose.
+			if start == len(s.text) || s.text[start] != '"' {
+				continue
+			}
 		}
 		s.passwordValue(s.text[start:], start, memberValue)
 	}
