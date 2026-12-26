@@ -15,12 +15,22 @@ import (
 func TestOriginalOwnershipAcrossRecords(t *testing.T) {
 	const option = "client --password Raven73"
 	const assignment = "API_KEY=Raven73"
-	for _, records := range [][]string{
-		{option, assignment},
-		{assignment, option},
-		{option + "\n" + assignment},
-		{"Authorization: Bearer Raven73", assignment},
+	for _, tc := range []struct {
+		key     string
+		records []string
+	}{
+		{"Raven73", []string{option, assignment}},
+		{"Raven73", []string{assignment, option}},
+		{"Raven73", []string{option + "\n" + assignment}},
+		{"Raven73", []string{"Authorization: Bearer Raven73", assignment}},
+		{"Siskin726", []string{`{"msg":"--password \"Siskin726\""}`, "API_KEY=Siskin726"}},
+		{"Siskin726", []string{`{"msg":"--password \"Siskin726\"","password":"API_KEY=Siskin726"}`}},
+		{"Siskin726", []string{`{"msg":"--password \"Siskin726\"","password":"API_KEY=Siskin726","n":9}`}},
+		{"Siskin726", []string{`{"msg":"--password \"$PASSWORD\""}`, "API_KEY=Siskin726"}},
+		{"", []string{`{"msg":"--password \"$PASSWORD\""}`, `{"msg":"--password \"xxx\""}`}},
+		{"", []string{`{"msg":"--password \"changeme\""}`, `{"msg":"--password \"${DB_PASSWORD}\""}`}},
 	} {
+		records := tc.records
 		t.Run(strings.Join(records, "/"), func(t *testing.T) {
 			o, v := fixture(t)
 			o.Offline = true
@@ -38,9 +48,14 @@ func TestOriginalOwnershipAcrossRecords(t *testing.T) {
 			require.Empty(t, r.Unscrubbed)
 			list, err := v.List(t.Context())
 			require.NoError(t, err)
+			if tc.key == "" {
+				require.Empty(t, list)
+				require.Equal(t, raw, string(data(t, path)))
+				return
+			}
 			require.Len(t, list, 1)
 			require.Equal(t, token.KEY, list[0].Type)
-			require.Equal(t, strings.ReplaceAll(raw, "Raven73", list[0].Token), string(data(t, path)))
+			require.Equal(t, strings.ReplaceAll(raw, tc.key, list[0].Token), string(data(t, path)))
 		})
 	}
 }

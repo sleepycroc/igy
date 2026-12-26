@@ -13,6 +13,11 @@ func TestPasswordContext(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ before, value, after string }{
 		{"client --password ", "hunter2", " --verbose"},
+		{`{"msg":"--password \"`, `two words`, `\" -h host"}`},
+		{`{"msg":"--password=\"`, `A\\B77`, `\""}`},
+		{`{"msg":"{\"cmd\":\"--password \\\"`, `Oak72`, `\\\"\"}"}`},
+		{`pw \"`, `Oak73`, `\"`},
+		{`Authorization: Bearer \"`, `Oak74`, `\"`},
 		{"--password=", "q", ""},
 		{"--passwd '", "two words", "'"},
 		{"--pass ", "opaque", "; echo ok"},
@@ -75,6 +80,12 @@ func TestPasswordExclusions(t *testing.T) {
 	for _, text := range []string{
 		"--password-file path", "--password-stdin input", "--passwordless mode",
 		"--password --verbose", "-p 5432", "--password", "--password=''", "PASSWORD=",
+		`--password \`, `--password \\`, `--password \"\"`, `--password \"\\\\\"`,
+		`--password "\\\""`, `pw \"xxx\"`, `--password \"${DB_PASSWORD}\"`,
+		`{"password":"\u005c"}`, `{"password":"\n\t"}`, `{"password":"\u0022"}`,
+		`env API_KEY=\\`, `--password \"\u005c\"`, `--password \"\u0078xx\"`,
+		`--password \"x\"`, `--password \"changeme\"`, `--password \"$PASSWORD\"`,
+		`{"msg":"{\"cmd\":\"--password \\\"xxx\\\"\"}"}`,
 		"--password -v", "--password # no value", "password:\nnext: unrelated",
 		"db://app:abc@/missing-host", "password: {}", "password: []",
 		`{"password":true}`, `{"password":false}`, `{"password":null}`,
