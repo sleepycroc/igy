@@ -118,6 +118,20 @@ func (e *Engine) With(v *vault.Vault) *Engine {
 	return &scoped
 }
 
+// Originals borrows the same stage but leaves contextual discoveries for
+// a later pass. pending lets a caller reuse the original rendering when
+// there was no contextual work anywhere in the unit.
+func (e *Engine) Originals(pending func()) *Engine {
+	scoped := *e
+	scoped.contextual = func(text string, opts detect.Options) []detect.Finding {
+		if len(e.contextual(text, opts)) > 0 {
+			pending()
+		}
+		return nil
+	}
+	return &scoped
+}
+
 // WithDetector returns an engine that finds values with d instead of
 // detect.Candidates, so a test can observe every text a detector sees.
 func (e *Engine) WithDetector(d func(string, detect.Options) []detect.Finding) *Engine {

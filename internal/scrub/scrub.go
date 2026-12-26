@@ -71,13 +71,14 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 			histories = []string{selector}
 		}
 	}
-	// Resolve the entire selection before publishing any rewrite. Both
+	// Resolve the entire selection before publishing any rewrite. All
 	// passes use the same files, size limits and database selectors.
 	err = o.Engine.Prepare(ctx, func(discover func(string) error) error {
 		scan := o
 		scan.reserve = discover
-		var scanErr error
-		r, scanErr = scan.walk(ctx, sessions, histories)
+		found, scanErr := scan.walk(ctx, sessions, histories)
+		r.Deferred = found.Deferred
+		r.Unscrubbed = append(r.Unscrubbed, found.Unscrubbed...)
 		return scanErr
 	})
 	if err != nil {

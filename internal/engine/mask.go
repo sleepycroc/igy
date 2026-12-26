@@ -46,17 +46,13 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	if source != UserInput && source != ToolOutput && source != ModelBound {
 		return nil, ErrSource
 	}
-	err := e.prepare(ctx, func(scan *Engine) error {
-		// Reserve original matches across operands before any context can
-		// claim their spelling. Both passes share one staged commit.
-		if len(texts) > 1 {
-			original := *scan
-			original.contextual = nil
-			if err := original.discoverBatch(ctx, texts); err != nil {
+	err := e.Prepare(ctx, func(discover func(string) error) error {
+		for _, text := range texts {
+			if err := discover(text); err != nil {
 				return err
 			}
 		}
-		return scan.discoverBatch(ctx, texts)
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -71,31 +67,24 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	return results, nil
 }
 
-func (e *Engine) discoverBatch(ctx context.Context, texts []string) error {
-	for _, text := range texts {
-		if _, err := e.MaskOutside(ctx, "", ModelBound, text, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Prepare commits discoveries before the normal saved-value matcher runs.
-// A file can stream its first pass without retaining the entire transcript.
-// No user timestamps or session notices are claimed during discovery.
+// Prepare visits the entire unit for original registrations before adding
+// context. The visitor must be replayable; files can stream each pass
+// without retaining the transcript. Both passes commit together.
 func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) error {
-	return e.prepare(ctx, func(scan *Engine) error {
+	discover := func(scan *Engine) error {
 		return visit(func(text string) error {
 			_, err := scan.MaskOutside(ctx, "", ModelBound, text, nil)
 			return err
 		})
-	})
-}
-
-func (e *Engine) prepare(ctx context.Context, discover func(*Engine) error) error {
+	}
 	for range 3 {
 		v := e.v.Staged()
-		err := discover(e.With(v))
+		scan := e.With(v)
+		pending := false
+		err := discover(scan.Originals(func() { pending = true }))
+		if err == nil && pending {
+			err = discover(scan)
+		}
 		if err != nil {
 			return err
 		}

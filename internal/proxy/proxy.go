@@ -64,6 +64,7 @@ type exchange struct {
 	engine      *engine.Engine
 	saved       *matcher
 	numbers     *numberIndex
+	deferMember func()
 	path        string
 	session     engine.Session
 	visible     []string
@@ -148,23 +149,35 @@ func (x *exchange) staged(ctx context.Context, r *http.Request) ([]byte, error) 
 
 const maskAttempts = 3
 
-// Discovery already produces a complete, private rendering. Revisit the
-// original bytes only when it added a registration that could change an
-// earlier field. Notices and touches alone cannot change any match.
+// Run the same request walker for every pass, including decoded strings
+// and tool arguments. An original in the last message owns its spelling
+// even in the first. Each rendering has fresh matchers and notice order.
 func (x *exchange) maskRequest(ctx context.Context, v *vault.Vault, header http.Header, data []byte) (
 	*exchange, []byte, error,
 ) {
-	scan := &exchange{handler: x.handler, vault: v, engine: x.handler.engine.With(v), path: x.path}
-	masked, err := scan.request(ctx, header, data)
-	if err != nil || v.StagedRevision() == 0 {
-		return scan, masked, err
+	scan := x.handler.engine.With(v)
+	pending := false
+	deferContext := func() { pending = true }
+	first := &exchange{
+		handler: x.handler, vault: v, engine: scan.Originals(deferContext), path: x.path, deferMember: deferContext,
 	}
-	v.ResetStagedNotices()
-	// The first escaped field may have built its matcher before discovery
-	// found an original. Rebuild it from the completed stage on demand.
-	render := &exchange{handler: x.handler, vault: v, engine: scan.engine, path: x.path}
-	masked, err = render.request(ctx, header, data)
-	return render, masked, err
+	masked, err := first.request(ctx, header, data)
+	if err != nil || !pending && v.StagedRevision() == 0 {
+		return first, masked, err
+	}
+	render := func() (*exchange, []byte, error) {
+		v.ResetStagedNotices()
+		next := &exchange{handler: x.handler, vault: v, engine: scan, path: x.path}
+		body, renderErr := next.request(ctx, header, data)
+		return next, body, renderErr
+	}
+	revision := v.StagedRevision()
+	next, masked, err := render()
+	if err != nil || !pending || v.StagedRevision() == revision {
+		return next, masked, err
+	}
+	// Context added a registration that may affect an earlier field.
+	return render()
 }
 
 func (x *exchange) known() bool {

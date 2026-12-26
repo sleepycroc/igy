@@ -68,7 +68,8 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 // itself, or become visible only after unescaping. Walk the original object
 // so rewriting a member name cannot silently collapse it onto another key.
 type textMask struct {
-	scan func(string) (string, error)
+	deferMember func()
+	scan        func(string) (string, error)
 	// detects reports, without side effects, whether masking would change
 	// any of the texts.
 	detects func([]string) (bool, error)

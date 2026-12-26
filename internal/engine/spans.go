@@ -83,10 +83,15 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	original := len(found)
 	var handles []token.Span
 	if msg.source != "" {
-		found = e.addContext(msg, found)
 		handles = slices.DeleteFunc(token.Scan(msg.text), func(span token.Span) bool {
 			return span.Err != nil || !msg.metadata.live(span.Token)
 		})
+		msg.detect = e.contextual
+		extra := msg.discover(msg.opts)
+		extra = slices.DeleteFunc(extra, func(f detect.Finding) bool {
+			return overlapsHandle(handles, f)
+		})
+		found = detect.AddContext(msg.text, found, extra)
 	}
 	fields := exitcheck.ScanLiveFields(msg.text, msg.metadata.live)
 	all := make([]match, 0, len(hits)+len(found))
@@ -123,12 +128,13 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 	return merge(all), nil
 }
 
-func (e *Engine) addContext(msg message, original []detect.Finding) []detect.Finding {
-	if e.contextual == nil {
-		return original
-	}
-	msg.detect = e.contextual
-	return detect.AddContext(msg.text, original, msg.discover(msg.opts))
+// A rewritten document can already contain the result of an inner scan.
+// Never save that result inside a new contextual credential.
+func overlapsHandle(handles []token.Span, f detect.Finding) bool {
+	i, _ := slices.BinarySearchFunc(handles, f.Start+1, func(h token.Span, start int) int {
+		return cmp.Compare(h.End, start)
+	})
+	return i < len(handles) && handles[i].Start < f.End
 }
 
 // Candidates are in discovery order, not source order. Only live vault
