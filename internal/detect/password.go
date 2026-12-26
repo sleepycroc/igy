@@ -11,16 +11,10 @@ const fieldName = `(?:\w+_)?` + exitcheck.PasswordPart
 
 var (
 	passwordName = regexp.MustCompile(`(?i)^` + fieldName + `(?:_\w+)?$`)
-	// Skip inline code examples in prose, not standalone backticked commands.
-	option = regexp.MustCompile(`(?i)(\S[ \t]+\x60[^\x60\r\n]*\x60)|` +
-		`(?:^|[\s"'\x60(;|])(?:(--[\w-]*` + exitcheck.LongOption +
-		`(?:=|[ \t]+))|(?:proxy-)?authorization:[ \t]*(?:bearer|basic)[ \t]+)`)
-	member = regexp.MustCompile(`(?im)(?:^[ \t]*(?:-[ \t]+)?|[{,]\s*)["']?(` + fieldName + `)["']?[ \t]*:`)
-	chat   = regexp.MustCompile(`(?i)(?:^|[\s("'])(?:((?:비번|비밀번호|패스워드)(?:은|는|:))|` +
-		`pw(?:[ \t]+|:)|password[ \t]+is[ \t]+)`)
-	quoted   = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')`)
-	nonValue = regexp.MustCompile(`^(?:\$\{|\\\r?\n)`)
-	urlSlot  = regexp.MustCompile(`[a-zA-Z][\w+.-]*` + exitcheck.UserinfoSlot)
+	member       = regexp.MustCompile(`(?im)(?:^[ \t]*(?:-[ \t]+)?|[{,]\s*)["']?(` + fieldName + `)["']?[ \t]*:`)
+	quoted       = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')`)
+	nonValue     = regexp.MustCompile(`^(?:\$\{|\\\r?\n)`)
+	urlSlot      = regexp.MustCompile(`[a-zA-Z][\w+.-]*` + exitcheck.UserinfoSlot)
 )
 
 type valueContext int
@@ -28,11 +22,12 @@ type valueContext int
 const (
 	assignmentValue valueContext = iota
 	optionValue
-	attachedValue
+	commandValue
 	headerValue
 	yamlValue
 	memberValue
 	chatValue
+	englishValue
 	koreanValue
 	urlValue
 )
@@ -44,30 +39,12 @@ func IsPasswordMember(prefix string) bool {
 }
 
 func (s *scan) passwords() {
-	s.passwordOptions()
 	s.passwordMembers()
-	for _, m := range chat.FindAllStringSubmatchIndex(s.text, -1) {
-		context := chatValue
-		if m[2] >= 0 {
-			context = koreanValue
-		}
-		s.passwordValue(s.text[m[1]:], m[1], passwordSite{syntax: context})
-	}
-}
-
-func (s *scan) passwordOptions() {
-	for _, m := range option.FindAllStringSubmatchIndex(s.text, -1) {
-		if m[2] >= 0 {
-			continue
-		}
-		site := passwordSite{syntax: headerValue}
-		switch {
-		case s.text[m[1]-1] == '=':
-			site.syntax = attachedValue
-		case m[4] >= 0:
-			site = passwordSite{syntax: optionValue, beforeOption: s.text[:m[4]]}
-		}
-		s.passwordValue(s.text[m[1]:], m[1], site)
+	offset := 0
+	for line := range strings.SplitSeq(s.text, "\n") {
+		// Keep the line break so a shell continuation is not a literal password.
+		s.passwordLine(s.text[offset:min(offset+len(line)+1, len(s.text))], offset)
+		offset += len(line) + 1
 	}
 }
 
@@ -93,9 +70,9 @@ func (s *scan) passwordMembers() {
 }
 
 type passwordSite struct {
-	beforeOption string
-	syntax       valueContext
-	quote        byte
+	syntax  valueContext
+	quote   byte
+	example bool
 }
 
 func (s *scan) passwordValue(raw string, offset int, site passwordSite) {
@@ -111,7 +88,7 @@ func (s *scan) passwordValue(raw string, offset int, site passwordSite) {
 	} else {
 		value = unquotedPassword(value, site.syntax)
 	}
-	if eligible := site.eligiblePassword(value, s.text[start+len(value):]); eligible != "" {
+	if eligible := site.eligiblePassword(value, raw[start-offset+len(value):]); eligible != "" {
 		s.add(Password, span{start, start + len(eligible)}, generic)
 	}
 }

@@ -11,6 +11,12 @@ import (
 
 func TestPasswordPositionAndReplay(t *testing.T) {
 	for _, tc := range []struct{ before, value, after string }{
+		{"mysql -u a --password ", "orchard", " mydb"},
+		{"I ran `mysql --password=", "Plum9", " -u root` and got an error."},
+		{"Run `psql --password ", "Quartz7", " db` now."},
+		{"Then try --password ", "Quartz7", " again."},
+		{"Try `mysql --password ", "chestnut", "` here."},
+		{"I ran `curl -H \"Authorization: Bearer ", "Lime9", "\" https://localhost` and got a 403."},
 		{"client --password ", "recovery", " --user admin"},
 		{"mysql --password ", "never", " -u admin"},
 		{"mysql --password ", "help", " -u admin"},
@@ -64,6 +70,11 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 
 func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	for _, text := range []string{
+		"`mysql --password chestnut` is an example command.", "For example: mysql --password hunter2",
+		"e.g. --password=hunter2", "The password is stored in the vault.", "The password is hashed before saving.",
+		"Your password is missing.", "--password takes a single argument.", "--password expects a string.",
+		"Use `mysql --password chestnut` as an example.", "The password is sent over HTTPS.",
+		"Your password is 8 characters long.", "--password specifies the password for authentication.",
 		"비밀번호는 8 글자 이상이어야 합니다.", "비밀번호: 8자리", "pw 1234 자리 이상",
 		"password is wrong!", "Your password is INVALID.", "The password is incorrect!", "The password is required!",
 		"See the --password documentation.", "This is the --password documentation.",
@@ -71,7 +82,7 @@ func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 		"password is not valid.", "password is case sensitive.", "pw help page",
 		"Use `mysql --password ghp_xxx` as an example.", "ghp_xxx",
 		"Use --password to authenticate.", "Use --password for login.", "This is --password documentation.",
-		"Try `mysql --password chestnut` here.", `mysql --password "${{ secrets.X }}"`,
+		`mysql --password "${{ secrets.X }}"`,
 		"--password ${PASSWORD:-unset}", "--password ${PASSWORD:=other}", "--password ${PASSWORD-unset}",
 		`{"password":"${{ secrets.X }}"}`, `password: "${{ secrets.X }}"`, `PW="${{ secrets.X }}"`,
 		`pw "${{ secrets.X }}"`, `postgres://app:${{ secrets.X }}@db`, `Authorization: Bearer "${{ secrets.X }}"`,

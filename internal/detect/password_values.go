@@ -26,9 +26,9 @@ func unquotedPassword(raw string, context valueContext) string {
 		return scalarPassword(strings.TrimRight(beforeDelimiter(raw, ",}];\r\n"), " \t"))
 	case headerValue:
 		return beforeDelimiter(raw, " \t\r\n,;\"'")
-	case optionValue, attachedValue:
+	case optionValue, commandValue:
 		return optionPassword(raw)
-	case chatValue, koreanValue:
+	case chatValue, koreanValue, englishValue:
 		return beforeDelimiter(raw, " \t\r\n,}];\"'`")
 	case urlValue:
 		return raw
