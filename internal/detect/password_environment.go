@@ -11,6 +11,9 @@ var (
 	passwordName   = regexp.MustCompile(`(?i)^` + fieldName + `(?:_\w+)?$`)
 	passwordSuffix = regexp.MustCompile(`(?i)` + exitcheck.PasswordPart + `$`)
 	binding        = regexp.MustCompile(`(?:^|[ \t\x60])(?:#|(?:--env=|-e=?)?(["']?)([A-Za-z_]\w*)[ \t]*=)`)
+	// Serialized log strings escape the surrounding quotes once. Do not
+	// consume the escaped newline, next binding or enclosing JSON syntax.
+	logLiteral = regexp.MustCompile(`^\\"(?:\\\\\\.|\\\\|\\[^"\\]|[^"\\\r\n])*\\"`)
 )
 
 func passwordVariable(name string) bool {
@@ -42,18 +45,29 @@ func (s *scan) passwordAssignments(line string, offset int) {
 		if !passwordVariable(name) {
 			continue
 		}
-		raw := line[m[1]:]
+		start := m[1]
+		raw := line[start:]
 		site := passwordSite{syntax: assignmentValue}
-		if quoteAt < m[1] {
+		switch {
+		case quoteAt < start:
 			if literal == "" {
 				continue
 			}
 			site.quote = literal[0]
-			raw = line[m[1] : quotedEnd-1]
-		} else if literal == "" {
+			raw = line[start : quotedEnd-1]
+		case strings.HasPrefix(raw, `\"`):
+			logValue := logLiteral.FindString(raw)
+			if logValue == "" {
+				continue
+			}
+			site.quote = '"'
+			quotedEnd = start + len(logValue)
+			start += 2
+			raw = line[start : quotedEnd-2]
+		case literal == "":
 			raw = assignmentText(line, m)
 		}
-		s.passwordValue(raw, offset+m[1], site)
+		s.passwordValue(raw, offset+start, site)
 	}
 }
 

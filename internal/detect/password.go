@@ -79,7 +79,7 @@ func (s *scan) passwordValue(raw string, offset int, site passwordSite) {
 	start := offset + len(raw) - len(value)
 	switch {
 	case site.quote != 0:
-		// The shell quoted the complete NAME=value argument.
+		// The assignment scanner already isolated the quoted content.
 		value, start = raw, offset
 	case site.syntax != urlValue && (strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`)):
 		literal := quoted.FindString(value)

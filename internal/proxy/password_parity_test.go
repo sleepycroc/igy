@@ -18,6 +18,43 @@ func pwNotices(handles ...string) string {
 	return strings.Join(lines, "")
 }
 
+// Groups 68 and 69 have the same log rows in both modes. Each INFO row
+// discovers a password before the existing key, then each DEBUG row adds
+// just a password. Keep all later IDs tied to that discovery order.
+func inlinePasswordWire(t *testing.T, row int, want string) string {
+	t.Helper()
+	switch {
+	case row >= 108 && row < 120:
+		id := 96 + 2*(row-108)
+		value := fmt.Sprintf("firstFake%dzz", row+100)
+		pw := fmt.Sprintf("⟦PW:#%d⟧", id)
+		require.Contains(t, want, value)
+		masked, info, ok := strings.Cut(pwNotices(pw), `\n[igy] token info:`)
+		require.True(t, ok)
+		return strings.NewReplacer(
+			value, pw,
+			fmt.Sprintf("⟦KEY:unknown_#%d⟧", row-12), fmt.Sprintf("⟦KEY:unknown_#%d⟧", id+1),
+			`\n[igy] masked:`, masked+`\n[igy] masked:`,
+			`\n[igy] token info:`, `\n[igy] token info:`+info+`\n[igy] token info:`,
+		).Replace(want)
+	case row >= 120 && row < 132:
+		return strings.ReplaceAll(want, fmt.Sprintf("#%d⟧", row-12), fmt.Sprintf("#%d⟧", row))
+	case row >= 132 && row < 144:
+		end := `\"`
+		if row >= 138 {
+			end = `\\\"\"}`
+		}
+		value := fmt.Sprintf("漢字xyzABC%da", row+100) + end
+		pw := fmt.Sprintf("⟦PW:#%d⟧", row)
+		require.Contains(t, want, value)
+		return strings.Replace(want, value, pw+end+pwNotices(pw), 1)
+	case row >= 156 && row < 180:
+		return strings.ReplaceAll(want, fmt.Sprintf("#%d⟧", row-36), fmt.Sprintf("#%d⟧", row-12))
+	default:
+		return want
+	}
+}
+
 // #33 changes a small set of the fixed-seed conversations. Require exact
 // wire bytes for those rows, not a general allowance for new handles. In
 // particular, the neutral twin's card must revert to the original number.

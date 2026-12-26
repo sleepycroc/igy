@@ -127,6 +127,9 @@ func TestStringWireParity(t *testing.T) {
 			t.Parallel()
 			for j, got := range group.capture(t, cfg) {
 				want := group.Rows[j].Want
+				if i == 68 || i == 69 {
+					want = inlinePasswordWire(t, j, want)
+				}
 				if (i == 332 || i == 333) && j >= 42 && j <= 47 {
 					// #33: the same password in user and tool content across
 					// all three APIs is the seventh discovery in either mode.

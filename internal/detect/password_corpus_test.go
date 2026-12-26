@@ -17,6 +17,9 @@ func TestPasswordReviewCorpus(t *testing.T) {
 	const key = `ghp_Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7xXx`
 	for _, marked := range []string{
 		key,
+		`[INFO] PASSWORD="|firstFake208zz|"`,
+		`{"stdout":"[INFO] PASSWORD=\"|firstFake214zz|\"\nAPI_KEY=\"secondFake214xy\""}`,
+		`{"stdout":"[DEBUG] PASSWORD=\"|漢字xyzABC238a|\""}`,
 		`docker run -e DB_PASSWORD=|Fjord77| app`, `export PGPASSWORD=|lantern9|`,
 		`PGPASSWORD=|lantern8| psql -h db`, `PGPASSWORD=|lantern9| psql -h db`, `pw는 |orchid9|야`,
 		`docker run --env MYSQLPASSWD=|Red#9,Blue| image`, `docker run --env=DBPASS=|juniper| image`,
