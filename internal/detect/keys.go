@@ -100,6 +100,9 @@ func (s *scan) keys() {
 	offset := 0
 	for line := range strings.SplitSeq(s.text, "\n") {
 		value := strings.TrimSuffix(line, "\r")
+		if strings.Contains(value, "=") {
+			s.passwordAssignments(value, offset)
+		}
 		if m := assignment.FindStringSubmatchIndex(value); m != nil {
 			name := value[m[2]:m[3]]
 			value = value[m[1]:]
@@ -120,11 +123,7 @@ func (s *scan) keys() {
 }
 
 func (s *scan) environment(name, raw string, offset int) {
-	if passwordName.MatchString(name) {
-		s.passwordValue(raw, offset, passwordSite{syntax: assignmentValue})
-		return
-	}
-	if !secretName.MatchString(name) {
+	if !secretName.MatchString(name) || passwordVariable(name) {
 		return
 	}
 	value := strings.TrimLeftFunc(raw, unicode.IsSpace)

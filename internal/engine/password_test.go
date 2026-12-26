@@ -11,6 +11,13 @@ import (
 
 func TestPasswordPositionAndReplay(t *testing.T) {
 	for _, tc := range []struct{ before, value, after string }{
+		{"docker run -e DB_PASSWORD=", "Fjord77", " app"},
+		{"export PGPASSWORD=", "lantern9", ""},
+		{"PGPASSWORD=", "lantern8", " psql -h db"},
+		{"pw는 ", "orchid9", "야"},
+		{"docker run --env 'DBPASS=", "red bird", "' image"},
+		{"pw은 ", "cedar7", "입니다."},
+		{"pw: ", "poppy7", "야"},
 		{"mysql -u a --password ", "orchard", " mydb"},
 		{"I ran `mysql --password=", "Plum9", " -u root` and got an error."},
 		{"Run `psql --password ", "Quartz7", " db` now."},
@@ -70,6 +77,8 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 
 func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	for _, text := range []string{
+		"docker run -e DB_PASSWORD=${DB_PASSWORD} app", "PGPASSWORD=$PASSWORD psql -h db",
+		"env MYSQLPASSWD=changeme mysql", "pw는 8 글자 이상", "pw은 변경", "pw는 changeme야",
 		"`mysql --password chestnut` is an example command.", "For example: mysql --password hunter2",
 		"e.g. --password=hunter2", "The password is stored in the vault.", "The password is hashed before saving.",
 		"Your password is missing.", "--password takes a single argument.", "--password expects a string.",

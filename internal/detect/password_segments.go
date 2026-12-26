@@ -11,7 +11,7 @@ var (
 	marker = regexp.MustCompile(`(?i)(?:^|[\s"'\x60(;|])(?:` +
 		`(--[\w-]*` + exitcheck.LongOption + `(?:=|[ \t]+))|` +
 		`((?:proxy-)?authorization:[ \t]*(?:bearer|basic)[ \t]+)|` +
-		`((?:비번|비밀번호|패스워드)(?:은|는|:))|(password[ \t]+is[ \t]+)|pw(?:[ \t]+|:))`)
+		`((?:비번|비밀번호|패스워드|pw)(?:은|는|:))|(password[ \t]+is[ \t]+)|pw[ \t]+)`)
 	optionToken = regexp.MustCompile(`(?:^|[\s"'(;|])--?\w`)
 	initialWord = regexp.MustCompile(`^[A-Z][A-Za-z]*(?:[ \t]|$)`)
 	// A bare flag definition can be help text without final punctuation.

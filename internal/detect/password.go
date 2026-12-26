@@ -10,11 +10,10 @@ import (
 const fieldName = `(?:\w+_)?` + exitcheck.PasswordPart
 
 var (
-	passwordName = regexp.MustCompile(`(?i)^` + fieldName + `(?:_\w+)?$`)
-	member       = regexp.MustCompile(`(?im)(?:^[ \t]*(?:-[ \t]+)?|[{,]\s*)["']?(` + fieldName + `)["']?[ \t]*:`)
-	quoted       = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')`)
-	nonValue     = regexp.MustCompile(`^(?:\$\{|\\\r?\n)`)
-	urlSlot      = regexp.MustCompile(`[a-zA-Z][\w+.-]*` + exitcheck.UserinfoSlot)
+	member   = regexp.MustCompile(`(?im)(?:^[ \t]*(?:-[ \t]+)?|[{,]\s*)["']?(` + fieldName + `)["']?[ \t]*:`)
+	quoted   = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')`)
+	nonValue = regexp.MustCompile(`^(?:\$\{|\\\r?\n)`)
+	urlSlot  = regexp.MustCompile(`[a-zA-Z][\w+.-]*` + exitcheck.UserinfoSlot)
 )
 
 type valueContext int
@@ -78,14 +77,18 @@ type passwordSite struct {
 func (s *scan) passwordValue(raw string, offset int, site passwordSite) {
 	value := strings.TrimLeft(raw, " \t")
 	start := offset + len(raw) - len(value)
-	if site.syntax != urlValue && (strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`)) {
+	switch {
+	case site.quote != 0:
+		// The shell quoted the complete NAME=value argument.
+		value, start = raw, offset
+	case site.syntax != urlValue && (strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`)):
 		literal := quoted.FindString(value)
 		if literal == "" {
 			return
 		}
 		site.quote, value = literal[0], literal[1:len(literal)-1]
 		start++
-	} else {
+	default:
 		value = unquotedPassword(value, site.syntax)
 	}
 	if eligible := site.eligiblePassword(value, raw[start-offset+len(value):]); eligible != "" {
