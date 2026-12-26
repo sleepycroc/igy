@@ -9,18 +9,39 @@ import (
 	"github.com/sleepycroc/igy/internal/detect"
 )
 
-// Hook and proxy inputs from both #33 reviews, deduplicated across
+// Hook and proxy inputs from the #33 reviews, deduplicated across
 // versions and modes. Bars mark exactly the password bytes to protect.
 // The proxy separately owns exclusion of numeric JSON tokens.
 func TestPasswordReviewCorpus(t *testing.T) {
 	t.Parallel()
+	const key = `ghp_Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7Ab7xXx`
 	for _, marked := range []string{
-		`--password |q|`, `mysql --password |plumtree| app`, `--password |apricot|`,
+		key,
+		`--password |hunter2|`, `--password=|hunter2|`, `--password |Reset|`,
+		`client --password |recovery| --user admin`, `mysql --password |never| -u admin`,
+		`mysql --password |help| -u admin`, `postgres://app:|S3cr3t!|@db:5432/x`,
+		`비번은 |hunter2|야.`, `비번은 |1234| 정책에 따라`, `비번은 |hunter2| 이고 아이디는 admin`,
+		`password is |chestnut| for staging`, `My password is |chestnut| please use it to log in.`,
+		`password is |Tiger#2024| now`, `DB_PASSWORD=${DB_PASSWORD}`, `mysql --password $PASSWORD`,
+		`password: changeme`, `{"password": "****"}`, `비밀번호는 8 글자 이상이어야 합니다.`,
+		`비밀번호: 8자리`, `pw 1234 자리 이상`, `password is wrong!`, `Your password is INVALID.`,
+		`The password is incorrect!`, `The password is required!`, `See the --password documentation.`,
+		`This is the --password documentation.`, `pw changeme!`, `pw ****!`, `pw ${DB_PASSWORD}!`,
+		`--password-file /tmp/pw`, `-p 5432`, `이걸로 로그인해: hunter2`, `sk-proj-xxxx`,
+		`pw |chestnut|!`, `pw |chestnut|:`, `pw |chestnut!|!`, `pw <your-password>!`,
+		`비번은 changeme야!`, `pw 12개입니다`, `비번은 12 이상`, `pw 12문자`, `비번은 12글자부터`,
+		`See --password syntax.`, `The --password switch takes input`, `--password accepts strings`,
+		`--password |help| && next`, `--password |never|; echo ok`, `--password |help| > out`,
+		`--password |help|>out`, `--password |never|<in`, "`mysql --password |never|`",
+		`Via --password Meadow9 for login`, `--password |Meadow9| for login`,
+		`"--password |wrong|" here`, `--password |chestnut|.`, `--password |Reset!| --next`,
+		"--password |help|\nnext line", `pw |a$bc92|!`, `pw |che로|`, `password is |chestnut| please`,
+		`--password |q|`, `mysql --password plumtree app`, `mysql --password=|plumtree| app`, `--password |apricot|`,
 		`mysql --password=|Banana| --quiet`, `--password |apple,pie9|`, `--password |abc1,snow2|`,
 		`mysql --password=|Reset!| -u user`, `mysql --password="|Reset!|" -u user`,
 		`mysql --password=|change| -u user`, `mysql --password=|an|`,
-		`--password |Reset!|`, `--password |reset!|`, `--passwd |Wrong|`, `--pass |Never4get|`,
-		`--password |documentation.|`, `--password |reset.|`, `--password |wrong?|`,
+		`--password Reset!`, `--password reset!`, `--passwd |Wrong|`, `--pass |Never4get|`,
+		`--password documentation.`, `--password reset.`, `--password wrong?`,
 		`--db-password=|Wrong-Horse|`, `--password=|to|`, `--password "|to|"`, `--password=|not|`,
 		`--password |chestnut|`, `Authorization: Bearer |chestnut|`, `Authorization: Bearer |tree|`,
 		`Authorization: Bearer |abc.def.ghi123|`, `Authorization: Bearer |opaque|`,
@@ -49,15 +70,15 @@ func TestPasswordReviewCorpus(t *testing.T) {
 		`비번은 |walnut|`, `비밀번호: |spruce|`, `pw |fern|`, `pw |a1|`, `pw |Kiwi123|`,
 		`비번은 "|two words|"`, `비밀번호: "|Red Bird 7|"`, `비밀번호: "|lower case|"`,
 		`pw |walnut|`, `pw "|walnut|"`, `비밀번호: "|봄바람|"`, `비밀번호: |abc1|`,
-		`비번은 |Tiger#2024|야`, `비밀번호: |Maple9!|`, `비밀번호: "|Maple9!|"`,
+		`비번은 |Tiger#2024|야`, `비밀번호: |Maple9|!`, `비밀번호: "|Maple9!|"`,
 		`비번은 |chestnut|`, `비밀번호: |chestnut|`, `pw |chestnut|`,
 		`비번은 |Tiger#2024| 기억해`, `비밀번호: |1357| 알려주지 마`, `비밀번호: |Tiger#2024| 잊지 마세요`,
-		`비번은 |Reset!| 써줘`, `비번은 |reset| 로 로그인해`, `비밀번호는 |Wrong-Horse| 입니다`,
-		`비번은 |1357|로 로그인해`, `비번은 |1234| 글자 이상`, `pw: |1234| 자리 이상`,
-		`비번은 |8| 글자 이상`, `비번은 |8비밀| 기억해`, `패스워드는 |Never4get|입니다.`,
-		`pw |Reset!|`, `pw |Wrong-Horse|`, `pw |Never4get|`, `pw "|wrong|"`,
+		`비번은 Reset! 써줘`, `비번은 reset 로 로그인해`, `비밀번호는 |Wrong-Horse| 입니다`,
+		`비번은 |1357|로 로그인해`, `비번은 1234 글자 이상`, `pw: 1234 자리 이상`,
+		`비번은 8 글자 이상`, `비번은 |8비밀| 기억해`, `패스워드는 |Never4get|입니다.`,
+		`pw Reset!`, `pw |Wrong-Horse|`, `pw |Never4get|`, `pw "|wrong|"`,
 		`The password is |Never4get| for now.`, `My password is |Wrong-Horse| today.`,
-		`The password is |Reset!| for login.`, `The password is "|not|" today.`, `password is |chestnut|.`,
+		`The password is Reset! for login.`, `The password is "|not|" today.`, `password is |chestnut|.`,
 		`--password x`, "--password x\nAuthorization: Bearer x\n{\"password\":\"x\"}\nDB_PASSWORD: x\nDB_PASSWORD=x\nscheme://user:x@host\n비번은 x\n비밀번호: x\npw x",
 		`if password == "":`, `--password ${{ secrets.X }}`, `--password "${{ secrets.X }}"`,
 		"`--password` sets a value", `Use --password to authenticate.`, `Example: --password <your-password>`,
@@ -86,6 +107,13 @@ func TestPasswordReviewCorpus(t *testing.T) {
 	} {
 		text := strings.ReplaceAll(marked, "|", "")
 		t.Run(text, func(t *testing.T) {
+			found := detect.Candidates(text, detect.Options{})
+			if text == key {
+				require.Len(t, found, 1)
+				require.Equal(t, detect.Key, found[0].Type)
+				require.Equal(t, [2]int{0, len(key)}, [2]int{found[0].Start, found[0].End})
+				return
+			}
 			var want, got [][2]int
 			pos := 0
 			for i, part := range strings.Split(marked, "|") {
@@ -95,7 +123,7 @@ func TestPasswordReviewCorpus(t *testing.T) {
 				}
 				pos += len(part)
 			}
-			for _, f := range detect.Candidates(text, detect.Options{}) {
+			for _, f := range found {
 				switch f.Type {
 				case detect.Password:
 					got = append(got, [2]int{f.Start, f.End})

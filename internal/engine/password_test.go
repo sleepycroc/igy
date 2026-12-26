@@ -11,6 +11,16 @@ import (
 
 func TestPasswordPositionAndReplay(t *testing.T) {
 	for _, tc := range []struct{ before, value, after string }{
+		{"client --password ", "recovery", " --user admin"},
+		{"mysql --password ", "never", " -u admin"},
+		{"mysql --password ", "help", " -u admin"},
+		{"--password ", "Reset", ""},
+		{"password is ", "chestnut", " for staging"},
+		{"My password is ", "chestnut", " please use it to log in."},
+		{"password is ", "Tiger#2024", " now"},
+		{"비번은 ", "1234", " 정책에 따라"},
+		{"비번은 ", "hunter2", " 이고 아이디는 admin"},
+		{"비번은 ", "hunter2", "야."},
 		{"mysql --password=", "Reset!", " -u user"},
 		{"mysql --password=", "change", " -u user"},
 		{"비번은 ", "Tiger#2024", " 기억해"},
@@ -52,6 +62,10 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 
 func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	for _, text := range []string{
+		"비밀번호는 8 글자 이상이어야 합니다.", "비밀번호: 8자리", "pw 1234 자리 이상",
+		"password is wrong!", "Your password is INVALID.", "The password is incorrect!", "The password is required!",
+		"See the --password documentation.", "This is the --password documentation.",
+		"pw changeme!", "pw ****!", "pw ${DB_PASSWORD}!", "sk-proj-xxxx",
 		"password is not valid.", "password is case sensitive.", "pw help page",
 		"Use `mysql --password ghp_xxx` as an example.", "ghp_xxx",
 		"Use --password to authenticate.", "Use --password for login.", "This is --password documentation.",

@@ -121,7 +121,7 @@ func (s *scan) keys() {
 
 func (s *scan) environment(name, raw string, offset int) {
 	if passwordName.MatchString(name) {
-		s.passwordValue(raw, offset, assignmentValue)
+		s.passwordValue(raw, offset, passwordSite{syntax: assignmentValue})
 		return
 	}
 	if !secretName.MatchString(name) {
