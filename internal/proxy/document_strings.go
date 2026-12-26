@@ -26,18 +26,28 @@ func (mask textMask) documentStrings(n *numberIndex, s string) (string, error) {
 		mask.observe(s)
 	}
 	if !numericDocument(s) {
-		return mask.text(s)
+		return mask.complete(mask.text(s))
 	}
 	edits, err := mask.stringEdits(n, s)
 	if errors.Is(err, errTextPath) {
-		return mask.textPath(n, s)
+		return mask.complete(mask.textPath(n, s))
 	}
 	if err != nil {
 		return "", err
 	}
-	result := apply(s, edits)
+	result, err := mask.complete(apply(s, edits), nil)
+	if err != nil {
+		return "", err
+	}
 	n.pending[result] = append(n.pending[result], s)
 	return result, nil
+}
+
+func (mask textMask) complete(text string, err error) (string, error) {
+	if err != nil || mask.replay == nil {
+		return text, err
+	}
+	return mask.replay(text)
 }
 
 // textPath masks a document as main does, refusing a result that lost the

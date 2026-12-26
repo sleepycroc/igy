@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sleepycroc/igy/internal/detect"
 	"github.com/sleepycroc/igy/internal/token"
@@ -22,6 +21,7 @@ type message struct {
 	metadata metadataIndex
 	ignored  map[string]bool
 	saved    map[string]detect.Kind
+	scoped   []detect.Registered
 	encoded  map[vault.Span]string
 	numbers  []vault.Span
 	detect   detector
@@ -46,7 +46,7 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 	if source != UserInput && source != ToolOutput && source != ModelBound {
 		return nil, ErrSource
 	}
-	err := e.Prepare(ctx, func(discover func(string) error) error {
+	render, err := e.Prepare(ctx, func(discover func(string) error) error {
 		for _, text := range texts {
 			if err := discover(text); err != nil {
 				return err
@@ -58,7 +58,6 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 		return nil, err
 	}
 	results := make([]Result, len(texts))
-	render := e.Originals(nil)
 	for i, text := range texts {
 		results[i], err = render.MaskOutside(ctx, session, source, text, nil)
 		if err != nil {
@@ -70,8 +69,9 @@ func (e *Engine) MaskBatch(ctx context.Context, session Session, source Source, 
 
 // Prepare visits the entire unit for original registrations before adding
 // context. The visitor must be replayable; files can stream each pass
-// without retaining the transcript. All registrations commit together.
-func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) error {
+// without retaining the transcript. The returned renderer knows which
+// contextual values were first registered by this selection alone.
+func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) error) error) (*Engine, error) {
 	discover := func(scan *Engine) error {
 		return visit(func(text string) error {
 			_, err := scan.MaskOutside(ctx, "", ModelBound, text, nil)
@@ -97,13 +97,18 @@ func (e *Engine) Prepare(ctx context.Context, visit func(discover func(string) e
 			err = discover(scan)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err = v.Commit(ctx); !errors.Is(err, vault.ErrConflict) {
-			return err
+			if err != nil {
+				return nil, err
+			}
+			render := e.Originals(nil)
+			render.fresh = scan.fresh
+			return render, nil
 		}
 	}
-	return vault.ErrConflict
+	return nil, vault.ErrConflict
 }
 
 // MaskOutside masks one field of a unit. No detector for new values ever sees the bytes
@@ -127,27 +132,7 @@ func (e *Engine) MaskOutside(ctx context.Context, session Session, source Source
 	if err != nil {
 		return Result{}, fmt.Errorf("filter findings: %w", err)
 	}
-	parts := make([]string, 0, 2*len(spans)+1)
-	var notices []string
-	offset := 0
-	for _, span := range spans {
-		if span.visible() {
-			continue
-		}
-		replacement, notice, replaceErr := e.replace(ctx, msg, span)
-		if replaceErr != nil {
-			return Result{}, fmt.Errorf("mask span: %w", replaceErr)
-		}
-		parts = append(parts, text[offset:span.Start], replacement)
-		offset = span.End
-		if notice != "" {
-			for range max(1, span.denials) {
-				notices = append(notices, notice)
-			}
-		}
-	}
-	parts = append(parts, text[offset:])
-	return Result{Text: strings.Join(parts, ""), Notices: notices}, nil
+	return e.render(ctx, msg, spans)
 }
 
 // Detects reports whether Mask would change any of texts, without
@@ -212,6 +197,10 @@ func (e *Engine) loadCatalog(ctx context.Context) (message, error) {
 		if ignored {
 			msg.ignored[r.Value] = true
 		}
+		if m.Contextual {
+			msg.scoped = append(msg.scoped, detect.Registered{Type: detect.Kind(effective), Normalized: r.Value})
+			continue
+		}
 		norm, normErr := token.Normalize(m.Type, r.Value)
 		if normErr != nil {
 			return message{}, normErr
@@ -250,7 +239,9 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	}
 	value := msg.value(m.Finding)
 	kind := token.Type(m.Type)
-	entry := vault.Entry{Type: kind, Value: value, Provider: m.Provider, Evidence: string(m.ProviderEvidence)}
+	entry := vault.Entry{
+		Type: kind, Value: value, Provider: m.Provider, Evidence: string(m.ProviderEvidence), Contextual: m.contextual,
+	}
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose
 	}
@@ -260,6 +251,9 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	}
 	if err != nil {
 		return "", "", err
+	}
+	if _, existed := msg.metadata[handle]; m.contextual && !existed && e.fresh != nil {
+		e.fresh[value] = true
 	}
 	if msg.source == UserInput {
 		if err = e.v.Touch(ctx, handle, vault.UserInput); err != nil {

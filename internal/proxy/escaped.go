@@ -19,7 +19,8 @@ import (
 // valid unescaped content on every layer. mask receives the number-token
 // spans of the text it masks, found in text before any splice: a splice
 // can leave a nested document unparseable, but its numbers stay numbers.
-func (x *exchange) escaped(ctx context.Context, text string, mask spanMask) (string, error) {
+func (x *exchange) escaped(ctx context.Context, text string, field fieldMask) (string, error) {
+	mask := field.scan
 	numbers := numberSpans(text)
 	if !strings.Contains(text, `\`) {
 		return mask(text, numbers)
@@ -63,11 +64,17 @@ func (x *exchange) escaped(ctx context.Context, text string, mask spanMask) (str
 	if pos == 0 {
 		return mask(text, numbers)
 	}
+	if field.afterSplice != nil {
+		field.afterSplice()
+	}
 	return mask(strings.Join(append(parts, text[pos:]), ""), shifted(numbers, splices))
 }
 
-// spanMask masks a text whose number-token spans are given.
-type spanMask func(text string, numbers []vault.Span) (string, error)
+// Main's escaped matches claim their own notices before the raw scan.
+type fieldMask struct {
+	scan        func(text string, numbers []vault.Span) (string, error)
+	afterSplice func()
+}
 
 // splice is text[start:end] replaced by a handle of the given length.
 type splice struct{ start, end, length int }
@@ -105,7 +112,7 @@ func (x *exchange) savedMatcher(ctx context.Context) (*matcher, error) {
 	}
 	values := make([]detect.Registered, 0, len(list))
 	for _, entry := range list {
-		if !entry.DeletedAt.IsZero() {
+		if entry.Contextual || !entry.DeletedAt.IsZero() {
 			continue
 		}
 		r, resolveErr := x.vault.Resolve(ctx, entry.Token)

@@ -17,6 +17,9 @@ type Entry struct {
 	Type                      token.Type
 	Value                     string `json:"-"`
 	Provider, Evidence, Label string
+	// Contextual restricts replay only for a newly created contextual
+	// credential. Looking up an existing owner never changes its origin.
+	Contextual bool
 }
 
 // Status distinguishes a missing token from a permanent tombstone.
@@ -175,10 +178,10 @@ func (v *Vault) seal(in pending) (sealedEntry, error) {
 func (e sealedEntry) store(ctx context.Context, tx *sql.Tx) (bool, error) {
 	var stored string
 	err := tx.QueryRowContext(ctx, `INSERT INTO entries
-		(token,kind,lookup,exact,sealed,provider,evidence,label,created)
-		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
+		(token,kind,lookup,exact,sealed,provider,evidence,label,created,contextual)
+		VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(token) DO NOTHING RETURNING token`,
 		e.handle, e.Type, e.typed.digest, e.exact.digest, e.sealed,
-		e.Provider, e.Evidence, e.Label, e.created).Scan(&stored)
+		e.Provider, e.Evidence, e.Label, e.created, e.Contextual).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

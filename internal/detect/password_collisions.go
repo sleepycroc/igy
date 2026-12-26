@@ -66,7 +66,7 @@ func (s ContextScope) Check(text string) {
 	// Revisit JSON after all candidates are known, rather than retaining
 	// every string from a streamed transcript. This is inside the carrier.
 	if strings.Contains(text, `"`) {
-		s.carrier = false
+		s.mode = discoverValues
 		s.records(text, nil)
 	}
 	s.checkView(text, collisionView{text: text, raw: text})
@@ -132,7 +132,7 @@ func (v collisionView) collides(value, input string, ownSite func(int, string) b
 		_, insideStart := v.units[start]
 		_, insideEnd := v.units[end]
 		encoded := v.source != nil && v.raw[v.source(start):v.source(end)] != value
-		if !encoded && !insideStart && !insideEnd && !insideWord(v.text, start, end) {
+		if !encoded && !insideStart && !insideEnd && !InsideWord(v.text, start, end) {
 			continue
 		}
 		// Keep a credential's own span, including attached Korean endings.
@@ -146,7 +146,8 @@ func (v collisionView) collides(value, input string, ownSite func(int, string) b
 	return false
 }
 
-func insideWord(text string, start, end int) bool {
+// InsideWord reports whether a letter, number or underscore touches the span.
+func InsideWord(text string, start, end int) bool {
 	left, _ := utf8.DecodeLastRuneInString(text[:start])
 	right, _ := utf8.DecodeRuneInString(text[end:])
 	return wordRune(left) || wordRune(right)

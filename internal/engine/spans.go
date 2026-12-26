@@ -13,9 +13,10 @@ import (
 
 type match struct {
 	detect.Finding
-	denials  int
-	ignored  bool
-	required bool
+	denials    int
+	ignored    bool
+	required   bool
+	contextual bool
 }
 
 func (m match) visible() bool {
@@ -53,15 +54,25 @@ func stricter(original, evidence token.Type) token.Type {
 // Exact aliases are raw byte windows only. Keep them out of the encoded
 // spelling search and the restore inspector, which checks original bytes.
 func (e *Engine) findings(ctx context.Context, msg message) ([]detect.Finding, error) {
+	if msg.source == "" {
+		// Execution policy still inspects the actual stored credential.
+		msg.opts.Registered = append(msg.opts.Registered, msg.scoped...)
+	}
 	found, err := msg.candidates()
 	if err != nil || msg.source == "" {
 		return found, err
 	}
 	err = e.v.ScanAliases(ctx, msg.text, func(span vault.Span, handle string) {
+		if msg.metadata[handle].Contextual {
+			return
+		}
 		found = append(found, detect.Finding{
 			Start: span.Start, End: span.End, Type: detect.Kind(msg.metadata[handle].Type), Registered: true,
 		})
 	})
+	if err == nil && !e.fragments {
+		found = detect.AddContext(msg.text, found, e.contextReplay(msg))
+	}
 	return found, err
 }
 
@@ -108,6 +119,7 @@ func (e *Engine) components(ctx context.Context, msg message) ([]match, error) {
 		if classifyErr != nil {
 			return nil, classifyErr
 		}
+		m.contextual = i >= original
 		if kind := fields.Kind(f.Start); kind != "" {
 			m.requireCredential(kind, i < original)
 		}

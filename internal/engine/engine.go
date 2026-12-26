@@ -64,7 +64,9 @@ type Engine struct {
 	detect     detector
 	contextual func(string, detect.Options) []detect.ContextValue
 	cache      *catalogSnapshot
+	fresh      map[string]bool
 	policy     exitcheck.Policy
+	fragments  bool
 }
 
 type catalogSnapshot struct {
@@ -115,6 +117,9 @@ func (e *Engine) With(v *vault.Vault) *Engine {
 	scoped := *e
 	scoped.v = v
 	scoped.cache = nil
+	if v.StagedRevision() >= 0 {
+		scoped.fresh = make(map[string]bool)
+	}
 	return &scoped
 }
 

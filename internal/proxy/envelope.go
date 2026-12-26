@@ -70,6 +70,8 @@ func (h *history) mask(ctx context.Context, m object, result bool) error {
 type textMask struct {
 	observe func(string)
 	scan    func(string) (string, error)
+	// replay sees only a complete user field, never its decoded children.
+	replay func(string) (string, error)
 	// detects reports, without side effects, whether masking would change
 	// any of the texts.
 	detects func([]string) (bool, error)

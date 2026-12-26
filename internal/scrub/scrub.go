@@ -73,7 +73,7 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 	}
 	// Resolve the entire selection before publishing any rewrite. All
 	// passes use the same files, size limits and database selectors.
-	err = o.Engine.Prepare(ctx, func(discover func(string) error) error {
+	renderer, err := o.Engine.Prepare(ctx, func(discover func(string) error) error {
 		scan := o
 		scan.reserve = discover
 		found, scanErr := scan.walk(ctx, sessions, histories)
@@ -87,7 +87,7 @@ func (o Options) Scrub(ctx context.Context, harness, selector string) (Report, e
 	// Only render what the selection-wide discovery allowed. A field
 	// alone cannot see scalar collisions in another record.
 	render := o
-	render.Engine = o.Engine.Originals(nil)
+	render.Engine = renderer
 	result, err := render.walk(ctx, sessions, histories)
 	// A transient failure during discovery can leave an earlier field
 	// unprotected even if the store becomes readable during rendering.

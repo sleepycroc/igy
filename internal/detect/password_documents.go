@@ -23,8 +23,16 @@ type ContextScope struct {
 	reserved   map[string]struct{}
 	nested     map[string]struct{}
 	candidates map[string]bool
-	carrier    bool
+	mode       documentMode
 }
+
+type documentMode uint8
+
+const (
+	discoverValues documentMode = iota
+	checkCarrier
+	replayRegions
+)
 
 // NewContextScope starts one request, batch or transcript selection.
 func NewContextScope() ContextScope {
@@ -46,10 +54,7 @@ func (s ContextScope) Allows(candidate ContextValue) bool {
 	}
 	// Saved values replay byte-for-byte inside later requests. Protect
 	// these exact spellings even when the current input contains none.
-	for _, literal := range [...]string{
-		"<your-password>", "xxx", "****", "changeme", "${DB_PASSWORD}", "$PASSWORD",
-		"password: must be 8+ chars", "true", "false", "null",
-	} {
+	for _, literal := range ProtectedLiterals() {
 		if overlapsLiteral(value, literal) {
 			return false
 		}
@@ -70,6 +75,14 @@ func (s ContextScope) Allows(candidate ContextValue) bool {
 		}
 	}
 	return true
+}
+
+// ProtectedLiterals are the exact spellings protected at discovery and replay.
+func ProtectedLiterals() []string {
+	return []string{
+		"<your-password>", "xxx", "****", "changeme", "${DB_PASSWORD}", "$PASSWORD",
+		"password: must be 8+ chars", "true", "false", "null",
+	}
 }
 
 // ContextValues handles an individual input without a surrounding batch.
@@ -104,12 +117,38 @@ func (s ContextScope) Values(text string, opts Options) []ContextValue {
 // The value receiver keeps this mode local to the carrier walk.
 func (s ContextScope) CheckCarrier(body []byte) {
 	if len(s.candidates) != 0 {
-		s.carrier = true
+		s.mode = checkCarrier
 		s.document(body, 0, nil)
 	}
 }
 
 type fieldVisitor func(raw string, start int, name string)
+
+type documentField struct {
+	name, raw, value string
+	start            int
+}
+
+func (s ContextScope) field(f documentField, visit fieldVisitor) {
+	switch s.mode {
+	case replayRegions:
+		visit(f.raw, f.start, f.name)
+	case checkCarrier:
+		s.checkWholeValue(f.name, f.value)
+		s.checkField(f.name, f.raw, f.value)
+	case discoverValues:
+		s.checkWholeValue(f.name, f.value)
+		nested := s.records(f.value, nil)
+		if visit == nil {
+			return
+		}
+		if nested && strings.Contains(f.value, `"`) {
+			s.nested[f.value] = struct{}{}
+			return
+		}
+		visit(f.raw, f.start, f.name)
+	}
+}
 
 // records also recognizes JSON Lines and prefixed log records. Never scan
 // the serialized spelling of a record as shell or chat text.
@@ -188,20 +227,8 @@ func (s ContextScope) document(raw json.RawMessage, base int, visit fieldVisitor
 			s.reserved[string(token[1:len(token)-1])] = struct{}{}
 			continue
 		}
-		s.checkWholeValue(name, string(value))
-		if s.carrier {
-			s.checkField(name, string(token[1:len(token)-1]), string(value))
-			name = ""
-			continue
-		}
-		// Skip serialized command logs, not ordinary opaque strings.
-		nested := s.records(string(value), nil)
-		if visit != nil && nested && strings.Contains(string(value), `"`) {
-			s.nested[string(value)] = struct{}{}
-		} else if visit != nil {
-			start := end - len(token) + 1
-			visit(text[start:end-1], base+start, name)
-		}
+		start := end - len(token) + 1
+		s.field(documentField{name, text[start : end-1], string(value), base + start}, visit)
 		name = ""
 	}
 }
