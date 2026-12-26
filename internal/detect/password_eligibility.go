@@ -19,7 +19,9 @@ var (
 		`change|policy|manager|strength|must|should|will|can|with|recovery|case|entirely|already|` +
 		`syntax|switch|sent)$`)
 	sentenceEnd = regexp.MustCompile(`[.,!?;:)]$`)
-	particle    = regexp.MustCompile(`(?:입니다|이에요|예요|이고|이야|야|으로|로)$`)
+	flagWord    = regexp.MustCompile(`^--?[A-Za-z][A-Za-z0-9-]*$`)
+	particle    = regexp.MustCompile(`(?:입니다|이에요|예요|이고|이야|야|임|인데)$`)
+	firstHangul = regexp.MustCompile(`\p{Hangul}`)
 	hangul      = regexp.MustCompile(`^\p{Hangul}+$`)
 	count       = regexp.MustCompile(`^[0-9]+(?:[~-][0-9]+)?`)
 	countUnit   = regexp.MustCompile(`^(?:자|글자|자리|문자|개|이상|이하|미만|초과)`)
@@ -30,7 +32,7 @@ var (
 )
 
 func (site passwordSite) excluded(value string) bool {
-	if strings.HasPrefix(value, "-") && site.quote == 0 && (site.syntax == optionValue || site.syntax == commandValue) {
+	if site.quote == 0 && (site.syntax == optionValue || site.syntax == commandValue) && flagWord.MatchString(value) {
 		return true
 	}
 	return value == "" || placeholder.MatchString(value) || contextFiller.MatchString(value) ||
@@ -46,10 +48,7 @@ func (site passwordSite) eligiblePassword(value, after string) string {
 	strong := site.strong()
 	word := value
 	if !strong {
-		word = sentenceEnd.ReplaceAllString(value, "")
-		if site.syntax == koreanValue || site.syntax == chatValue {
-			word = particle.ReplaceAllString(word, "")
-		}
+		word = site.syntax.weakWord(value, after)
 	}
 	clean := strings.TrimSpace(word)
 	if site.excluded(clean) || contextFiller.MatchString(value) {
@@ -65,13 +64,40 @@ func (site passwordSite) eligiblePassword(value, after string) string {
 	if strong {
 		return value
 	}
-	if proseWords.MatchString(word) || hangul.MatchString(word) || koreanCount(word, after) {
+	if proseWords.MatchString(word) {
 		return ""
 	}
 	if site.syntax.descriptive(word, after) {
 		return ""
 	}
 	return word
+}
+
+func (syntax valueContext) weakWord(value, after string) string {
+	word := sentenceEnd.ReplaceAllString(value, "")
+	// Check the unit before splitting the Hangul tail off a number.
+	if koreanCount(word, after) {
+		return ""
+	}
+	if syntax != koreanValue && syntax != chatValue {
+		if hangul.MatchString(word) {
+			return ""
+		}
+		return word
+	}
+	match := firstHangul.FindStringIndex(word)
+	if match == nil {
+		return word
+	}
+	if match[0] > 0 {
+		return word[:match[0]]
+	}
+	// Only a standalone Hangul word is ambiguous enough to mask. Keep
+	// policy instructions and the first words of longer sentences visible.
+	if word == "변경" || hangul.MatchString(word) && word == value && strings.TrimSpace(after) != "" {
+		return ""
+	}
+	return particle.ReplaceAllString(word, "")
 }
 
 func (site passwordSite) strong() bool {

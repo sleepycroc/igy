@@ -85,7 +85,7 @@ func TestPasswordExclusions(t *testing.T) {
 		"password: must be 8+ chars", "password: # unset", "password: |",
 		"비밀번호는 8자 이상이어야 해요", "비밀번호를 잊어버렸어요", "pw 변경 방법", "pw: 변경",
 		"password is wrong", "password reset link", "이걸로 로그인해: hunter2",
-		"비번은 한글뿐이다", "[[pw: hunter2]]", "compass: north",
+		"비번은 한글로만 작성하세요", "[[pw: hunter2]]", "compass: north",
 		"비밀번호는 다음 화면에서 바꿔요", "비밀번호는 12자 이상입니다", "비번은 8글자 이상",
 		"비밀번호는 1234글자 이상", "pw: 1234자리 이상",
 		"pw reset", "password is incorrect", "password is required", "pw is too short",

@@ -45,6 +45,15 @@ func TestPasswordIndependentReplay(t *testing.T) {
 
 func TestPasswordPositionAndReplay(t *testing.T) {
 	for _, tc := range []struct{ before, value, after string }{
+		{"client --password ", "-8zH92", ""},
+		{"client --db-password ", "-984213", ""},
+		{"pw ", "Cedar74", "임"},
+		{"pw ", "Cedar75", "인데"},
+		{"pw ", "Alder22", "를 사용해"},
+		{"비밀번호: ", "초록달빛", ""},
+		{"비번은 ", "다람쥐", ""},
+		{"비번은 ", "초록달빛", "이에요."},
+		{"pw: ", "가을하늘", "임!"},
 		{"export DB_PASSWORD = ", "Fig92", ""},
 		{"export DB_PASSWORD=", "long plain phrase", " # note"},
 		{"DB_PASSWORD=", "Ivy44||Yew55", ""},
@@ -145,6 +154,9 @@ func TestPasswordPositionAndReplay(t *testing.T) {
 
 func TestPasswordDocumentationAndReferencesStayUnregistered(t *testing.T) {
 	for _, text := range []string{
+		"client --password -v", "client --password --verbose", "client --password -abc",
+		"pw xxx임", "비번은 $VAR인데", "비밀번호: changeme라고", "pw ****임", "비번은 <your-password>임",
+		"pw xxx를 입력해", "비밀번호는 다음 화면에서 바꿔요", "비밀번호는 보안상 알려줄 수 없어요",
 		"env DB_PASSWORD=xxx;echo ok", "env DB_PASSWORD=changeme node app.js",
 		"env DB_PASSWORD=changeme; echo ok", "env DB_PASSWORD=****; echo ok", "curl -u admin",
 		"docker run -e DB_PASSWORD=${DB_PASSWORD} app", "PGPASSWORD=$PASSWORD psql -h db",
