@@ -43,9 +43,15 @@ func (s ContextScope) Allows(candidate ContextValue) bool {
 	if blocked := s.candidates[value]; blocked || !content.MatchString(value) || numericPassword.MatchString(value) {
 		return false
 	}
-	switch value {
-	case "true", "false", "null":
-		return false
+	// Saved values replay byte-for-byte inside later requests. Protect
+	// these exact spellings even when the current input contains none.
+	for _, literal := range [...]string{
+		"<your-password>", "xxx", "****", "changeme", "${DB_PASSWORD}", "$PASSWORD",
+		"password: must be 8+ chars", "true", "false", "null",
+	} {
+		if strings.Contains(literal, value) {
+			return false
+		}
 	}
 	for literal := range s.reserved {
 		if strings.Contains(literal, value) {

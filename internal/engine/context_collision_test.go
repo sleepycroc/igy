@@ -72,3 +72,33 @@ func TestWholeCopiesShareContext(t *testing.T) {
 		require.Equal(t, strings.Replace(text, "AB33", h, 1), got[i].Text)
 	}
 }
+
+func TestContextProtectsLaterLiterals(t *testing.T) {
+	for _, tc := range []struct{ first, later string }{
+		{"--password must", "password: must be 8+ chars"},
+		{"--password PASS", "--password $PASSWORD"},
+		{"--password DB", "--password ${DB_PASSWORD}"},
+		{"--password your", "--password <your-password>"},
+		{"mysql --password=change -u user", "--password changeme"},
+		{"mysql --password=an", "--password changeme"},
+		{"Proxy-Authorization: Bearer change", "--password changeme"},
+		{`password: "must be 8+ chars"`, "password: must be 8+ chars"},
+		{"--password tru", `{"n":true}`},
+		{"--password als", `{"n":false}`},
+		{"--password ull", `{"n":null}`},
+	} {
+		t.Run(tc.first, func(t *testing.T) {
+			f := setup(t)
+			ctx := t.Context()
+			// Separate invocations: discovery cannot see the next input.
+			first, err := f.e.Mask(ctx, "", engine.UserInput, tc.first)
+			require.NoError(t, err)
+			later, err := f.e.Mask(ctx, "", engine.UserInput, tc.later)
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.first, tc.later}, []string{first.Text, later.Text})
+			list, err := f.v.List(ctx)
+			require.NoError(t, err)
+			require.Empty(t, list)
+		})
+	}
+}
