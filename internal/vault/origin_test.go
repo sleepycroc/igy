@@ -26,19 +26,45 @@ func TestContextOriginMigration(t *testing.T) {
 	require.Equal(t, old, again)
 	fresh, err := stage.MaskOwner(ctx, Entry{Type: token.PW, Value: "bash", Contextual: true})
 	require.NoError(t, err)
-	check := func(store *Vault) {
+	check := func(store *Vault, restricted bool) {
 		list, listErr := store.List(ctx)
 		require.NoError(t, listErr)
 		origins := make(map[string]bool)
 		for _, m := range list {
 			origins[m.Token] = m.Contextual
 		}
-		require.Equal(t, map[string]bool{old: false, fresh: true}, origins)
+		require.Equal(t, map[string]bool{old: false, fresh: restricted}, origins)
 	}
-	check(stage)
+	check(stage, true)
 	require.NoError(t, stage.Commit(ctx))
+	check(migrated, true)
+	explicit := Entry{Type: token.PW, Value: "bash"}
+	discard := migrated.Staged()
+	alias, err := discard.GetOrCreate(ctx, explicit)
+	require.NoError(t, err)
+	require.Equal(t, fresh, alias)
+	check(discard, false)
+	check(migrated, true)
 	owner, err := migrated.GetOrCreate(ctx, Entry{Type: token.PW, Value: "bash"})
 	require.NoError(t, err)
 	require.Equal(t, fresh, owner)
-	check(migrated)
+	check(migrated, false)
+}
+
+func TestExplicitPromotionWithoutNewAlias(t *testing.T) {
+	ctx := t.Context()
+	v, _ := create(t, Options{})
+	in := Entry{Type: token.PW, Value: "Swift7", Contextual: true}
+	handle, err := v.MaskOwner(ctx, in)
+	require.NoError(t, err)
+	stage := v.Staged()
+	in.Contextual = false
+	again, err := stage.GetOrCreate(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, handle, again)
+	require.NoError(t, stage.Commit(ctx))
+	list, err := v.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.False(t, list[0].Contextual)
 }

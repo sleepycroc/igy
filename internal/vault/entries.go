@@ -17,10 +17,14 @@ type Entry struct {
 	Type                      token.Type
 	Value                     string `json:"-"`
 	Provider, Evidence, Label string
-	// Contextual restricts replay only for a newly created contextual
-	// credential. Looking up an existing owner never changes its origin.
+	// Contextual restricts replay until an independent registration
+	// claims the same original bytes. A lookup alone is not a claim.
 	Contextual bool
+	// Replay reuses an existing registration, not independent evidence.
+	Replay bool
 }
+
+func (in Entry) promotes() bool { return !in.Contextual && !in.Replay }
 
 // Status distinguishes a missing token from a permanent tombstone.
 type Status string
@@ -101,6 +105,8 @@ func (v *Vault) claim(ctx context.Context, in Entry, mode claimMode) (string, er
 		found, e := id.lookup(ctx, tx)
 		if create && errors.Is(e, ErrUnknown) {
 			found, e = v.insert(ctx, tx, pending{Entry: in, identity: id})
+		} else if e == nil && create && in.promotes() {
+			_, e = tx.ExecContext(ctx, promoteExact, found, id.exact.digest)
 		}
 		if e != nil {
 			return e
@@ -113,6 +119,9 @@ func (v *Vault) claim(ctx context.Context, in Entry, mode claimMode) (string, er
 	}
 	return handle, nil
 }
+
+const promoteExact = `UPDATE entries SET contextual=0
+	WHERE token=? AND exact=? AND contextual=1 AND deleted IS NULL`
 
 type pending struct {
 	Entry

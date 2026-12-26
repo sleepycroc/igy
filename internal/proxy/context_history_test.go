@@ -83,6 +83,39 @@ func TestContextOwnerSurvivesLaterAssignment(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, token.PW, id.Type())
 	require.Equal(t, handle, replayInput(t, "hunter2"))
-	require.Equal(t, "API_KEY="+handle, replayInput(t, "API_KEY=hunter2"))
 	require.Equal(t, "prefix_hunter2", replayInput(t, "prefix_hunter2"))
+	require.Equal(t, "API_KEY="+handle, replayInput(t, "API_KEY=hunter2"))
+	require.Equal(t, "prefix_"+handle, replayInput(t, "prefix_hunter2"))
+}
+
+func TestContextPromotion(t *testing.T) {
+	for _, encoded := range []string{`Swi%66t7`, `{"key":"Swi\u0066t7"}`} {
+		for _, surface := range []string{"hook", string(proxy.Restore), string(proxy.MaskOnly)} {
+			t.Run(surface+"/"+encoded, func(t *testing.T) {
+				cfg, v := replayVault(t)
+				t.Cleanup(func() { require.NoError(t, v.Close()) })
+				e, err := engine.New(cfg, v)
+				require.NoError(t, err)
+				post := func(text string) string {
+					if surface == "hook" {
+						return replayInput(t, text)
+					}
+					stage := proxy.DocumentFixture{Engine: e, Vault: v.Staged()}
+					sent := stage.MaskChat(t, proxy.Mode(surface), chatBody([]string{text}))
+					require.NoError(t, stage.Vault.Commit(t.Context()))
+					return maskedUserText(t, sent, 1)[0]
+				}
+				first := post("--password Swift7")
+				handle, err := v.Lookup(t.Context(), token.PW, "Swift7")
+				require.NoError(t, err)
+				require.Equal(t, "--password "+handle, first)
+				require.Equal(t, "API_KEY="+handle, post("API_KEY=Swift7"))
+				want := handle
+				if strings.HasPrefix(encoded, "{") {
+					want = fmt.Sprintf(`{"key":%q}`, handle)
+				}
+				require.Equal(t, want, post(encoded))
+			})
+		}
+	}
 }

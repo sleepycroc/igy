@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -68,4 +70,25 @@ func TestDeleteContextPassword(t *testing.T) {
 	denied, err := v.Denied(t.Context(), token.PW, "Swift7")
 	require.NoError(t, err)
 	require.True(t, denied)
+}
+
+func TestExplicitContextPromotion(t *testing.T) {
+	for _, command := range []string{"add", "import"} {
+		t.Run(command, func(t *testing.T) {
+			initialize(t)
+			first := firstDelivery(t, "omo", "--password Swift7")
+			handle := strings.TrimPrefix(first, "--password ")
+			require.Contains(t, handle, "⟦PW:")
+			require.Equal(t, "Swi%66t7", firstDelivery(t, "omo", "Swi%66t7"))
+			switch command {
+			case "add":
+				require.Equal(t, handle, success(t, "Swift7", "add", "--type", "PW"))
+			case "import":
+				path := filepath.Join(t.TempDir(), "test.env")
+				require.NoError(t, os.WriteFile(path, []byte("API_KEY=Swift7\n"), 0o600))
+				require.Equal(t, "API_KEY -> "+handle, success(t, "", "import", path))
+			}
+			require.Equal(t, handle, firstDelivery(t, "omo", "Swi%66t7"))
+		})
+	}
 }

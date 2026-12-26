@@ -201,7 +201,8 @@ func (e *Engine) replace(ctx context.Context, msg message, m match) (string, str
 	value := msg.value(m.Finding)
 	kind := token.Type(m.Type)
 	entry := vault.Entry{
-		Type: kind, Value: value, Provider: m.Provider, Evidence: string(m.ProviderEvidence), Contextual: m.contextual,
+		Type: kind, Value: value, Provider: m.Provider, Evidence: string(m.ProviderEvidence),
+		Contextual: m.contextual, Replay: m.Registered,
 	}
 	if m.Purpose != "" && m.Purpose != "unknown" {
 		entry.Label = m.Provider + " " + m.Purpose

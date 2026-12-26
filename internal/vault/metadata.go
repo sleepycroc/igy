@@ -48,6 +48,9 @@ func (v *Vault) List(ctx context.Context) (entries []Metadata, err error) {
 		}
 		m.Created, m.LastUserInput = timestamp(created), timestamp(input)
 		m.LastAIOutput, m.DeletedAt = timestamp(output), timestamp(deleted)
+		if v.stage != nil && v.stage.promoted[m.Token] != nil {
+			m.Contextual = false
+		}
 		entries = append(entries, m)
 	}
 	return append(entries, v.stage.metadata()...), rows.Err()
