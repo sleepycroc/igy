@@ -20,9 +20,14 @@ func encodings(t *testing.T, value string) []string {
 	t.Helper()
 	quoted, err := json.Marshal(value)
 	require.NoError(t, err)
+	var plain strings.Builder
+	encoder := json.NewEncoder(&plain)
+	encoder.SetEscapeHTML(false)
+	require.NoError(t, encoder.Encode(value))
+	unescaped := strings.TrimSuffix(plain.String(), "\n")
 	raw := []byte(value)
 	return []string{
-		value, string(quoted[1 : len(quoted)-1]),
+		value, string(quoted[1 : len(quoted)-1]), unescaped[1 : len(unescaped)-1],
 		base64.StdEncoding.EncodeToString(raw), base64.RawStdEncoding.EncodeToString(raw),
 		base64.URLEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw),
 		hex.EncodeToString(raw), strings.ToUpper(hex.EncodeToString(raw)),
@@ -47,6 +52,7 @@ func TestMCPNeverReturnsValuesOnAnyPath(t *testing.T) {
 		"Fake-Pw#mcp-91xQ":                     {"--type", "PW", "--label", "db admin"},
 		"fake.mcp.person@example.invalid":      {"--type", "EMAIL", "--label", "work mail"},
 		"Fakeperson Mcpname":                   {"--type", "NAME", "--label", "me"},
+		"Fake\"pw\\<&>???~~~":                  {"--type", "PW", "--label", "tricky"},
 	}
 	handles := map[string]string{}
 	for value, args := range secrets {
@@ -101,11 +107,11 @@ func TestMCPNeverReturnsValuesOnAnyPath(t *testing.T) {
 			`{"jsonrpc":"2.0","method":"ping","ID":"`+quoted+`"}`,
 		)
 		lines = append(lines,
-			`{"jsonrpc":"2.0","method":"`+value+`","params":{"token":"`+handle+`"}}`,
-			`{"jsonrpc":"1.0","id":"x","method":"tools/call","params":{"name":"`+value+`"}}`,
+			`{"jsonrpc":"2.0","method":"`+quoted+`","params":{"token":"`+handle+`"}}`,
+			`{"jsonrpc":"1.0","id":"x","method":"tools/call","params":{"name":"`+quoted+`"}}`,
 			`[`+rpc(t, 1, "tools/call", map[string]any{"name": value})+`]`,
-			`{"jsonrpc":"2.0","id":{"v":"`+value+`"},"method":"ping"}`,
-			`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"`+value,
+			`{"jsonrpc":"2.0","id":{"v":"`+quoted+`"},"method":"ping"}`,
+			`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"`+quoted,
 			value,
 		)
 	}
