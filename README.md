@@ -76,6 +76,7 @@ Other commands:
 - `igy vault export <path>` / `igy vault import <path>` — export or install an encrypted vault snapshot
 - `igy recover` — replace the master key using the recovery key
 - `igy setup --harness <name> --dry-run` / `--remove` — preview or revert harness integration
+- `igy mcp` — serve a read-only list of tokens and their public metadata to MCP clients over stdio, never real values ([setup](docs/mcp.md))
 
 ### Which spelling is protected?
 
@@ -150,7 +151,7 @@ Does not protect against:
 - Input typed after `igy run` exits (buffered bytes are discarded; later input belongs to your shell).
 - Passphrase-only vaults (no OS keyring): interactive commands prompt for the passphrase, but `igy proxy` and `igy run` cannot unlock them yet and fail with "master key unavailable"; use an OS keyring for those commands for now (tracked in issue #47).
 
-Out of scope for v1: MCP vault listing, live provider validity checks, entropy/NER detection, and display-time token restore.
+Out of scope for v1: live provider validity checks, entropy/NER detection, and display-time token restore.
 
 ## Vault metadata and detection
 
