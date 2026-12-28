@@ -155,28 +155,42 @@ func (s Server) message(ctx context.Context, line []byte) (any, bool) {
 	return replies, len(replies) > 0
 }
 
-// handle returns false for notifications, which never get a response.
-func (s Server) handle(ctx context.Context, line []byte) (response, bool) {
+// decode returns the request in one message, or the error response for a
+// message that is not a valid request object. An invalid object is not a
+// notification either: it gets an error, with its id only when that id is
+// valid.
+func decode(line []byte) (request, *response) {
 	if line[0] != '{' {
 		if json.Valid(line) {
-			return failure(null, codeInvalidRequest, "invalid request"), true
+			r := failure(null, codeInvalidRequest, "invalid request")
+			return request{}, &r
 		}
-		return failure(null, codeParse, "parse error"), true
+		r := failure(null, codeParse, "parse error")
+		return request{}, &r
 	}
 	m, ok := object(line)
 	if !ok {
-		return failure(null, codeParse, "parse error"), true
+		r := failure(null, codeParse, "parse error")
+		return request{}, &r
 	}
 	req := request{JSONRPC: member(m, "jsonrpc"), Method: member(m, "method"), ID: m["id"], Params: m["params"]}
-	var method string
-	if req.JSONRPC != "2.0" || json.Unmarshal(m["method"], &method) != nil || (req.ID != nil && !validID(req.ID)) {
-		// Not a request object, so not a notification either: it gets an
-		// error, with its id only when that id is valid.
+	idOK := req.ID == nil || validID(req.ID)
+	if req.JSONRPC != "2.0" || !isString(m["method"]) || !structured(req.Params) || !idOK {
 		id := null
-		if req.ID != nil && validID(req.ID) {
+		if req.ID != nil && idOK {
 			id = req.ID
 		}
-		return failure(id, codeInvalidRequest, "invalid request"), true
+		r := failure(id, codeInvalidRequest, "invalid request")
+		return request{}, &r
+	}
+	return req, nil
+}
+
+// handle returns false for notifications, which never get a response.
+func (s Server) handle(ctx context.Context, line []byte) (response, bool) {
+	req, invalid := decode(line)
+	if invalid != nil {
+		return *invalid, true
 	}
 	if req.ID == nil {
 		return response{}, false
@@ -193,6 +207,17 @@ func (s Server) handle(ctx context.Context, line []byte) (response, bool) {
 	default:
 		return failure(req.ID, codeMethod, "method not found"), true
 	}
+}
+
+func isString(raw json.RawMessage) bool {
+	var s string
+	return len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &s) == nil
+}
+
+// structured reports whether params is absent, an object, or an array, the
+// only forms JSON-RPC allows.
+func structured(params json.RawMessage) bool {
+	return params == nil || len(params) > 0 && (params[0] == '{' || params[0] == '[')
 }
 
 func validID(id json.RawMessage) bool {

@@ -134,7 +134,7 @@ func TestErrorsUseFixedCodesAndMessages(t *testing.T) {
 			require.NotContains(t, r.Error.Message, probe)
 		}
 	}
-	require.Equal(t, []int{-32601, -32602, -32602, -32600, -32700, -32600, -32600, 0}, codes)
+	require.Equal(t, []int{-32601, -32602, -32600, -32600, -32700, -32600, -32600, 0}, codes)
 	require.JSONEq(t, `{}`, string(replies[7].Result))
 }
 
@@ -198,19 +198,30 @@ func TestInvalidRequestObjectsGetErrorsNotSilence(t *testing.T) {
 		`{"jsonrpc":"2.0","method":5}`,
 		`{"method":"ping"}`,
 		`{"jsonrpc":"2.0","id":8}`,
+		`{"jsonrpc":"2.0","method":null}`,
+		`{"jsonrpc":"2.0","id":9,"method":null}`,
+		`{"jsonrpc":"2.0","id":10,"method":"ping","params":7}`,
+		`{"jsonrpc":"2.0","id":11,"method":"ping","params":null}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized","params":"x"}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":12,"method":"ping","params":{}}`,
 	}, "\n"))
-	ids := make([]string, len(replies))
-	for i, r := range replies {
+	require.Len(t, replies, 10)
+	require.JSONEq(t, `{}`, string(replies[9].Result))
+	ids := make([]string, 9)
+	for i, r := range replies[:9] {
 		require.NotNil(t, r.Error)
 		require.Equal(t, -32600, r.Error.Code)
 		ids[i] = string(r.ID)
 	}
-	require.Equal(t, []string{"null", "null", "null", "8"}, ids)
+	require.Equal(t, []string{"null", "null", "null", "8", "null", "9", "10", "11", "null"}, ids)
 
 	var out bytes.Buffer
-	require.NoError(t, mcp.Server{List: fixed}.Serve(t.Context(), strings.NewReader(`[{"foo":"boo"}]`+"\n"), &out))
-	require.JSONEq(t, `[{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}}]`, out.String())
+	require.NoError(t, mcp.Server{List: fixed}.Serve(t.Context(), strings.NewReader(
+		`[{"foo":"boo"},{"jsonrpc":"2.0","method":null},{"jsonrpc":"2.0","id":5,"method":"ping","params":7}]`+"\n"), &out))
+	require.JSONEq(t, `[{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}},`+
+		`{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}},`+
+		`{"jsonrpc":"2.0","id":5,"error":{"code":-32600,"message":"invalid request"}}]`, out.String())
 }
 
 func TestListFailureLogsLocallyAndReturnsFixedToolError(t *testing.T) {
