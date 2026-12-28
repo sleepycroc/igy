@@ -1,0 +1,284 @@
+// Package mcp serves a read-only listing of token metadata to Model Context
+// Protocol clients over the stdio transport. It has no network code: the
+// only channels are the reader and writer handed to Serve.
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+)
+
+// Entry is the complete wire form of one listed token. It has no field for
+// a value, so nothing the server returns can carry one. Times are RFC 3339
+// in UTC; unobserved times are empty and omitted.
+type Entry struct {
+	Token         string `json:"token"`
+	Type          string `json:"type"`
+	Provider      string `json:"provider"`
+	Label         string `json:"label"`
+	State         string `json:"state"`
+	Created       string `json:"created"`
+	LastUserInput string `json:"last_user_input,omitempty"`
+	LastAIOutput  string `json:"last_ai_output,omitempty"`
+	DeletedAt     string `json:"deleted_at,omitempty"`
+}
+
+// Server answers MCP requests with the entries List returns.
+type Server struct {
+	// Log receives diagnostics for the user; it never reaches the client.
+	Log     io.Writer
+	List    func(context.Context) ([]Entry, error)
+	Version string
+}
+
+// ToolName is the only tool the server offers.
+const ToolName = "list_tokens"
+
+// MaxMessage bounds one newline-delimited JSON-RPC message.
+const MaxMessage = 1 << 20
+
+var versions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+
+const (
+	codeParse          = -32700
+	codeInvalidRequest = -32600
+	codeMethod         = -32601
+	codeParams         = -32602
+	codeInternal       = -32603
+)
+
+type request struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type rpcError struct {
+	Message string `json:"message"`
+	Code    int    `json:"code"`
+}
+
+type response struct {
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+}
+
+var null = json.RawMessage("null")
+
+// Serve handles one client until in ends. Error messages are fixed strings:
+// no part of a request is ever written back, so text a client sends cannot
+// be reflected into the model's context.
+func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 0, 64<<10), MaxMessage)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if r, ok := s.handle(ctx, line); ok {
+			if err := write(out, r); err != nil {
+				return err
+			}
+		}
+	}
+	err := scanner.Err()
+	if errors.Is(err, bufio.ErrTooLong) {
+		return errors.Join(write(out, failure(null, codeParse, "message too large")), err)
+	}
+	return err
+}
+
+func write(out io.Writer, r response) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(append(b, '\n'))
+	return err
+}
+
+func failure(id json.RawMessage, code int, message string) response {
+	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: code, Message: message}}
+}
+
+func success(id json.RawMessage, result any) response {
+	return response{JSONRPC: "2.0", ID: id, Result: result}
+}
+
+// handle returns false for notifications, which never get a response.
+func (s Server) handle(ctx context.Context, line []byte) (response, bool) {
+	if line[0] != '{' {
+		// Batches were removed from MCP in 2025-06-18.
+		if json.Valid(line) {
+			return failure(null, codeInvalidRequest, "invalid request"), true
+		}
+		return failure(null, codeParse, "parse error"), true
+	}
+	var req request
+	if err := json.Unmarshal(line, &req); err != nil {
+		return failure(null, codeParse, "parse error"), true
+	}
+	if req.ID == nil {
+		return response{}, false
+	}
+	if !validID(req.ID) {
+		return failure(null, codeInvalidRequest, "invalid request"), true
+	}
+	if req.JSONRPC != "2.0" {
+		return failure(req.ID, codeInvalidRequest, "invalid request"), true
+	}
+	switch req.Method {
+	case "initialize":
+		return s.initialize(req)
+	case "ping":
+		return success(req.ID, struct{}{}), true
+	case "tools/list":
+		return success(req.ID, map[string]any{"tools": []any{tool}}), true
+	case "tools/call":
+		return s.call(ctx, req)
+	default:
+		return failure(req.ID, codeMethod, "method not found"), true
+	}
+}
+
+func validID(id json.RawMessage) bool {
+	var v any
+	if json.Unmarshal(id, &v) != nil {
+		return false
+	}
+	switch v.(type) {
+	case string, float64:
+		return true
+	default:
+		return false
+	}
+}
+
+const instructions = "igy replaces saved secrets and personal data with placeholder tokens such as " +
+	"⟦KEY:openai_test_7f3aQ⟧. Call " + ToolName + " to see which tokens exist (for example before asking " +
+	"the user for a credential). Use a token in place of the value; igy restores it only where its " +
+	"policy allows. Real values are never available through this server."
+
+func (s Server) initialize(req request) (response, bool) {
+	var p struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+		return failure(req.ID, codeParams, "invalid params"), true
+	}
+	version := versions[0]
+	if slices.Contains(versions, p.ProtocolVersion) {
+		version = p.ProtocolVersion
+	}
+	return success(req.ID, map[string]any{
+		"protocolVersion": version,
+		"capabilities":    map[string]any{"tools": map[string]any{}},
+		"serverInfo":      map[string]string{"name": "igy", "version": s.Version},
+		"instructions":    instructions,
+	}), true
+}
+
+var tool = map[string]any{
+	"name":  ToolName,
+	"title": "List igy tokens",
+	"description": "List every igy placeholder token with its public metadata: type, provider, label, " +
+		"state (live or deleted), and when it was created and last seen in user input or AI output. " +
+		"Takes no arguments. Never returns real values.",
+	"inputSchema": map[string]any{
+		"type": "object", "properties": map[string]any{}, "additionalProperties": false,
+	},
+	"outputSchema": map[string]any{
+		"type":     "object",
+		"required": []string{"tokens"},
+		"properties": map[string]any{
+			"tokens": map[string]any{"type": "array", "items": map[string]any{
+				"type":     "object",
+				"required": []string{"token", "type", "provider", "label", "state", "created"},
+				"properties": map[string]any{
+					"token": str, "type": str, "provider": str, "label": str,
+					"state":   map[string]any{"type": "string", "enum": []string{"live", "deleted"}},
+					"created": stamp, "last_user_input": stamp, "last_ai_output": stamp, "deleted_at": stamp,
+				},
+			}},
+		},
+	},
+	"annotations": map[string]any{
+		"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false,
+	},
+}
+
+var (
+	str   = map[string]any{"type": "string"}
+	stamp = map[string]any{"type": "string", "format": "date-time"}
+)
+
+type text struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type callResult struct {
+	StructuredContent any    `json:"structuredContent,omitempty"`
+	Content           []text `json:"content"`
+	IsError           bool   `json:"isError,omitempty"`
+}
+
+func toolError(id json.RawMessage, message string) (response, bool) {
+	return success(id, callResult{Content: []text{{"text", message}}, IsError: true}), true
+}
+
+func (s Server) call(ctx context.Context, req request) (response, bool) {
+	var p struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if len(req.Params) == 0 || json.Unmarshal(req.Params, &p) != nil {
+		return failure(req.ID, codeParams, "invalid params"), true
+	}
+	if p.Name != ToolName {
+		return failure(req.ID, codeParams, "unknown tool; the only tool is "+ToolName), true
+	}
+	if !empty(p.Arguments) {
+		return toolError(req.ID, ToolName+" takes no arguments")
+	}
+	entries, err := s.List(ctx)
+	if err != nil {
+		if s.Log != nil {
+			if _, logErr := fmt.Fprintf(s.Log, "igy mcp: %s: %v\n", ToolName, err); logErr != nil {
+				return failure(req.ID, codeInternal, "internal error"), true
+			}
+		}
+		return toolError(req.ID, "igy could not read the vault metadata. Ask the user to run `igy list` "+
+			"in a terminal with the same IGY_HOME to see why.")
+	}
+	if entries == nil {
+		entries = []Entry{}
+	}
+	listing := map[string][]Entry{"tokens": entries}
+	b, err := json.Marshal(listing)
+	if err != nil {
+		return toolError(req.ID, "igy could not encode the listing")
+	}
+	return success(req.ID, callResult{Content: []text{{"text", string(b)}}, StructuredContent: listing}), true
+}
+
+func empty(args json.RawMessage) bool {
+	if len(args) == 0 {
+		return true
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(args, &m) != nil {
+		return bytes.Equal(bytes.TrimSpace(args), null)
+	}
+	return len(m) == 0
+}

@@ -63,6 +63,7 @@ func TestIGY(t *testing.T) {
 		"import": importEnv,
 		"proxy":  proxy,
 		"hooks":  hooks,
+		"mcp":    mcpServe,
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := sandbox{binary, t.TempDir(), t.TempDir()}
