@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -93,6 +94,12 @@ func TestMCPNeverReturnsValuesOnAnyPath(t *testing.T) {
 		}
 		next("tools/call", value)
 		next("tools/call", nil)
+		quoted := encodings(t, value)[1]
+		id++
+		lines = append(lines,
+			`{"jsonrpc":"2.0","id":`+strconv.Itoa(id)+`,"method":"ping","ID":"`+quoted+`"}`,
+			`{"jsonrpc":"2.0","method":"ping","ID":"`+quoted+`"}`,
+		)
 		lines = append(lines,
 			`{"jsonrpc":"2.0","method":"`+value+`","params":{"token":"`+handle+`"}}`,
 			`{"jsonrpc":"1.0","id":"x","method":"tools/call","params":{"name":"`+value+`"}}`,

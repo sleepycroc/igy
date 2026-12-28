@@ -137,6 +137,35 @@ func TestErrorsUseFixedCodesAndMessages(t *testing.T) {
 	require.JSONEq(t, `{}`, string(replies[7].Result))
 }
 
+func TestMemberNamesAreCaseSensitive(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, mcp.Server{List: fixed}.Serve(t.Context(), strings.NewReader(strings.Join([]string{
+		`{"jsonrpc":"2.0","id":12,"method":"ping","ID":"PROBE-upper-id"}`,
+		`{"jsonrpc":"2.0","method":"ping","ID":5}`,
+		`{"jsonrpc":"2.0","id":13,"Method":"ping"}`,
+		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"Name":"list_tokens"}}`,
+		`{"jsonrpc":"2.0","id":15,"method":"initialize","params":{"ProtocolVersion":"2025-03-26"}}`,
+	}, "\n")), &out))
+	require.NotContains(t, out.String(), "PROBE")
+	var ids []string
+	var codes []int
+	for line := range strings.Lines(out.String()) {
+		var r reply
+		require.NoError(t, json.Unmarshal([]byte(line), &r))
+		ids = append(ids, string(r.ID))
+		code := 0
+		if r.Error != nil {
+			code = r.Error.Code
+		}
+		codes = append(codes, code)
+		if string(r.ID) == "15" {
+			require.Contains(t, string(r.Result), `"protocolVersion":"2025-11-25"`)
+		}
+	}
+	require.Equal(t, []string{"12", "13", "14", "15"}, ids)
+	require.Equal(t, []int{0, -32601, -32602, 0}, codes)
+}
+
 func TestListFailureLogsLocallyAndReturnsFixedToolError(t *testing.T) {
 	var log bytes.Buffer
 	failing := func(context.Context) ([]mcp.Entry, error) { return nil, errors.New("disk detail /private/path") }

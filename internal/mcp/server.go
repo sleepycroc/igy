@@ -54,10 +54,28 @@ const (
 )
 
 type request struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
+	JSONRPC, Method string
+	ID, Params      json.RawMessage
+}
+
+// object decodes a JSON object with case-sensitive member names. Struct
+// decoding in encoding/json matches names case-insensitively, which would let
+// a member such as "ID" stand in for "id" and be echoed back.
+func object(raw []byte) (map[string]json.RawMessage, bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return nil, false
+	}
+	return m, true
+}
+
+// member returns the member as a string, or "" when it is absent or not a string.
+func member(m map[string]json.RawMessage, key string) string {
+	var s string
+	if json.Unmarshal(m[key], &s) != nil {
+		return ""
+	}
+	return s
 }
 
 type rpcError struct {
@@ -124,10 +142,11 @@ func (s Server) handle(ctx context.Context, line []byte) (response, bool) {
 		}
 		return failure(null, codeParse, "parse error"), true
 	}
-	var req request
-	if err := json.Unmarshal(line, &req); err != nil {
+	m, ok := object(line)
+	if !ok {
 		return failure(null, codeParse, "parse error"), true
 	}
+	req := request{JSONRPC: member(m, "jsonrpc"), Method: member(m, "method"), ID: m["id"], Params: m["params"]}
 	if req.ID == nil {
 		return response{}, false
 	}
@@ -170,15 +189,17 @@ const instructions = "igy replaces saved secrets and personal data with placehol
 	"policy allows. Real values are never available through this server."
 
 func (s Server) initialize(req request) (response, bool) {
-	var p struct {
-		ProtocolVersion string `json:"protocolVersion"`
-	}
-	if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
-		return failure(req.ID, codeParams, "invalid params"), true
+	var requested string
+	if len(req.Params) > 0 {
+		p, ok := object(req.Params)
+		if !ok {
+			return failure(req.ID, codeParams, "invalid params"), true
+		}
+		requested = member(p, "protocolVersion")
 	}
 	version := versions[0]
-	if slices.Contains(versions, p.ProtocolVersion) {
-		version = p.ProtocolVersion
+	if slices.Contains(versions, requested) {
+		version = requested
 	}
 	return success(req.ID, map[string]any{
 		"protocolVersion": version,
@@ -238,17 +259,14 @@ func toolError(id json.RawMessage, message string) (response, bool) {
 }
 
 func (s Server) call(ctx context.Context, req request) (response, bool) {
-	var p struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if len(req.Params) == 0 || json.Unmarshal(req.Params, &p) != nil {
+	p, ok := object(req.Params)
+	if !ok {
 		return failure(req.ID, codeParams, "invalid params"), true
 	}
-	if p.Name != ToolName {
+	if member(p, "name") != ToolName {
 		return failure(req.ID, codeParams, "unknown tool; the only tool is "+ToolName), true
 	}
-	if !empty(p.Arguments) {
+	if !empty(p["arguments"]) {
 		return toolError(req.ID, ToolName+" takes no arguments")
 	}
 	entries, err := s.List(ctx)
