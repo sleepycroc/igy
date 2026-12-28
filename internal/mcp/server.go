@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"unicode/utf8"
 )
 
 // Entry is the complete wire form of one listed token. It has no field for
@@ -136,6 +137,11 @@ func success(id json.RawMessage, result any) response {
 // message answers one line: a request, a notification, or a batch (allowed
 // by the 2024-11-05 and 2025-03-26 revisions) answered with one array.
 func (s Server) message(ctx context.Context, line []byte) (any, bool) {
+	if !utf8.Valid(line) {
+		// JSON text is UTF-8 (RFC 8259); an id with invalid bytes must not
+		// be echoed into a reply.
+		return failure(null, codeParse, "parse error"), true
+	}
 	if line[0] != '[' {
 		return s.handle(ctx, line)
 	}
@@ -183,7 +189,22 @@ func decode(line []byte) (request, *response) {
 		r := failure(id, codeInvalidRequest, "invalid request")
 		return request{}, &r
 	}
+	req.ID = canonicalID(req.ID)
 	return req, nil
+}
+
+// canonicalID re-encodes a string id, so a reply never repeats escapes such
+// as a lone surrogate that the client wrote. Number ids are ASCII already.
+func canonicalID(id json.RawMessage) json.RawMessage {
+	var s string
+	if id == nil || id[0] != '"' || json.Unmarshal(id, &s) != nil {
+		return id
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return null
+	}
+	return b
 }
 
 // handle returns false for notifications, which never get a response.

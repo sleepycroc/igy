@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -222,6 +223,27 @@ func TestInvalidRequestObjectsGetErrorsNotSilence(t *testing.T) {
 	require.JSONEq(t, `[{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}},`+
 		`{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}},`+
 		`{"jsonrpc":"2.0","id":5,"error":{"code":-32600,"message":"invalid request"}}]`, out.String())
+}
+
+func TestInvalidUTF8IsAParseErrorWithoutEcho(t *testing.T) {
+	var out bytes.Buffer
+	input := strings.Join([]string{
+		"{\"jsonrpc\":\"2.0\",\"id\":\"PROBE-\xff\",\"method\":\"ping\"}",
+		"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"PROBE-\xfe\"}",
+		"[{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":\"\xc3\",\"method\":\"ping\"}]",
+	}, "\n")
+	require.NoError(t, mcp.Server{List: fixed}.Serve(t.Context(), strings.NewReader(input), &out))
+	require.True(t, utf8.Valid(out.Bytes()))
+	require.NotContains(t, out.String(), "PROBE")
+	want := `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`
+	replies := serve(t, mcp.Server{List: fixed}, `{"jsonrpc":"2.0","id":"a\ud800b","method":"ping"}`)
+	require.Len(t, replies, 1)
+	require.Equal(t, "\"a\ufffdb\"", string(replies[0].ID))
+	lines := slices.Collect(strings.Lines(out.String()))
+	require.Len(t, lines, 3)
+	for _, line := range lines {
+		require.JSONEq(t, want, line)
+	}
 }
 
 func TestListFailureLogsLocallyAndReturnsFixedToolError(t *testing.T) {
