@@ -51,6 +51,21 @@ func (v *Vault) List(ctx context.Context) (entries []Metadata, err error) {
 	return append(entries, v.stage.metadata()...), rows.Err()
 }
 
+// ListMetadata reads the clear-text metadata columns of the vault at path
+// over a read-only connection, without any key. The handle it lists through
+// has no data key, so a caller of this function cannot decrypt a value.
+func ListMetadata(ctx context.Context, path string) (entries []Metadata, err error) {
+	db, err := privateDB(ctx, path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	if _, err = readHeader(db.QueryRowContext(ctx, selectHeader)); err != nil {
+		return nil, err
+	}
+	return (&Vault{db: db}).List(ctx)
+}
+
 func updated(row *sql.Row) error {
 	var handle string
 	err := row.Scan(&handle)

@@ -30,7 +30,7 @@ func newRoot(registry adapter.Registry) *cobra.Command {
 		newScrubCommand(),
 		newRunCommand(),
 		newHookCommand(registry), newSetupCommand(registry), newStatusCommand(registry),
-		newProxyCommand(),
+		newProxyCommand(), newMCPCommand(),
 	)
 	return root
 }
