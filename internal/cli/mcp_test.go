@@ -128,6 +128,12 @@ func TestMCPNeverReturnsValuesOnAnyPath(t *testing.T) {
 	scanner.Buffer(nil, 1<<20)
 	for scanner.Scan() {
 		responses++
+		if strings.HasPrefix(scanner.Text(), "[") {
+			var batch []json.RawMessage
+			require.NoError(t, json.Unmarshal(scanner.Bytes(), &batch))
+			require.Len(t, batch, 1)
+			continue
+		}
 		var resp struct {
 			Result struct {
 				StructuredContent struct {

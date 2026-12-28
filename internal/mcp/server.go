@@ -103,7 +103,7 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		if len(line) == 0 {
 			continue
 		}
-		if r, ok := s.handle(ctx, line); ok {
+		if r, ok := s.message(ctx, line); ok {
 			if err := write(out, r); err != nil {
 				return err
 			}
@@ -116,7 +116,7 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	return err
 }
 
-func write(out io.Writer, r response) error {
+func write(out io.Writer, r any) error {
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -133,10 +133,31 @@ func success(id json.RawMessage, result any) response {
 	return response{JSONRPC: "2.0", ID: id, Result: result}
 }
 
+// message answers one line: a request, a notification, or a batch (allowed
+// by the 2024-11-05 and 2025-03-26 revisions) answered with one array.
+func (s Server) message(ctx context.Context, line []byte) (any, bool) {
+	if line[0] != '[' {
+		return s.handle(ctx, line)
+	}
+	var batch []json.RawMessage
+	if json.Unmarshal(line, &batch) != nil {
+		return failure(null, codeParse, "parse error"), true
+	}
+	if len(batch) == 0 {
+		return failure(null, codeInvalidRequest, "invalid request"), true
+	}
+	var replies []response
+	for _, m := range batch {
+		if r, ok := s.handle(ctx, m); ok {
+			replies = append(replies, r)
+		}
+	}
+	return replies, len(replies) > 0
+}
+
 // handle returns false for notifications, which never get a response.
 func (s Server) handle(ctx context.Context, line []byte) (response, bool) {
 	if line[0] != '{' {
-		// Batches were removed from MCP in 2025-06-18.
 		if json.Valid(line) {
 			return failure(null, codeInvalidRequest, "invalid request"), true
 		}

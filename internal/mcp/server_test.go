@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,7 +120,7 @@ func TestErrorsUseFixedCodesAndMessages(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"` + probe + `"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"` + probe + `"}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":"` + probe + `"}`,
-		`[{"jsonrpc":"2.0","id":4,"method":"ping"}]`,
+		`[]`,
 		`{"jsonrpc":"2.0","id":5,"method":"` + probe,
 		`{"id":6,"method":"ping"}`,
 		`{"jsonrpc":"2.0","id":null,"method":"ping"}`,
@@ -164,6 +165,31 @@ func TestMemberNamesAreCaseSensitive(t *testing.T) {
 	}
 	require.Equal(t, []string{"12", "13", "14", "15"}, ids)
 	require.Equal(t, []int{0, -32601, -32602, 0}, codes)
+}
+
+func TestBatchGetsOneArrayReply(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, mcp.Server{List: fixed}.Serve(t.Context(), strings.NewReader(strings.Join([]string{
+		`[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},` +
+			`{"jsonrpc":"2.0","id":2,"method":"PROBE-batch"},5,[]]`,
+		`[{"jsonrpc":"2.0","method":"notifications/initialized"}]`,
+		`[{"jsonrpc":"2.0","id":3,"method":"ping"}`,
+	}, "\n")), &out))
+	require.NotContains(t, out.String(), "PROBE")
+	lines := slices.Collect(strings.Lines(out.String()))
+	require.Len(t, lines, 2)
+	var batch []reply
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &batch))
+	require.Len(t, batch, 4)
+	require.JSONEq(t, `1`, string(batch[0].ID))
+	require.JSONEq(t, `{}`, string(batch[0].Result))
+	require.JSONEq(t, `2`, string(batch[1].ID))
+	require.Equal(t, -32601, batch[1].Error.Code)
+	require.Equal(t, -32600, batch[2].Error.Code)
+	require.Equal(t, -32600, batch[3].Error.Code)
+	var parse reply
+	require.NoError(t, json.Unmarshal([]byte(lines[1]), &parse))
+	require.Equal(t, -32700, parse.Error.Code)
 }
 
 func TestListFailureLogsLocallyAndReturnsFixedToolError(t *testing.T) {
