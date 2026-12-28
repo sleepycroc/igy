@@ -236,9 +236,19 @@ func TestInvalidUTF8IsAParseErrorWithoutEcho(t *testing.T) {
 	require.True(t, utf8.Valid(out.Bytes()))
 	require.NotContains(t, out.String(), "PROBE")
 	want := `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`
-	replies := serve(t, mcp.Server{List: fixed}, `{"jsonrpc":"2.0","id":"a\ud800b","method":"ping"}`)
-	require.Len(t, replies, 1)
-	require.Equal(t, "\"a\ufffdb\"", string(replies[0].ID))
+	replies := serve(t, mcp.Server{List: fixed}, strings.Join([]string{
+		`{"jsonrpc":"2.0","id":"a\ud800b","method":"ping"}`,
+		`{"jsonrpc":"2.0","id":"a\ud800b","method":null}`,
+	}, "\n"))
+	require.Len(t, replies, 2)
+	for _, r := range replies {
+		require.Equal(t, "\"a\ufffdb\"", string(r.ID))
+	}
+	var batch bytes.Buffer
+	require.NoError(t, mcp.Server{List: fixed}.Serve(t.Context(),
+		strings.NewReader(`[{"jsonrpc":"2.0","id":"a\ud800b","method":null}]`+"\n"), &batch))
+	require.NotContains(t, batch.String(), `\ud800`)
+	require.Contains(t, batch.String(), "\"a\ufffdb\"")
 	lines := slices.Collect(strings.Lines(out.String()))
 	require.Len(t, lines, 3)
 	for _, line := range lines {

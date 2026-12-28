@@ -184,7 +184,7 @@ func decode(line []byte) (request, *response) {
 	if req.JSONRPC != "2.0" || !isString(m["method"]) || !structured(req.Params) || !idOK {
 		id := null
 		if req.ID != nil && idOK {
-			id = req.ID
+			id = canonicalID(req.ID)
 		}
 		r := failure(id, codeInvalidRequest, "invalid request")
 		return request{}, &r
