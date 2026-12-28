@@ -164,7 +164,7 @@ func TestMemberNamesAreCaseSensitive(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"12", "13", "14", "15"}, ids)
-	require.Equal(t, []int{0, -32601, -32602, 0}, codes)
+	require.Equal(t, []int{0, -32600, -32602, 0}, codes)
 }
 
 func TestBatchGetsOneArrayReply(t *testing.T) {
@@ -190,6 +190,27 @@ func TestBatchGetsOneArrayReply(t *testing.T) {
 	var parse reply
 	require.NoError(t, json.Unmarshal([]byte(lines[1]), &parse))
 	require.Equal(t, -32700, parse.Error.Code)
+}
+
+func TestInvalidRequestObjectsGetErrorsNotSilence(t *testing.T) {
+	replies := serve(t, mcp.Server{List: fixed}, strings.Join([]string{
+		`{"foo":"boo"}`,
+		`{"jsonrpc":"2.0","method":5}`,
+		`{"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":8}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+	}, "\n"))
+	ids := make([]string, len(replies))
+	for i, r := range replies {
+		require.NotNil(t, r.Error)
+		require.Equal(t, -32600, r.Error.Code)
+		ids[i] = string(r.ID)
+	}
+	require.Equal(t, []string{"null", "null", "null", "8"}, ids)
+
+	var out bytes.Buffer
+	require.NoError(t, mcp.Server{List: fixed}.Serve(t.Context(), strings.NewReader(`[{"foo":"boo"}]`+"\n"), &out))
+	require.JSONEq(t, `[{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}}]`, out.String())
 }
 
 func TestListFailureLogsLocallyAndReturnsFixedToolError(t *testing.T) {

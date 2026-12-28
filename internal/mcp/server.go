@@ -168,14 +168,18 @@ func (s Server) handle(ctx context.Context, line []byte) (response, bool) {
 		return failure(null, codeParse, "parse error"), true
 	}
 	req := request{JSONRPC: member(m, "jsonrpc"), Method: member(m, "method"), ID: m["id"], Params: m["params"]}
+	var method string
+	if req.JSONRPC != "2.0" || json.Unmarshal(m["method"], &method) != nil || (req.ID != nil && !validID(req.ID)) {
+		// Not a request object, so not a notification either: it gets an
+		// error, with its id only when that id is valid.
+		id := null
+		if req.ID != nil && validID(req.ID) {
+			id = req.ID
+		}
+		return failure(id, codeInvalidRequest, "invalid request"), true
+	}
 	if req.ID == nil {
 		return response{}, false
-	}
-	if !validID(req.ID) {
-		return failure(null, codeInvalidRequest, "invalid request"), true
-	}
-	if req.JSONRPC != "2.0" {
-		return failure(req.ID, codeInvalidRequest, "invalid request"), true
 	}
 	switch req.Method {
 	case "initialize":
